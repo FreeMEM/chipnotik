@@ -1,0 +1,410 @@
+module musica.escultura level 1
+
+use comun.bytes
+use maquinas.paula
+
+// Startrekker AM y Audio Sculpture, de Amiga: un MOD en el que algunos instrumentos no son grabaciones, sino una onda corta con su subida, su
+// caída, su deslizamiento y su temblor. Esas fichas van en otro fichero, con el mismo nombre y `.nt` o `.as` detrás; aquí se juntan.
+//
+// Las reglas salen de nuade (licencia MIT), leído como documentación.
+
+/// Un instrumento sintético. En los niveles, 256 es todo el volumen.
+type Ficha {
+    hay: Bool,
+    empieza: I32,
+    meta: Array[I32, 3],
+    paso: Array[I32, 3],
+    aguanta: I32,
+    suelta: I32,
+    onda: U64,
+    resbala: I32,
+    hondo: I32,
+    prisa: U64,
+    octavas: U32,
+}
+
+pub type Voz {
+    chip: paula.Voz,
+    orden: U32,
+    dato: I32,
+    ficha: U64,
+    sintetica: Bool,
+    en: U64,
+    largo: U64,
+    vuelve: U64,
+    vuelta: U64,
+    volumen: I32,
+    periodo: I32,
+    base: I32,
+    arranca: Bool,
+    meta: I32,
+    baja: Bool,
+    cuanto: I32,
+    tiembla_paso: I32,
+    tiembla: I32,
+    tiembla_en: I32,
+    nivel: I32,
+    /// Subida, caída y sostén (0 a 2), espera (3), salida (4) y nada (5).
+    fase: U64,
+    espera: I32,
+    onda_en: U64,
+}
+
+pub type Escultura {
+    d: List[U8],
+    titulo: Text,
+    fichas: List[Ficha],
+    sitios: List[U64],
+    ondas: U64,
+    vistas: List[Bool],
+    largo: U64,
+    vuelve: U64,
+    puesto: U64,
+    fila: U64,
+    corta: Bool,
+    lento: U32,
+    cuenta: U32,
+    haz: U32,
+    voces: List[Voz],
+    salida: F64,
+    falta: F64,
+    acabada: Bool,
+}
+
+fn uno(d: ref List[U8], p: U64) -> I32 { let n: I32 = bytes.u8(ref d, p); n }
+fn dos(d: ref List[U8], p: U64) -> U64 { let n: U64 = bytes.u16b(ref d, p); n }
+
+/// ¿Es el MOD, sin sus fichas? Lo dice la marca: "FLT4" o "EXO4".
+pub fn es_partitura(d: ref List[U8]) -> Bool {
+    let marca = bytes.u32b(ref d, 1080);
+    d.len() > 1100 and (marca == 1179407412 or marca == 1163415348)
+}
+
+/// ¿Son sus fichas, y hay alguna sintética?
+pub fn son_fichas(d: ref List[U8]) -> Bool {
+    if d.len() < 144 { return false; }
+    for i in 1..32 { if dos(ref d, 24 + i * 120) == 16717 { return true; } }
+    false
+}
+
+/// La marca de los dos juntos: "AMSCULPT".
+pub fn es(d: ref List[U8]) -> Bool { d.len() > 1200 and bytes.u32b(ref d, 0) == 1095586627 and bytes.u32b(ref d, 4) == 1431064660 }
+
+/// Junta el MOD con sus fichas.
+pub fn junta(m: ref List[U8], fichas: ref List[U8]) -> List[U8] effects { alloc } {
+    let mut s = "AMSCULPT".bytes();
+    let n = m.len();
+    for k in 0..4 { s.push(n >> (24 - k * 8) & 255); }
+    for b in m { s.push(b); }
+    for b in fichas { s.push(b); }
+    s
+}
+
+fn ficha_de(d: ref List[U8], base: U64, i: U64) -> Ficha {
+    let p = base + 24 + i * 120;
+    let nada: Array[I32, 3] = [0, 0, 0];
+    let mut f = Ficha {
+        hay: dos(ref d, p) == 16717, empieza: bytes.i16b(ref d, p + 6), meta: nada.copy(), paso: nada, aguanta: bytes.i16b(ref d, p + 20),
+        suelta: bytes.i16b(ref d, p + 24), onda: dos(ref d, p + 26) & 3, resbala: bytes.i16b(ref d, p + 28), hondo: bytes.i16b(ref d, p + 30),
+        prisa: dos(ref d, p + 32), octavas: bytes.u16b(ref d, p + 34) & 63,
+    };
+    for k in 0..3 { f.meta[k] = bytes.i16b(ref d, p + 8 + k * 4); f.paso[k] = bytes.i16b(ref d, p + 10 + k * 4); }
+    f
+}
+
+/// Prepara la canción para sonar a `salida` instantes por segundo.
+pub fn monta(d: ref List[U8], salida: U32) -> Option[Escultura] effects { alloc } {
+    if not es(ref d) { return None; }
+    let n: U64 = bytes.u32b(ref d, 8);
+    if n < 1084 or n + 12 > d.len() { return None; }
+    let mut m: List[U8] = [];
+    for i in 0..n { m.push(d[12 + i]); }
+    let largo: U64 = m[950];
+    if not es_partitura(ref m) or largo == 0 or largo > 128 { return None; }
+    let mut fichas: List[Ficha] = [];
+    for i in 0..32 { fichas.push(ficha_de(ref d, 12 + n, i)); }
+    fichas[0].hay = false;
+    let mut hasta: U64 = 0;
+    for i in 952..1080 { let v: U64 = m[i]; if v > hasta and v < 128 { hasta = v; } }
+    let mut p = 1084 + (hasta + 1) * 1024;
+    let mut sitios: List[U64] = [];
+    for i in 0..31 {
+        sitios.push(p);
+        // Los cuatro primeros bytes de cada muestra se callan: es donde vuelve la que no tiene vuelta.
+        for k in 0..4 { if p + k < m.len() { m[p + k] = 0; } }
+        p += dos(ref m, 42 + i * 30) * 2;
+    }
+    // Las cuatro ondas, detrás de todo: una suave, una sierra, una cuadrada y el ruido, que se rehace en cada tic.
+    let ondas = m.len();
+    let suave: Array[U8, 16] = [0, 25, 49, 71, 90, 106, 117, 125, 127, 125, 117, 106, 90, 71, 49, 25];
+    for i in 0..16 { m.push(suave[i]); }
+    for i in 0..16 { let v: U32 = suave[i]; m.push(256 - v & 255); }
+    for i in 0..32 { m.push(128 + i * 8 & 255); }
+    for i in 0..32 { m.push(if i < 16 { 128 } else { 127 }); }
+    for _i in 0..32 { m.push(0); }
+    let mut vistas: List[Bool] = [];
+    for _i in 0..8192 { vistas.push(false); }
+    let mut voces: List[Voz] = [];
+    for _i in 0..4 {
+        voces.push(Voz {
+            chip: paula.nueva(), orden: 0, dato: 0, ficha: 0, sintetica: false, en: 0, largo: 0, vuelve: 0, vuelta: 0, volumen: 0, periodo: 0, base: 0,
+            arranca: false, meta: 0, baja: false, cuanto: 0, tiembla_paso: 0, tiembla: 0, tiembla_en: 0, nivel: 0, fase: 5, espera: 0, onda_en: 0,
+        });
+    }
+    let vuelve: U64 = m[951];
+    Some(Escultura {
+        titulo: bytes.texto(ref m, 0, 20), d: m, fichas: fichas, sitios: sitios, ondas: ondas, vistas: vistas, largo: largo,
+        vuelve: if vuelve < largo { vuelve } else { 0 }, puesto: 0, fila: 0, corta: false, lento: 6, cuenta: 0, haz: 0, voces: voces,
+        salida: salida.to_f64(), falta: 0.0, acabada: false,
+    })
+}
+
+fn pon_periodo(v: mut Voz, p: I32) { v.chip.periodo = p; v.base = p; }
+
+fn pon_ficha(x: mut Escultura, i: U64, cual: U64) requires i < x.voces.len() "la voz existe" {
+    let r = 42 + (cual - 1) * 30;
+    let vuelve = dos(ref x.d, r + 4);
+    let vuelta = dos(ref x.d, r + 6);
+    let en = x.sitios[cual - 1];
+    x.voces[i].ficha = cual;
+    x.voces[i].sintetica = x.fichas[cual].hay;
+    x.voces[i].en = en;
+    x.voces[i].volumen = uno(ref x.d, r + 3) & 127;
+    x.voces[i].largo = (if vuelve != 0 { vuelve + vuelta } else { dos(ref x.d, r) }) * 2;
+    x.voces[i].vuelve = en + vuelve * 2;
+    x.voces[i].vuelta = vuelta * 2;
+    let fuerza = if x.fichas[cual].hay { x.fichas[cual].empieza >> 2 } else { 64 };
+    x.voces[i].chip.volumen = x.voces[i].volumen * fuerza >> 6 & 127;
+}
+
+fn nota(x: mut Escultura, i: U64, tono: I32) requires i < x.voces.len() "la voz existe" {
+    x.voces[i].periodo = tono;
+    x.voces[i].tiembla_en = 0;
+    x.voces[i].arranca = true;
+    paula.apaga(mut x.voces[i].chip);
+    if x.voces[i].sintetica {
+        let f = x.voces[i].ficha;
+        let en = x.ondas + x.fichas[f].onda * 32;
+        x.voces[i].chip.luego = en;
+        x.voces[i].chip.luego_largo = 32;
+        x.voces[i].vuelve = en;
+        x.voces[i].vuelta = 32;
+        x.voces[i].nivel = x.fichas[f].empieza;
+        x.voces[i].onda_en = 0;
+        x.voces[i].fase = 0;
+        x.voces[i].periodo = if x.fichas[f].octavas > 15 { 0 } else { tono << x.fichas[f].octavas & 65535 };
+        let p = x.voces[i].periodo;
+        pon_periodo(mut x.voces[i], p);
+    } else {
+        x.voces[i].chip.luego = x.voces[i].en;
+        x.voces[i].chip.luego_largo = x.voces[i].largo;
+        x.voces[i].chip.periodo = tono;
+    }
+}
+
+fn fila_de(x: mut Escultura, i: U64, p: U64) requires i < x.voces.len() "la voz existe" {
+    let a = uno(ref x.d, p);
+    let b = uno(ref x.d, p + 2);
+    let tono = (a & 15) * 256 + uno(ref x.d, p + 1);
+    let cual: U64 = a & 240 | b >> 4;
+    let dato = uno(ref x.d, p + 3);
+    x.voces[i].orden = b & 15;
+    x.voces[i].dato = dato;
+    if cual > 0 and cual < 32 { pon_ficha(mut x, i, cual); }
+    let que = x.voces[i].orden;
+    if tono != 0 {
+        if x.voces[i].sintetica { nota(mut x, i, tono); }
+        else if x.voces[i].largo == 0 { paula.apaga(mut x.voces[i].chip); }
+        else if que == 3 or que == 5 {
+            x.voces[i].meta = if tono == x.voces[i].periodo { 0 } else { tono };
+            x.voces[i].baja = tono < x.voces[i].periodo;
+        } else { nota(mut x, i, tono); }
+    }
+    if que == 13 { x.corta = true; }
+    if que == 11 { x.corta = true; x.puesto = dato + 127 & 127; }
+    if que == 12 { x.voces[i].volumen = if dato > 64 { 64 } else { dato }; x.voces[i].chip.volumen = x.voces[i].volumen; }
+    if que == 15 { x.lento = if dato > 31 { 31 } else { if dato == 0 { 1 } else { dato } }; }
+}
+
+fn fila(x: mut Escultura) {
+    // La canción acaba cuando vuelve a una fila por la que ya ha pasado.
+    let sitio = x.puesto * 64 + x.fila;
+    if x.vistas[sitio] {
+        x.acabada = true;
+        for i in 0..x.vistas.len() { x.vistas[i] = false; }
+    }
+    x.vistas[sitio] = true;
+    let trozo: U64 = bytes.u8(ref x.d, 952 + x.puesto);
+    for i in 0..x.voces.len() { x.voces[i].arranca = false; }
+    for i in 0..x.voces.len() { fila_de(mut x, i, 1084 + trozo * 1024 + x.fila * 16 + i * 4); }
+    for i in 0..x.voces.len() {
+        if x.voces[i].arranca { paula.enciende(mut x.voces[i].chip); }
+        x.voces[i].chip.luego = x.voces[i].vuelve;
+        x.voces[i].chip.luego_largo = x.voces[i].vuelta;
+        if not x.voces[i].sintetica { x.voces[i].chip.volumen = x.voces[i].volumen; }
+    }
+    x.fila += 1;
+    if x.fila > 63 or x.corta {
+        x.fila = 0;
+        x.corta = false;
+        x.puesto = x.puesto + 1 & 127;
+        if x.puesto == x.largo { x.puesto = x.vuelve; }
+    }
+}
+
+/// El tono `mas` semitonos por encima, según la tabla del programa.
+fn sube(tono: I32, mas: U64) -> I32 {
+    let t: Array[I32, 36] = [
+        856, 808, 762, 720, 678, 640, 604, 570, 538, 508, 480, 453, 428, 404, 381, 360, 339, 320, 302, 285, 269, 254, 240, 226, 214, 202, 190, 180,
+        170, 160, 151, 143, 135, 127, 120, 113,
+    ];
+    let mut i: U64 = 0;
+    while i < 36 and tono < t[i] { i += 1; }
+    if i + mas < 36 { t[i + mas] } else { tono }
+}
+
+fn lleva(v: mut Voz) {
+    if v.meta == 0 { return (); }
+    v.periodo += if v.baja { 0 - v.cuanto } else { v.cuanto };
+    if v.baja and v.periodo <= v.meta or not v.baja and v.periodo >= v.meta { v.periodo = v.meta; v.meta = 0; }
+    let p = v.periodo;
+    pon_periodo(mut v, p);
+}
+
+fn tiembla(v: mut Voz) {
+    let onda: Array[I32, 32] = [
+        0, 24, 49, 74, 97, 120, 141, 161, 180, 197, 212, 224, 235, 244, 250, 253, 255, 253, 250, 244, 235, 224, 212, 197, 180, 161, 141, 120, 97, 74,
+        49, 24,
+    ];
+    let k: U64 = v.tiembla_en >> 2 & 31;
+    let mueve = onda[k] * v.tiembla >> 7;
+    let p = if v.tiembla_en > 127 { v.periodo - mueve } else { v.periodo + mueve };
+    pon_periodo(mut v, p);
+    v.tiembla_en = v.tiembla_en + v.tiembla_paso * 4 & 255;
+}
+
+fn mueve_volumen(v: mut Voz) {
+    v.volumen += if v.dato > 15 { v.dato >> 4 } else { 0 - (v.dato & 15) };
+    if v.volumen > 64 { v.volumen = 64; }
+    if v.volumen < 0 { v.volumen = 0; }
+    if not v.sintetica { v.chip.volumen = v.volumen; }
+}
+
+/// Lo que hace la orden de una voz entre fila y fila.
+fn sigue(v: mut Voz, tic: U32) {
+    let dato = v.dato;
+    let que = v.orden;
+    if que == 14 { return (); }
+    if que == 0 {
+        let mas: U64 = if tic % 3 == 2 { dato & 15 } else { dato >> 4 };
+        let p = if tic % 3 == 0 or dato == 0 { v.periodo } else { sube(v.periodo, mas) };
+        pon_periodo(mut v, p);
+        return ();
+    }
+    if que == 1 or que == 2 {
+        v.periodo += if que == 1 { 0 - dato } else { dato };
+        if que == 1 and v.periodo < 113 { v.periodo = 113; }
+        if que == 2 and v.periodo > 856 { v.periodo = 856; }
+        let p = v.periodo;
+        pon_periodo(mut v, p);
+        return ();
+    }
+    if que == 3 {
+        if dato != 0 { v.cuanto = dato; v.dato = 0; }
+        lleva(mut v);
+        return ();
+    }
+    if que == 4 {
+        if dato != 0 { v.tiembla_paso = dato >> 4; v.tiembla = dato & 15; }
+        tiembla(mut v);
+        return ();
+    }
+    if que == 5 { lleva(mut v); mueve_volumen(mut v); return (); }
+    if que == 6 { tiembla(mut v); mueve_volumen(mut v); return (); }
+    if not v.sintetica { v.chip.periodo = v.periodo; }
+    if que == 10 { mueve_volumen(mut v); }
+}
+
+/// Media vuelta de seno en 180 pasos, de 0 a 128.
+fn seno(i: U64) -> I32 {
+    // La parábola de Bhaskara: se aparta del seno menos de lo que pesa uno de estos pasos.
+    let x: I32 = i;
+    let y = x * (180 - x);
+    128 * 4 * y / (40500 - y)
+}
+
+/// Un tic de un instrumento sintético.
+fn sintetiza(v: mut Voz, f: ref Ficha) {
+    if v.fase < 3 {
+        let meta = f.meta[v.fase];
+        let paso = f.paso[v.fase];
+        let mut llega = v.nivel == meta;
+        if v.nivel > meta { v.nivel -= paso; llega = v.nivel <= meta; } else if v.nivel < meta { v.nivel += paso; llega = v.nivel >= meta; }
+        if llega {
+            v.nivel = meta;
+            v.fase += 1;
+            if v.fase == 3 { v.espera = f.aguanta; }
+        }
+    } else if v.fase == 3 {
+        v.espera -= 1;
+        if v.espera < 0 { v.fase = 4; }
+    } else {
+        v.nivel -= f.suelta;
+        if v.nivel < 0 { v.nivel = 0; v.sintetica = false; v.fase = 5; paula.apaga(mut v.chip); }
+    }
+    if v.nivel > 32767 { v.nivel = 32767; }
+    if v.nivel < 0 - 32768 { v.nivel = 0 - 32768; }
+    let fuerza = (v.nivel >> 2) * v.volumen >> 6 & 127;
+    v.chip.volumen = if fuerza > 64 { 64 } else { fuerza };
+    v.base = v.base + f.resbala & 65535;
+    v.periodo = v.periodo + f.resbala & 65535;
+    let medio = v.onda_en >= 360;
+    let mueve = seno((if medio { v.onda_en - 360 } else { v.onda_en }) / 2) * f.hondo >> 7;
+    v.chip.periodo = if medio { v.base - mueve } else { v.base + mueve } & 65535;
+    v.onda_en = (v.onda_en + f.prisa * 2) % 720;
+}
+
+fn paso(x: mut Escultura) {
+    x.falta += x.salida / 50.0;
+    x.cuenta += 1;
+    if x.cuenta < x.lento {
+        for i in 0..x.voces.len() { sigue(mut x.voces[i], x.cuenta); }
+    } else {
+        x.cuenta = 0;
+        fila(mut x);
+    }
+    for i in 0..x.voces.len() {
+        if x.voces[i].sintetica and x.voces[i].fase < 5 { sintetiza(mut x.voces[i], ref x.fichas[x.voces[i].ficha]); }
+    }
+    // El programa sacaba el ruido de por dónde iba el haz de la pantalla; aquí lo hace una cuenta.
+    let mut r: U32 = 29479;
+    for i in 0..32 {
+        x.d[x.ondas + 96 + i] = r & 255;
+        x.haz = (x.haz + 27) % 227;
+        r = (r & 65280 | (r & 255) + x.haz & 255) ^ 124;
+        r = (r << 3 | r >> 13) & 65535;
+    }
+}
+
+/// Suma `n` instantes de música a `sale`.
+pub fn rellena(x: mut Escultura, sale: mut List[F32], n: U64) requires sale.len() >= n * 2 "dos números por instante" {
+    let mut hecho: U64 = 0;
+    while hecho < n {
+        while x.falta < 1.0 { paso(mut x); }
+        let mut k: U64 = x.falta.to_i64();
+        if k > n - hecho { k = n - hecho; }
+        x.falta -= k.to_f64();
+        for i in 0..x.voces.len() {
+            let izquierda = i == 0 or i == 3;
+            paula.mezcla(mut x.voces[i].chip, ref x.d, mut sale, hecho, k, if izquierda { 1.0 } else { 0.4 }, if izquierda { 0.4 } else { 1.0 }, x.salida);
+        }
+        hecho += k;
+    }
+}
+
+/// Los instantes que dura, o `tope` si no acaba antes. La deja en su final.
+pub fn dura(x: mut Escultura, tope: U64) -> U64 {
+    let mut n = 0.0;
+    while not x.acabada and n < tope.to_f64() { x.falta = 0.0; paso(mut x); n += x.falta; }
+    n.to_i64()
+}

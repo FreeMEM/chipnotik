@@ -1,5 +1,6 @@
 module musica.fichero level 1
 
+use musica.escultura
 use musica.deli
 use musica.dream
 use musica.eup
@@ -489,6 +490,14 @@ pub fn lee(leer: ref Key[FsRead], ruta: ref Text) -> Result[List[U8], Text] effe
             if soundsmith.es_partitura(ref d) {
                 let otra = ruta.copy() + ".W";
                 return match leer.read_bytes(otra.copy()) { Err(_) => Err("faltan sus muestras, " + otra), Ok(m) => Ok(soundsmith.junta(ref d, ref m)), };
+            }
+            if escultura.es_partitura(ref d) {
+                // Los instrumentos sintéticos de Startrekker o de Audio Sculpture. Sin ellos es un MOD como los demás.
+                for cola in [".nt", ".as"] {
+                    let fichas: List[U8] = match leer.read_bytes(ruta + cola) { Err(_) => [], Ok(m) => m, };
+                    if escultura.son_fichas(ref fichas) { return Ok(escultura.junta(ref d, ref fichas)); }
+                }
+                return Ok(d);
             }
             if mmdc.es(ref d) { return Ok(mmdc.estira(ref d)); }
             if novotrade.es(ref d) { return Ok(novotrade.estira(ref d)); }
