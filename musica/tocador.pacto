@@ -2,6 +2,8 @@ module musica.tocador level 1
 
 use musica.cancion
 use musica.cancion.{Cancion}
+use musica.oido
+use musica.oido.{Oido}
 use musica.partitura
 use musica.vueltas
 
@@ -29,6 +31,8 @@ pub type Tocador {
     trazas: List[F32],
     /// Y la fila de la partitura en cada punto.
     filas: List[U64],
+    /// Lo que se ha escrito de oído, si no tiene partitura.
+    oido: List[Oido],
     puntos: U64,
     /// Instantes seguidos en silencio.
     callado: U64,
@@ -62,8 +66,11 @@ pub fn nuevo_con(datos: List[U8], cual: U64, segundos: U64, salida: U32, numeros
             let n = cancion.canales(ref c);
             let mut filas: List[U64] = [];
             for _i in 0..recuerda() { filas.push(0); }
+            let mut escribe: List[Oido] = [];
+            // Diez filas por segundo.
+            if not partitura.hay(ref c) and cancion.se_escucha(ref c) { let decima: U64 = salida / 10; escribe.push(oido.nuevo(n, decima)); }
             Some(Tocador {
-                c: c, datos: datos, salida: salida, pos: 0, dura: s * salida, baja: false, meta: 0, canales: n, trazas: ceros(n * recuerda()), filas: filas, puntos: 0,
+                c: c, datos: datos, salida: salida, pos: 0, dura: s * salida, baja: false, meta: 0, canales: n, trazas: ceros(n * recuerda()), filas: filas, oido: escribe, puntos: 0,
                 callado: 0, freno: 1.0, ganancia: 1.0, pide: 1.0, borrador: ceros(8192), trozo: ceros(16),
             })
         },
@@ -79,7 +86,16 @@ pub fn toca(t: mut Tocador, fuera: mut List[I16], n: U64) effects { extern, allo
         cancion.rellena(mut t.c, mut t.trozo, cada());
         let k = t.puntos % recuerda();
         cancion.asoma(ref t.c, mut t.trazas, k * t.canales);
-        t.filas[k] = partitura.ahora(ref t.c);
+        if t.oido.len() > 0 {
+            // Basta con escuchar cada milésima.
+            if t.puntos % 8 == 0 {
+                for i in 0..t.canales { let x = cancion.escucha(ref t.c, i, t.salida.to_f64()); oido.oye(mut t.oido[0], i, x); }
+                let por = t.pos + hecho;
+                oido.pasa(mut t.oido[0], cada() * 8, por);
+            }
+            let f = t.oido[0].fila;
+            t.filas[k] = f;
+        } else { t.filas[k] = partitura.ahora(ref t.c); }
         t.puntos += 1;
         let mut pico: F32 = 0.0;
         for i in 0..cada() * 2 { let x = t.trozo[i].abs(); if x > pico { pico = x; } }
@@ -113,6 +129,7 @@ pub fn salta(t: mut Tocador, a: U64) effects { par, extern, alloc } {
     }
     t.meta = a;
     t.callado = 0;
+    if t.oido.len() > 0 { oido.olvida(mut t.oido[0], a); }
 }
 
 /// Anda un poco hacia el sitio pedido; da true cuando ha llegado.

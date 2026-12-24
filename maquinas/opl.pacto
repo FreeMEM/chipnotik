@@ -1,5 +1,7 @@
 module maquinas.opl level 1
 
+use maquinas.oida
+use maquinas.oida.{Oida}
 use comun.mates
 
 // El chip OPL2 (YM3812) de las tarjetas AdLib y Sound Blaster: nueve voces, cada una con dos ondas en las que la primera
@@ -419,4 +421,20 @@ pub fn tono(hz: F64) -> U32 {
     if n < 0.0 { n = 0.0; }
     let x: U32 = mates.redondea(n);
     (b << 10) | x
+}
+
+/// Lo que toca una voz. `salida` son los instantes por segundo.
+pub fn escucha(o: ref Opl, voz: U64) -> Oida requires voz < 18 "hay dieciocho voces" requires o.ondas.len() == 36 "dos ondas por voz" {
+    let nota = o.bajo[voz] | (o.alto[voz] & 3) << 8;
+    let octava = o.alto[voz] >> 2 & 7;
+    let una = voz * 2;
+    let otra = una + 1;
+    let baja = (o.ondas[otra].r[1] & 63) + (if o.ondas[otra].calla > 0 { o.ondas[otra].calla / 8 } else { 0 });
+    let mut que = oida.junta(o.une[voz] & 15, o.ondas[una].r[0]);
+    for j in 2..5 { que = oida.junta(oida.junta(que, o.ondas[una].r[j]), o.ondas[otra].r[j]); }
+    que = oida.junta(que, o.ondas[otra].r[0]);
+    // Se escribe la nota que se oye: la mezcla de las dos ondas se repite cada tanto.
+    let por = oida.comun(oida.medios(o.ondas[una].r[0]), oida.medios(o.ondas[otra].r[0]));
+    let hz = (nota << octava).to_f64() * 49715.9 / 2097152.0 * por.to_f64();
+    Oida { hz: hz, vol: if baja > 62 { 0 } else { 63 - baja }, timbre: que, golpe: if o.tecla[otra] != 0 { 0 } else { 1 } }
 }

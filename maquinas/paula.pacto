@@ -1,5 +1,8 @@
 module maquinas.paula level 1
 
+use maquinas.oida
+use maquinas.oida.{Oida}
+
 // Paula, el chip de sonido del Amiga: cada voz lee un trozo de memoria y, al acabarlo, coge el siguiente que le hayan
 // puesto. Aquí puede haber más de cuatro voces, para los que las mezclaban a mano.
 
@@ -14,6 +17,8 @@ pub type Voz {
     periodo: I32,
     /// De 0 a 64.
     volumen: I32,
+    /// Los bytes que avanza por instante.
+    paso: F64,
     /// Cuántas veces ha llegado al final.
     vueltas: U64,
     /// Lo que suena ahora, para dibujarlo.
@@ -22,7 +27,7 @@ pub type Voz {
 
 /// Una voz callada.
 pub fn nueva() -> Voz {
-    Voz { suena: false, desde: 0, largo: 0, pos: 0.0, luego: 0, luego_largo: 0, periodo: 428, volumen: 0, vueltas: 0, ve: 0.0 }
+    Voz { suena: false, desde: 0, largo: 0, pos: 0.0, luego: 0, luego_largo: 0, periodo: 428, volumen: 0, paso: 0.0, vueltas: 0, ve: 0.0 }
 }
 
 /// Empieza a sonar lo que tenga puesto para después.
@@ -48,6 +53,7 @@ pub fn mezcla(v: mut Voz, memoria: ref List[U8], sale: mut List[F32], donde: U64
 pub fn mezcla_a(v: mut Voz, memoria: ref List[U8], sale: mut List[F32], donde: U64, n: U64, izq: F32, der: F32, paso: F64)
     requires sale.len() >= (donde + n) * 2 "dos números por instante"
 {
+    v.paso = paso;
     if not v.suena { return (); }
     let fuerza = v.volumen.to_f32() * 2.0;
     let mut x: F32 = 0.0;
@@ -94,4 +100,13 @@ pub fn salta(v: mut Voz, n: F64, salida: F64) {
         if v.largo < 2 { v.suena = false; }
         if vueltas > 100000 { v.pos = 0.0; }
     }
+}
+
+/// Lo que toca una voz. `salida` son los instantes por segundo.
+pub fn escucha(v: ref Voz, salida: F64) -> Oida {
+    // Un trozo de dos bytes es el silencio con el que acaba una muestra.
+    if not v.suena or v.largo < 3 or v.volumen <= 0 { return oida.nada(); }
+    let donde: U32 = v.desde & 1048575;
+    let va: U64 = v.pos.to_i64();
+    oida.muestra(v.paso * salida, if v.volumen > 64 { 64 } else { v.volumen }, donde + 256, (v.vueltas & 1048575) << 32 | va)
 }

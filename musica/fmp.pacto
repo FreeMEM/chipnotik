@@ -1,5 +1,7 @@
 module musica.fmp level 1
 
+use maquinas.oida
+use maquinas.oida.{Oida}
 use comun.bytes
 use maquinas.opn
 use musica.japones
@@ -1160,3 +1162,13 @@ pub fn voces(x: ref Fmp) -> U64 { opn.voces(ref x.chip) + (if x.pcm_ini.len() > 
 
 /// Lo que da ahora mismo una voz, para dibujarla.
 pub fn ve(x: ref Fmp, i: U64) -> F32 { let n = opn.voces(ref x.chip); if i < n { opn.ve(ref x.chip, i) } else { x.ppz[i - n].ve } }
+
+/// Lo que toca una voz. `salida` son los instantes por segundo.
+pub fn escucha(x: ref Fmp, i: U64, salida: F64) -> Oida {
+    let n = opn.voces(ref x.chip);
+    if i < n { return opn.escucha(ref x.chip, i, salida); }
+    if i - n >= x.ppz.len() or not x.ppz[i - n].suena { return oida.nada(); }
+    let va: U64 = x.ppz[i - n].va.to_i64();
+    let fin: U32 = x.ppz[i - n].fin.to_i64() & 1048575;
+    oida.muestra(x.ppz[i - n].paso * salida, 48, fin + 256, va)
+}

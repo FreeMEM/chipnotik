@@ -1,5 +1,7 @@
 module musica.magicsynth level 1
 
+use maquinas.oida
+use maquinas.oida.{Oida}
 use comun.bytes
 use maquinas.ay
 use maquinas.ay.{Ay}
@@ -349,4 +351,9 @@ pub fn dura(m: mut Magico, tope: U64) -> U64 {
     let mut n = 0.0;
     while not m.acabada and n < tope.to_f64() { m.falta = 0.0; paso(mut m); n += m.falta; }
     n.to_i64()
+}
+
+/// Lo que toca una voz. `salida` son los instantes por segundo.
+pub fn escucha(m: ref Magico, i: U64, salida: F64) -> Oida {
+    if i < 3 { ay.escucha(ref m.ay, i, salida) } else { oida.nada() }
 }

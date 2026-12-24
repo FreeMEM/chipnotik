@@ -10,7 +10,7 @@ use musica.cancion.{Cancion}
 /// Por dónde va: el lugar en la lista de compases, el compás y la fila.
 pub type Sitio { orden: U64, compas: U64, fila: U64 }
 
-/// Lo que hay en una casilla. La nota va del 1 (do de la octava 0) en adelante; 0 es nada, 254 cortarla y 255 soltarla.
+/// Lo que hay en una casilla. La nota va del 1 (do de la octava 0) en adelante; 0 es nada, 253 un ruido, 254 cortarla y 255 soltarla.
 pub type Casilla { nota: U32, sonido: U32, volumen: Text, efecto: Text }
 
 /// El sitio en un número, para recordar muchos sin gastar.
@@ -61,6 +61,7 @@ pub fn nombre(nota: U32) -> Text effects { alloc } {
     if nota == 0 { return "···"; }
     if nota == 255 { return "==="; }
     if nota == 254 { return "^^^"; }
+    if nota == 253 { return "~~~"; }
     let l = ["C-", "C#", "D-", "D#", "E-", "F-", "F#", "G-", "G#", "A-", "A#", "B-"];
     let octava = (nota - 1) / 12;
     l[(nota - 1) % 12] + (if octava > 9 { "+" } else { octava.to_text() })

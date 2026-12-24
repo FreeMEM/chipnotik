@@ -1,5 +1,7 @@
 module maquinas.opm level 1
 
+use maquinas.oida
+use maquinas.oida.{Oida}
 use maquinas.fm4
 use comun.mates
 
@@ -201,4 +203,21 @@ pub fn mezcla(o: mut Opm, sale: mut List[F32], donde: U64, n: U64, fuerza: F32) 
         sale[i * 2] += (o.viejo[0] + (o.nuevo[0] - o.viejo[0]) * f) * fuerza;
         sale[i * 2 + 1] += (o.viejo[1] + (o.nuevo[1] - o.viejo[1]) * f) * fuerza;
     }
+}
+
+/// Lo que toca una voz. `salida` son los instantes por segundo.
+pub fn escucha(o: ref Opm, i: U64, salida: F64) -> Oida requires i < 8 "hay ocho voces" requires o.ondas.len() == 32 "hay 32 ondas" {
+    let kc = o.nota[i];
+    let letra: I32 = (kc & 15) - (kc >> 2 & 3);
+    let octava: I32 = kc >> 4 & 7;
+    let fino: I32 = o.fino[i];
+    // El la de 440 es la octava 4, y el chip está pensado para un reloj algo más lento.
+    let semis = (octava * 12 + letra - 56).to_f64() + fino.to_f64() / 64.0;
+    let mut que = o.une[i] & 63;
+    for q in 0..4 { for j in 0..5 { if j != 1 { que = oida.junta(que, o.ondas[q * 8 + i].r[j]); } } }
+    let mut por: U32 = 0;
+    for q in 0..4 { por = oida.comun(por, fm4.veces(o.ondas[q * 8 + i].r[0])); }
+    let w = ref o.ondas[24 + i];
+    let baja: I32 = (w.r[1] & 127) + w.calla / 8;
+    Oida { hz: 440.0 * mates.dos_a(semis / 12.0) * o.paso * salida / 111860.8 * por.to_f64(), vol: if baja > 62 { 0 } else { 63 - baja }, timbre: que, golpe: if w.pulsada { 0 } else { 1 } }
 }

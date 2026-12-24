@@ -1,5 +1,7 @@
 module musica.mdx level 1
 
+use maquinas.oida
+use maquinas.oida.{Oida}
 use comun.bytes
 use maquinas.opm
 
@@ -833,3 +835,10 @@ pub fn dura(x: mut Mdx, tope: U64) -> U64 {
 
 /// Lo que da ahora mismo una voz, para dibujarla.
 pub fn ve(x: ref Mdx, i: U64) -> F32 { if i < 8 { x.chip.ve[i] } else { if i < 16 { x.tocan[i - 8].asoma } else { 0.0.to_f32() } } }
+
+/// Lo que toca una voz. `salida` son los instantes por segundo.
+pub fn escucha(x: ref Mdx, i: U64, salida: F64) -> Oida {
+    if i < 8 { return opm.escucha(ref x.chip, i, salida); }
+    if i > 15 or not x.tocan[i - 8].anda { return oida.nada(); }
+    oida.ruido(48, (x.tocan[i - 8].fin & 1048575) + 256, x.tocan[i - 8].pos)
+}

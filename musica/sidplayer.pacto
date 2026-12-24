@@ -1,5 +1,7 @@
 module musica.sidplayer level 1
 
+use maquinas.oida
+use maquinas.oida.{Oida}
 use comun.bytes
 use maquinas.sid
 use maquinas.sid.{Sid}
@@ -576,4 +578,9 @@ pub fn dura(x: mut Sidplayer, tope: U64) -> U64 {
     let fin = tope.to_f64() * x.partes[0].chip.paso;
     while not x.acabada and x.partes[0].chip.t.to_f64() < fin { cuadro(mut x); }
     (x.partes[0].chip.t.to_f64() / x.partes[0].chip.paso).to_i64()
+}
+
+/// Lo que toca una voz. `salida` son los instantes por segundo.
+pub fn escucha(x: ref Sidplayer, i: U64, salida: F64) -> Oida {
+    if i / 3 < x.partes.len() { sid.escucha(ref x.partes[i / 3].chip, i % 3, salida) } else { oida.nada() }
 }

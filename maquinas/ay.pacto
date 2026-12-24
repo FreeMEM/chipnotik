@@ -1,5 +1,8 @@
 module maquinas.ay level 1
 
+use maquinas.oida
+use maquinas.oida.{Oida}
+
 // El chip de sonido AY-3-8910 y su gemelo YM2149: Spectrum 128, Amstrad CPC, MSX y Atari ST.
 //
 // Tres tonos cuadrados, un ruido y una envolvente. Avanza de ocho en ocho pulsos de su reloj, y cada instante de
@@ -143,4 +146,31 @@ pub fn suena(a: mut Ay, sale: mut List[F32], desde: U64, n: U64, fuerza: F32) {
         sale[(desde + i) * 2] += (x - a.media_i) * fuerza;
         sale[(desde + i) * 2 + 1] += (y - a.media_d) * fuerza;
     }
+}
+
+/// Lo que toca una voz. `salida` son los instantes por segundo.
+pub fn escucha(a: ref Ay, i: U64, salida: F64) -> Oida requires i < 3 "hay tres voces" {
+    let fino: U32 = a.r[i * 2];
+    let alto: U32 = a.r[i * 2 + 1];
+    let mezcla: U32 = a.r[7];
+    let v: U32 = a.r[8 + i];
+    let k: U32 = i;
+    let p = fino | (alto & 15) << 8;
+    let tono = mezcla >> k & 1 == 0;
+    let sopla = mezcla >> (3 + k) & 1 == 0;
+    let curva = v & 16 != 0;
+    let vol: U32 = if curva { 60 } else { (v & 15) * 4 };
+    let que = (if tono { 1 } else { 0 }) + (if sopla { 2 } else { 0 }) + (if curva { 4 } else { 0 });
+    // Un tono tan agudo que no se oye es una muestra: no hay nota.
+    if tono and p > 5 { return Oida { hz: a.pasos * salida / (p * 2).to_f64(), vol: vol, timbre: que, golpe: 0 }; }
+    if curva and not sopla {
+        // La envolvente dando vueltas muy deprisa también es una nota.
+        let e: U32 = a.r[11];
+        let f: U32 = a.r[12];
+        let largo = e | f << 8;
+        if largo > 0 and largo < 256 and a.r[13] & 8 != 0 and a.r[13] & 1 == 0 {
+            return Oida { hz: a.pasos * salida / (largo * (if a.r[13] & 2 == 0 { 32 } else { 64 })).to_f64(), vol: vol, timbre: que, golpe: 0 };
+        }
+    }
+    if sopla { oida.ruido(vol, que, 0) } else { oida.nada() }
 }

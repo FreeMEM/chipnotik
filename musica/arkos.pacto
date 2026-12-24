@@ -1,5 +1,7 @@
 module musica.arkos level 1
 
+use maquinas.oida
+use maquinas.oida.{Oida}
 use comun.bytes
 use comun.deflate
 use maquinas.ay
@@ -1129,3 +1131,8 @@ pub fn voces(x: ref Arkos) -> U64 { x.voces.len() }
 
 /// Lo que da ahora mismo una voz, para dibujarla.
 pub fn ve(x: ref Arkos, i: U64) -> F32 { if i < x.voces.len() { x.chips[i / 3].ay.ve[i % 3] } else { 0.0 } }
+
+/// Lo que toca una voz. `salida` son los instantes por segundo.
+pub fn escucha(x: ref Arkos, i: U64, salida: F64) -> Oida {
+    if i < x.voces.len() and i / 3 < x.chips.len() { ay.escucha(ref x.chips[i / 3].ay, i % 3, salida) } else { oida.nada() }
+}

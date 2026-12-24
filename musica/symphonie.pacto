@@ -1,5 +1,7 @@
 module musica.symphonie level 1
 
+use maquinas.oida
+use maquinas.oida.{Oida}
 use comun.bytes
 use comun.mates
 use musica.symmod
@@ -551,3 +553,11 @@ pub fn dura(x: mut Symphonie, tope: U64) -> U64 {
 
 /// Lo que da ahora mismo una voz, para dibujarla.
 pub fn ve(x: ref Symphonie, i: U64) -> F32 { if i < x.voces.len() { x.voces[i].asoma } else { 0.0.to_f32() } }
+
+/// Lo que toca una voz. `salida` son los instantes por segundo.
+pub fn escucha(x: ref Symphonie, i: U64, salida: F64) -> Oida {
+    if i >= x.voces.len() or not x.voces[i].anda { return oida.nada(); }
+    let v = x.voces[i].volumen * 0.64;
+    let que: U32 = x.voces[i].ins & 255;
+    oida.muestra(x.voces[i].hz, if v < 0.0 { 0 } else { if v > 63.0 { 63 } else { v.to_i64() } }, que, 0)
+}

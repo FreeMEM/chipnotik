@@ -13,7 +13,6 @@ use ventana.estilo.{Letras, fondo, panel, claro, medio, tenue, realce, ambar, bl
 use musica.coleccion
 use musica.coleccion.{Ficha}
 use musica.fichero
-use musica.partitura
 use musica.sonoridad
 use musica.sonoridad.{Medidor}
 use musica.tocador
@@ -206,7 +205,7 @@ fn cambia_partitura(a: mut App, db: ref Db) effects { extern, alloc, fs.read, fs
     let _g = coleccion.guarda(ref db, ref "partitura", ref como);
 }
 
-fn con_partitura(a: ref App) -> Bool { a.sonando.len() > 0 and partitura.hay(ref a.sonando[0].c) }
+fn con_partitura(a: ref App) -> Bool { a.sonando.len() > 0 and rejilla.hay(ref a.sonando[0]) }
 
 fn cambia_iguala(a: mut App, db: ref Db) effects { extern, alloc, fs.read, fs.write } {
     a.iguala = not a.iguala;
@@ -614,7 +613,9 @@ pub fn pinta(l: mut Lienzo, t: mut Letras, a: ref App, pendientes: U64) effects 
         let hueco = l.al - alto_cabeza() - alto_pie() - 14;
         let hay = con_partitura(ref a);
         if hay {
-            let _p = lienzo.escribe(mut l, mut t.normal, l.an - 28 - ancho_boton(), 74, ancho_boton(), ref "patrones", if a.partitura { ambar() } else { medio() });
+            // Escritas de oído no son los patrones del autor: solo las notas que suenan.
+            let dice = if a.sonando[0].oido.len() > 0 { "notas" } else { "patrones" };
+            let _p = lienzo.escribe(mut l, mut t.normal, l.an - 28 - ancho_boton(), 74, ancho_boton(), ref dice, if a.partitura { ambar() } else { medio() });
         }
         if hay and a.partitura and hueco > 220 {
             let arriba = estilo.menor(hueco / 4, 130);

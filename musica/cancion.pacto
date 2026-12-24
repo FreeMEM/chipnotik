@@ -1,5 +1,14 @@
 module musica.cancion level 1
 
+use maquinas.oida
+use maquinas.oida.{Oida}
+use maquinas.ay
+use maquinas.sid
+use maquinas.pokey
+use maquinas.scc
+use maquinas.saa
+use maquinas.paula
+use maquinas.opl
 use maquinas.led
 use maquinas.led.{Led}
 use musica.masi
@@ -2795,4 +2804,135 @@ pub fn va_por(c: ref Cancion) -> F64 {
     if c.con_sndh.len() > 0 { return sndh.va_por(ref c.con_sndh[0]); }
     if c.con_sap.len() > 0 { return sap.va_por(ref c.con_sap[0]); }
     0.0
+}
+
+/// ¿Se sabe qué nota toca cada voz?
+pub fn se_escucha(c: ref Cancion) -> Bool { c.con_beep.len() + c.con_magico30.len() + c.con_gra.len() + c.modulo.len() == 0 }
+
+/// Lo que toca un canal. `salida` son los instantes por segundo.
+pub fn escucha(c: ref Cancion, i: U64, salida: F64) -> Oida requires i < canales(ref c) "no hay tantos canales" {
+    for t in c.con_tfmx { return if i < t.voces.len() { paula.escucha(ref t.voces[i].chip, salida) } else { oida.nada() }; }
+    for m in c.con_sndh { return if i < 3 { ay.escucha(ref m.bus.ay, i, salida) } else { oida.nada() }; }
+    for a in c.con_ftm { return if i < 8 { paula.escucha(ref a.voces[i].chip, salida) } else { oida.nada() }; }
+    for a in c.con_puma { return if i < 4 { paula.escucha(ref a.voces[i].chip, salida) } else { oida.nada() }; }
+    for a in c.con_jam { return if i < 4 { paula.escucha(ref a.voces[i].chip, salida) } else { oida.nada() }; }
+    for a in c.con_sid2 { return if i < 4 { paula.escucha(ref a.voces[i].chip, salida) } else { oida.nada() }; }
+    for a in c.con_sonix { return if i < 4 { paula.escucha(ref a.voces[i].chip, salida) } else { oida.nada() }; }
+    for a in c.con_aprosys { return if i < 4 { paula.escucha(ref a.voces[i].chip, salida) } else { oida.nada() }; }
+    for a in c.con_robotham { return if i < a.voces.len() { paula.escucha(ref a.voces[i].chip, salida) } else { oida.nada() }; }
+    for a in c.con_dream { return if i < 4 { paula.escucha(ref a.voces[i].chip, salida) } else { oida.nada() }; }
+    for a in c.con_gluemon { return if i < 4 { paula.escucha(ref a.voces[i].chip, salida) } else { oida.nada() }; }
+    for a in c.con_speedy { return if i < 4 { paula.escucha(ref a.voces[i].chip, salida) } else { oida.nada() }; }
+    for a in c.con_ems { return if i < 4 { paula.escucha(ref a.voces[i].chip, salida) } else { oida.nada() }; }
+    for a in c.con_ems6 { return if i < a.voces.len() { paula.escucha(ref a.voces[i].chip, salida) } else { oida.nada() }; }
+    for a in c.con_fashion { return if i < 4 { paula.escucha(ref a.voces[i].chip, salida) } else { oida.nada() }; }
+    for a in c.con_shields { return if i < 4 { paula.escucha(ref a.voces[i].chip, salida) } else { oida.nada() }; }
+    for a in c.con_verswyvelen { return if i < 4 { paula.escucha(ref a.voces[i].chip, salida) } else { oida.nada() }; }
+    for a in c.con_escultura { return if i < 4 { paula.escucha(ref a.voces[i].chip, salida) } else { oida.nada() }; }
+    for a in c.con_zound { return if i < 4 { paula.escucha(ref a.voces[i].chip, salida) } else { oida.nada() }; }
+    for a in c.con_sjs { return if i < 4 { paula.escucha(ref a.voces[i].chip, salida) } else { oida.nada() }; }
+    for a in c.con_lowe { return if i < 4 { paula.escucha(ref a.voces[i].chip, salida) } else { oida.nada() }; }
+    for a in c.con_maximo { return if i < 4 { paula.escucha(ref a.voces[i].chip, salida) } else { oida.nada() }; }
+    for a in c.con_synthpack { return if i < 4 { paula.escucha(ref a.voces[i].chip, salida) } else { oida.nada() }; }
+    for a in c.con_enlight { return if i < 4 { paula.escucha(ref a.voces[i].chip, salida) } else { oida.nada() }; }
+    for a in c.con_silmarils { return if i < 4 { paula.escucha(ref a.voces[i].chip, salida) } else { oida.nada() }; }
+    for a in c.con_digisonix { return if i < 4 { paula.escucha(ref a.voces[i].chip, salida) } else { oida.nada() }; }
+    for a in c.con_page { return if i < 4 { paula.escucha(ref a.voces[i].chip, salida) } else { oida.nada() }; }
+    for a in c.con_mm { return if i < a.voces.len() { paula.escucha(ref a.voces[i].chip, salida) } else { oida.nada() }; }
+    for a in c.con_pap { return if i < 4 { paula.escucha(ref a.voces[i].chip, salida) } else { oida.nada() }; }
+    for a in c.con_info { return if i < 4 { paula.escucha(ref a.voces[i].chip, salida) } else { oida.nada() }; }
+    for a in c.con_lori { return if i < 4 { paula.escucha(ref a.voces[i].chip, salida) } else { oida.nada() }; }
+    for a in c.con_fpl { return if i < 4 { paula.escucha(ref a.canales[i].chip, salida) } else { oida.nada() }; }
+    for a in c.con_med { return if i < 4 { paula.escucha(ref a.partes[i].chip, salida) } else { oida.nada() }; }
+    for a in c.con_funk { return funk.escucha(ref a, i, salida); }
+    for a in c.con_amc { return if i < 4 { paula.escucha(ref a.voces[i].chip, salida) } else { oida.nada() }; }
+    for a in c.con_mug { return if i < a.voces.len() { paula.escucha(ref a.voces[i].chip, salida) } else { oida.nada() }; }
+    for a in c.con_aon { return if i < a.voces.len() { paula.escucha(ref a.voces[i].chip, salida) } else { oida.nada() }; }
+    for a in c.con_s98 { return s98.escucha(ref a, i, salida); }
+    for a in c.con_eup { return eup.escucha(ref a, i, salida); }
+    for a in c.con_mbm { return mbm.escucha(ref a, i, salida); }
+    for a in c.con_fst { return fst.escucha(ref a, i, salida); }
+    for a in c.con_mgs { return mgs.escucha(ref a, i, salida); }
+    for a in c.con_mpk { return mpk.escucha(ref a, i, salida); }
+    for a in c.con_bgm { return bgm.escucha(ref a, i, salida); }
+    for a in c.con_opx { return opx.escucha(ref a, i, salida); }
+    for a in c.con_hipc { return hipc.escucha(ref a, i, salida); }
+    for a in c.con_arkos { return arkos.escucha(ref a, i, salida); }
+    for a in c.con_maxtrax { return maxtrax.escucha(ref a, i, salida); }
+    for a in c.con_hipst { return hipst.escucha(ref a, i, salida); }
+    for a in c.con_ssd { return ssd.escucha(ref a, i, salida); }
+    for a in c.con_magico { return magicsynth.escucha(ref a, i, salida); }
+    for a in c.con_magico25 { return magicsynth25.escucha(ref a, i, salida); }
+    for a in c.con_mon { return musicmon.escucha(ref a, i, salida); }
+    for a in c.con_mmmo { return tao_hubbard.escucha(ref a, i, salida); }
+    for a in c.con_elof { return elof.escucha(ref a, i, salida); }
+    for a in c.con_psgt { return psgtracker.escucha(ref a, i, salida); }
+    for a in c.con_cyber { return cybertracker.escucha(ref a, i, salida); }
+    for a in c.con_mus { return sidplayer.escucha(ref a, i, salida); }
+    for a in c.con_goat { return goat.escucha(ref a, i, salida); }
+    for a in c.con_msxx { return musixx.escucha(ref a, i, salida); }
+    for a in c.con_vict { return victracker.escucha(ref a, i, salida); }
+    for a in c.con_schar { return scharvona.escucha(ref a, i, salida); }
+    for a in c.con_arma { return armalyte.escucha(ref a, i, salida); }
+    for a in c.con_cross { return crossley.escucha(ref a, i, salida); }
+    for a in c.con_chipmon { return chipmon.escucha(ref a, i, salida); }
+    for a in c.con_stos { return stos.escucha(ref a, i, salida); }
+    for a in c.con_tfst { return tfmx_st.escucha(ref a, i, salida); }
+    for a in c.con_graft { return graftgold.escucha(ref a, i, salida); }
+    for a in c.con_dosound { return dosound.escucha(ref a, i, salida); }
+    for a in c.con_fmp { return fmp.escucha(ref a, i, salida); }
+    for a in c.con_tfe { return tfe.escucha(ref a, i, salida); }
+    for a in c.con_starkos { return starkos.escucha(ref a, i, salida); }
+    for a in c.con_pmd { return pmd.escucha(ref a, i, salida); }
+    for a in c.con_mdx { return mdx.escucha(ref a, i, salida); }
+    for a in c.con_syph { return symphonie.escucha(ref a, i, salida); }
+    for a in c.con_sonic { return if i < 4 { paula.escucha(ref a.voces[i].chip, salida) } else { oida.nada() }; }
+    for a in c.con_syn { return if i < 4 { paula.escucha(ref a.voces[i].chip, salida) } else { oida.nada() }; }
+    for a in c.con_fab { return if i < 4 { paula.escucha(ref a.voces[i].chip, salida) } else { oida.nada() }; }
+    for a in c.con_ctrl { return if i < 4 { paula.escucha(ref a.voces[i].chip, salida) } else { oida.nada() }; }
+    for a in c.con_jos { return if i < 4 { paula.escucha(ref a.voces[i].chip, salida) } else { oida.nada() }; }
+    for a in c.con_fol { return if i < 4 { paula.escucha(ref a.voces[i].chip, salida) } else { oida.nada() }; }
+    for a in c.con_synt { return if i < 4 { paula.escucha(ref a.voces[i].chip, salida) } else { oida.nada() }; }
+    for a in c.con_is { return if i < 4 { paula.escucha(ref a.voces[i].chip, salida) } else { oida.nada() }; }
+    for a in c.con_is1 { return if i < 4 { paula.escucha(ref a.voces[i].chip, salida) } else { oida.nada() }; }
+    for a in c.con_voo { return if i < 4 { paula.escucha(ref a.voces[i].chip, salida) } else { oida.nada() }; }
+    for a in c.con_delta { return if i < 4 { paula.escucha(ref a.voces[i].chip, salida) } else { oida.nada() }; }
+    for a in c.con_ml { return if i < a.voces.len() { paula.escucha(ref a.voces[i].chip, salida) } else { oida.nada() }; }
+    for a in c.con_q4 { return if i < a.voces.len() { paula.escucha(ref a.voces[i].chip, salida) } else { oida.nada() }; }
+    for a in c.con_ss { return soundsmith.escucha(ref a, i, salida); }
+    for a in c.con_arq { return archimedes.escucha(ref a, i, salida); }
+    for a in c.con_quadra { return if i < 4 { paula.escucha(ref a.voces[i].chip, salida) } else { oida.nada() }; }
+    for a in c.con_dss { return if i < 4 { paula.escucha(ref a.voces[i].chip, salida) } else { oida.nada() }; }
+    for a in c.con_fc { return if i < 4 { paula.escucha(ref a.voces[i].chip, salida) } else { oida.nada() }; }
+    for a in c.con_bp { return if i < 4 { paula.escucha(ref a.voces[i].chip, salida) } else { oida.nada() }; }
+    for p in c.con_stc { return if i < 3 { ay.escucha(ref p.ay, i, salida) } else { oida.nada() }; }
+    for p in c.con_fxm { return if i < 3 { ay.escucha(ref p.ay, i, salida) } else { oida.nada() }; }
+    for p in c.con_sqt { return if i < 3 { ay.escucha(ref p.ay, i, salida) } else { oida.nada() }; }
+    for p in c.con_ftc { return if i < 3 { ay.escucha(ref p.ay, i, salida) } else { oida.nada() }; }
+    for p in c.con_gtr { return if i < 3 { ay.escucha(ref p.ay, i, salida) } else { oida.nada() }; }
+    for p in c.con_psm { return if i < 3 { ay.escucha(ref p.ay, i, salida) } else { oida.nada() }; }
+    for p in c.con_pt { return if i < 3 { ay.escucha(ref p.ay, i, salida) } else { oida.nada() }; }
+    for g in c.con_ym { return if i < 3 { ay.escucha(ref g.ay, i, salida) } else { oida.nada() }; }
+    for m in c.con_zx { return if i < 3 { ay.escucha(ref m.ay, i, salida) } else { oida.nada() }; }
+    for m in c.con_juego { for a in m.bus.amiga { return if i < 4 { paula.escucha(ref a.voces[i], salida) } else { oida.nada() }; } }
+    for a in c.con_ahx {
+        // Su nota más grave, el do de la primera octava, es el periodo 3424.
+        let v = ref a.voces[i];
+        let vol: I32 = if v.volumen > 0 { v.volumen } else { 0 };
+        return if v.periodo > 0 { Oida { hz: 111970.0 / v.periodo.to_f64(), vol: vol, timbre: 0, golpe: 0 } } else { oida.nada() };
+    }
+    for a in c.con_adlib { let v = if a.con_a2m.len() > 0 { a2m.voz(ref a.con_a2m[0], i) } else { i }; return if v < 18 { opl.escucha(ref a.chip, v) } else { oida.nada() }; }
+    for m in c.con_c64 { return if i < 3 { sid.escucha(ref m.bus.sid, i, salida) } else { oida.nada() }; }
+    for p in c.con_midi { return midi.escucha(ref p, i); }
+    for m in c.con_sap { return if i / 4 < m.bus.pokeys.len() { pokey.escucha(ref m.bus.pokeys[i / 4], i % 4, salida) } else { oida.nada() }; }
+    for m in c.con_kss {
+        if i < 3 { return ay.escucha(ref m.ay, i, salida); }
+        if canales(ref c) == 8 { return if i < 8 { scc.escucha(ref m.scc, i - 3, salida) } else { oida.nada() }; }
+        for p in m.pac { let o = opl.escucha(ref p.chip, i - 3); if o.vol > 0 { return o; } }
+        for p in m.audio { let o = opl.escucha(ref p, i - 3); if o.vol > 0 { return o; } }
+        return oida.nada();
+    }
+    for m in c.con_sam { return if i < 6 { saa.escucha(ref m.chip, i) } else { oida.nada() }; }
+    for m in c.con_zx { return if i < 3 { ay.escucha(ref m.ay, i, salida) } else { oida.nada() }; }
+    oida.nada()
 }

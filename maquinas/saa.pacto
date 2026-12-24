@@ -1,5 +1,8 @@
 module maquinas.saa level 1
 
+use maquinas.oida
+use maquinas.oida.{Oida}
+
 // El chip SAA1099 de Philips, el del SAM Coupé: seis voces en estéreo, dos ruidos y dos curvas de volumen.
 
 /// Una de las dos curvas: la primera manda en la voz 2 y la segunda, en la 5.
@@ -184,4 +187,17 @@ pub fn suena(s: mut Saa, sale: mut List[F32], desde: U64, n: U64, fuerza: F32) r
         sale[i * 2] += (l - s.medio[0]) * fuerza;
         sale[i * 2 + 1] += (r - s.medio[1]) * fuerza;
     }
+}
+
+/// Lo que toca una voz. `salida` son los instantes por segundo.
+pub fn escucha(s: ref Saa, i: U64) -> Oida requires i < 6 "hay seis voces" {
+    let a = s.r[i] & 15;
+    let b = s.r[i] >> 4;
+    let k: U32 = i;
+    let tono = s.r[20] >> k & 1 != 0;
+    let sopla = s.r[21] >> k & 1 != 0;
+    let curva = i % 3 == 2 and s.curvas.len() == 2 and s.curvas[i / 3].r & 128 != 0;
+    let que = (if tono { 1 } else { 0 }) + (if sopla { 2 } else { 0 }) + (if curva { 4 } else { 0 });
+    let vol = if s.r[28] & 1 == 0 or que == 0 { 0 } else { (if a > b { a } else { b }) * 4 };
+    if tono or curva and not sopla { Oida { hz: cambios(ref s, i).to_f64() / 2.0, vol: vol, timbre: que, golpe: 0 } } else { oida.ruido(vol, que, 0) }
 }

@@ -1,5 +1,7 @@
 module musica.maxtrax level 1
 
+use maquinas.oida
+use maquinas.oida.{Oida}
 use comun.bytes
 use maquinas.paula
 use comun.mates
@@ -539,3 +541,8 @@ pub fn dura(x: mut Maxtrax, tope: U64) -> U64 requires x.voces.len() == 4 "cuatr
 
 /// Lo que da ahora mismo una voz, para dibujarla.
 pub fn ve(x: ref Maxtrax, i: U64) -> F32 { if i < x.voces.len() { x.voces[i].chip.ve } else { 0.0 } }
+
+/// Lo que toca una voz. `salida` son los instantes por segundo.
+pub fn escucha(x: ref Maxtrax, i: U64, salida: F64) -> Oida {
+    if i < x.voces.len() { paula.escucha(ref x.voces[i].chip, salida) } else { oida.nada() }
+}

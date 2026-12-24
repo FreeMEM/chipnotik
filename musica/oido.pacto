@@ -1,0 +1,169 @@
+module musica.oido level 1
+
+use comun.mates
+use maquinas.oida.{Oida}
+
+// Escribe de oído lo que toca cada voz de un chip: así las canciones que son un programa (SID, Spectrum, MSX, muchas de Amiga) también
+// se ven como en un tracker. Cada fila es una décima de segundo, y solo se sabe lo que ya ha sonado.
+
+/// Lo que se sabe de una voz.
+type Voz {
+    sonaba: Bool,
+    /// La nota puesta, en semitonos: el 1 es el do de la octava 0. Y si es un ruido.
+    nota: F64, ruido: Bool,
+    vol: U32, golpe: U64,
+    /// Los últimos tonos que ha dado y cuándo, para reconocer un arpegio.
+    tonos: Array[I64, 4], cuando: Array[U64, 4], turno: U64,
+    /// Lo de esta fila: la nota, si entra de golpe, con qué, y el volumen con el que acabó la anterior.
+    escrita: U32, entra: Bool, timbre: U32, vol_antes: U32,
+}
+
+pub type Oido {
+    voces: List[Voz],
+    /// Las últimas filas, y en qué instante empieza cada una.
+    casillas: List[U64],
+    cuando: List[U64],
+    /// Cuántas filas lleva, desde cuál valen, los instantes de una y los que faltan para acabar esta.
+    fila: U64, desde: U64,
+    cada: U64, falta: U64,
+    t: U64,
+    timbres: List[U32],
+}
+
+/// Cuántas filas recuerda.
+pub fn recuerda() -> U64 { 256 }
+
+fn callada() -> Voz {
+    Voz { sonaba: false, nota: 0.0, ruido: false, vol: 0, golpe: 0, tonos: [-1, -1, -1, -1], cuando: [0, 0, 0, 0], turno: 0, escrita: 0, entra: false, timbre: 0, vol_antes: 0 }
+}
+
+/// Un oído para tantas voces. `cada` son los instantes de una fila.
+pub fn nuevo(voces: U64, cada: U64) -> Oido effects { alloc } {
+    let mut v: List[Voz] = [];
+    for _i in 0..voces { v.push(callada()); }
+    let mut casillas: List[U64] = [];
+    for _i in 0..voces * recuerda() { casillas.push(0); }
+    let mut cuando: List[U64] = [];
+    for _i in 0..recuerda() { cuando.push(0); }
+    Oido { voces: v, casillas: casillas, cuando: cuando, fila: 0, desde: 0, cada: cada, falta: cada, t: 0, timbres: [] }
+}
+
+/// Se ha saltado a otro sitio: lo escrito ya no vale.
+pub fn olvida(o: mut Oido, ahora: U64) {
+    for i in 0..o.voces.len() { o.voces[i] = callada(); o.casillas[o.fila % recuerda() * o.voces.len() + i] = 0; }
+    o.desde = o.fila;
+    o.falta = o.cada;
+    o.cuando[o.fila % recuerda()] = ahora;
+}
+
+/// El número de un timbre: los que no caben en dos cifras, por orden de llegada.
+fn numera(o: mut Oido, timbre: U32) -> U32 effects { alloc } {
+    if timbre < 256 { return timbre; }
+    let mut n: U32 = 0;
+    for t in o.timbres { n += 1; if t == timbre { return n; } }
+    if n >= 255 { return 255; }
+    o.timbres.push(timbre);
+    n + 1
+}
+
+/// Lo que toca la voz `i` ahora. Hay que decirlo cada milésima, más o menos.
+pub fn oye(o: mut Oido, i: U64, x: Oida) effects { alloc } requires i < o.voces.len() "no hay tantas voces" {
+    let suena = x.vol > 0 and (x.hz == 0.0 or x.hz > 16.0 and x.hz < 14000.0);
+    let antes = o.voces[i].sonaba;
+    if not suena {
+        if antes {
+            o.voces[i].sonaba = false;
+            if o.voces[i].escrita == 0 { o.voces[i].escrita = 255; }
+        }
+        o.voces[i].vol = 0;
+        o.voces[i].golpe = x.golpe;
+        return ();
+    }
+    let ruido = x.hz == 0.0;
+    let n = if ruido { 0.0 } else { mates.log2(x.hz / 16.3516) * 12.0 + 1.0 };
+    let golpe = not antes or x.golpe < o.voces[i].golpe or x.vol >= o.voces[i].vol + 12;
+    let lejos = n - o.voces[i].nota;
+    let mut nueva = golpe or ruido != o.voces[i].ruido or lejos > 0.6 or lejos < -0.6;
+    if nueva and not ruido {
+        let entera = mates.redondea(n);
+        // Volver a un tono de hace nada es un arpegio, no una nota.
+        let mut sitio: U64 = 4;
+        for k in 0..4 { if o.voces[i].tonos[k] == entera { sitio = k; } }
+        if sitio < 4 {
+            if not golpe and not o.voces[i].ruido and o.t - o.voces[i].cuando[sitio] < o.cada * 2 { nueva = false; }
+        } else {
+            sitio = o.voces[i].turno;
+            o.voces[i].turno = (sitio + 1) % 4;
+            o.voces[i].tonos[sitio] = entera;
+        }
+        o.voces[i].cuando[sitio] = o.t;
+        o.voces[i].nota = entera.to_f64();
+    }
+    if nueva and (o.voces[i].escrita == 0 or o.voces[i].escrita == 255 or golpe and not o.voces[i].entra) {
+        let e: U32 = if ruido { 253 } else { let k = mates.redondea(n); if k < 1 { 1 } else { if k > 120 { 120 } else { k } } };
+        o.voces[i].escrita = e;
+        o.voces[i].entra = golpe;
+        o.voces[i].timbre = numera(mut o, x.timbre);
+    }
+    o.voces[i].sonaba = true;
+    o.voces[i].ruido = ruido;
+    o.voces[i].vol = x.vol;
+    o.voces[i].golpe = x.golpe;
+}
+
+/// Los dos tonos que acompañan al más grave de los que se han oído en esta fila, en semitonos: 3 y 7 se escriben 37.
+fn acorde(v: ref Voz, ahora: U64, cada: U64) -> U64 {
+    let mut base: I64 = 1000;
+    let mut cuantos: U64 = 0;
+    for k in 0..4 { if v.tonos[k] > 0 and ahora - v.cuando[k] < cada { cuantos += 1; if v.tonos[k] < base { base = v.tonos[k]; } } }
+    if cuantos < 3 { return 0; }
+    let mut una: I64 = 16;
+    let mut otra: I64 = 16;
+    for k in 0..4 {
+        if v.tonos[k] > 0 and ahora - v.cuando[k] < cada {
+            let d = v.tonos[k] - base;
+            if d > 0 and d < una { otra = una; una = d; } else { if d > una and d < otra { otra = d; } }
+        }
+    }
+    if una > 15 or otra > 15 { 0 } else { una * 16 + otra }
+}
+
+/// Lo de esta fila, junto en un número.
+fn escrito(v: ref Voz, ahora: U64, cada: U64) -> U64 {
+    let e: U64 = v.escrita;
+    let q: U64 = v.timbre;
+    let vol: U64 = v.vol;
+    let nota = e > 0 and e < 255;
+    // El volumen, cuando hay nota o ha cambiado.
+    let cambia = v.sonaba and (nota or v.vol > v.vol_antes + 3 or v.vol + 3 < v.vol_antes);
+    let a = if v.sonaba and not v.ruido { acorde(ref v, ahora, cada) } else { 0 };
+    e | (if nota { q } else { 0 }) << 8 | (if cambia { vol + 1 } else { 0 }) << 16 | a << 24
+}
+
+/// Pasan `n` instantes; `ahora` es por dónde va la canción.
+pub fn pasa(o: mut Oido, n: U64, ahora: U64) {
+    o.t += n;
+    let cuantas = o.voces.len();
+    let aqui = o.fila % recuerda() * cuantas;
+    for i in 0..cuantas { let w = escrito(ref o.voces[i], o.t, o.cada); o.casillas[aqui + i] = w; }
+    if o.falta > n { o.falta -= n; return (); }
+    o.falta = o.cada;
+    for i in 0..cuantas {
+        o.voces[i].escrita = 0;
+        o.voces[i].entra = false;
+        o.voces[i].vol_antes = o.voces[i].vol;
+    }
+    o.fila += 1;
+    let otra = o.fila % recuerda();
+    o.cuando[otra] = ahora;
+    for i in 0..cuantas { o.casillas[otra * cuantas + i] = 0; }
+}
+
+/// Lo escrito en una fila para una voz: la nota, el timbre, el volumen más uno y el arpegio, de ocho en ocho bits.
+pub fn casilla(o: ref Oido, fila: U64, i: U64) -> U64 {
+    if fila > o.fila or fila < o.desde or o.fila - fila >= recuerda() or i >= o.voces.len() { return 0; }
+    o.casillas[fila % recuerda() * o.voces.len() + i]
+}
+
+/// ¿Está escrita esa fila?
+pub fn esta(o: ref Oido, fila: U64) -> Bool { fila <= o.fila and fila >= o.desde and o.fila - fila < recuerda() }

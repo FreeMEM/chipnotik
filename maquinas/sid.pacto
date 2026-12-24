@@ -1,5 +1,7 @@
 module maquinas.sid level 1
 
+use maquinas.oida
+use maquinas.oida.{Oida}
 use comun.mates
 
 // El chip de sonido del Commodore 64, en sus dos versiones: 6581 y 8580. Avanza ciclo a ciclo.
@@ -284,4 +286,12 @@ pub fn avanza(s: mut Sid, hasta: U64) {
             s.sumados = 0.0;
         }
     }
+}
+
+/// Lo que toca una voz. `salida` son los instantes por segundo.
+pub fn escucha(s: ref Sid, i: U64, salida: F64) -> Oida requires i < 3 "hay tres voces" {
+    let f = s.r[i * 7] | s.r[i * 7 + 1] << 8;
+    let mando = s.r[i * 7 + 4];
+    let vol = if mando & 240 == 0 { 0 } else { s.env[i] >> 2 };
+    Oida { hz: f.to_f64() * s.paso * salida / 16777216.0, vol: vol, timbre: mando & 246, golpe: if mando & 1 == 1 { 0 } else { 1 } }
 }

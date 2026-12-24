@@ -1,5 +1,7 @@
 module musica.pmd level 1
 
+use maquinas.oida
+use maquinas.oida.{Oida}
 use comun.bytes
 use maquinas.opn
 use musica.japones
@@ -1187,3 +1189,8 @@ pub fn voces(x: ref Pmd) -> U64 { opn.voces(ref x.chip) }
 
 /// Lo que da ahora mismo una voz, para dibujarla.
 pub fn ve(x: ref Pmd, i: U64) -> F32 { opn.ve(ref x.chip, i) }
+
+/// Lo que toca una voz. `salida` son los instantes por segundo.
+pub fn escucha(x: ref Pmd, i: U64, salida: F64) -> Oida {
+    opn.escucha(ref x.chip, i, salida)
+}

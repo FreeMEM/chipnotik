@@ -1,10 +1,12 @@
 module pruebas.partitura level 1
 
 use musica.cancion
+use musica.oido
 use musica.partitura
+use musica.tocador
 
 // Lee rutas por la entrada y, en cada canción que tenga partitura, la sigue dos minutos sin sonido y lee todas las casillas de
-// los compases por los que pasa. Dice cuántos compases y cuántas notas ha visto.
+// los compases por los que pasa. Las que no la tienen se tocan veinte segundos, y lee lo que se escribe de oído. Dice cuántos compases y cuántas notas ha visto.
 
 fn main(c: Key[Console], leer: Key[FsRead]) effects { par, extern, console.print, console.read, alloc, fs.read } {
     let mut borrador: List[F32] = [];
@@ -19,7 +21,24 @@ fn main(c: Key[Console], leer: Key[FsRead]) effects { par, extern, console.print
                 None => c.print("  no se abre"),
                 Some(q) => {
                     let mut x = q;
-                    if not partitura.hay(ref x) { c.print("  sin partitura"); } else {
+                    if not partitura.hay(ref x) {
+                        match tocador.nuevo(d.copy(), 0, 20, 48000) {
+                            None => c.print("  no se abre"),
+                            Some(y) => {
+                                let mut t = y;
+                                let mut fuera: List[I16] = [];
+                                let mut notas: U64 = 0;
+                                for _i in 0..20 {
+                                    fuera = [];
+                                    tocador.toca(mut t, mut fuera, 48000);
+                                    for o in t.oido {
+                                        for f in 0..11 { for k in 0..t.canales { if o.fila >= f { let u = oido.casilla(ref o, o.fila - f, k) & 255; if u > 0 and u < 255 { notas += 1; } } } }
+                                    }
+                                }
+                                c.print((if t.oido.len() > 0 { "  de oído, notas " } else { "  sin partitura " }) + notas.to_text());
+                            },
+                        }
+                    } else {
                         let canales = cancion.canales(ref x);
                         let mut antes: U64 = 1 << 62;
                         let mut compases: U64 = 0;

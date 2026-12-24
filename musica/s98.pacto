@@ -1,5 +1,7 @@
 module musica.s98 level 1
 
+use maquinas.oida
+use maquinas.oida.{Oida}
 use comun.bytes
 use maquinas.ay
 use maquinas.opl
@@ -226,4 +228,15 @@ pub fn ve(x: ref S98, i: U64) -> F32 {
     for o in x.oplls { if k < 9 { return o.chip.ve[k]; } k -= 9; }
     for o in x.opls { if k < 9 { return o.ve[k]; } k -= 9; }
     0.0.to_f32()
+}
+
+/// Lo que toca una voz. `salida` son los instantes por segundo.
+pub fn escucha(x: ref S98, i: U64, salida: F64) -> Oida {
+    let mut k = i;
+    for o in x.opns { let c = opn.voces(ref o); if k < c { return opn.escucha(ref o, k, salida); } k -= c; }
+    for o in x.opms { if k < 8 { return opm.escucha(ref o, k, salida); } k -= 8; }
+    for o in x.ays { if k < 3 { return ay.escucha(ref o, k, salida); } k -= 3; }
+    for o in x.oplls { if k < 9 { return opl.escucha(ref o.chip, k); } k -= 9; }
+    for o in x.opls { if k < 9 { return opl.escucha(ref o, k); } k -= 9; }
+    oida.nada()
 }

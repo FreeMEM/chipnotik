@@ -1,5 +1,7 @@
 module maquinas.ensoniq level 1
 
+use maquinas.oida
+use maquinas.oida.{Oida}
 use comun.bytes
 
 // El Ensoniq 5503 del Apple IIGS: 32 osciladores que leen muestras de una memoria propia de 64 KB. Van por parejas, y uno puede
@@ -79,4 +81,10 @@ fn turno(o: mut Oscilador, d: ref List[U8], en: U64, relevo: Bool) -> Bool {
         return modo == 3;
     }
     false
+}
+
+/// Lo que toca una voz. `salida` son los instantes por segundo.
+pub fn escucha(o: ref Oscilador) -> Oida {
+    let vol: U32 = (o.volumen * 64.0).to_i64() & 127;
+    Oida { hz: o.tono.to_f64() / 40.0, vol: if o.control & 1 == 1 { 0 } else { vol }, timbre: (o.base & 1048575) + 256, golpe: 0 }
 }

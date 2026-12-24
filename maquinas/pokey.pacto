@@ -1,5 +1,8 @@
 module maquinas.pokey level 1
 
+use maquinas.oida
+use maquinas.oida.{Oida}
+
 // El chip POKEY de los Atari de 8 bits: cuatro canales que cuentan hacia atrás y, al llegar a cero, cambian de nivel o
 // copian el bit de turno de una secuencia de ruido.
 
@@ -185,4 +188,15 @@ pub fn proximo(p: ref Pokey) -> U64 {
     if p.deja & 2 != 0 and p.fin[1] < s { s = p.fin[1]; }
     if p.deja & 4 != 0 and p.fin[3] < s { s = p.fin[3]; }
     s
+}
+
+/// Lo que toca una voz. `salida` son los instantes por segundo.
+pub fn escucha(p: ref Pokey, i: U64, salida: F64) -> Oida requires i < 4 "hay cuatro voces" {
+    let c = p.c[i];
+    let vol = if c & 16 != 0 { 0 } else { (c & 15) * 4 };
+    let limpia = c & 32 != 0;
+    if not limpia and c & 64 == 0 { return oida.ruido(vol, c & 240, 0); }
+    // La secuencia corta se repite cada quince pasos: es más grave.
+    let hz = p.paso * salida / (p.cada[i] * (if limpia { 2 } else { 15 }) + 1).to_f64();
+    Oida { hz: hz, vol: vol, timbre: c & 240, golpe: 0 }
 }

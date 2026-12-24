@@ -1,5 +1,7 @@
 module musica.cybertracker level 1
 
+use maquinas.oida
+use maquinas.oida.{Oida}
 use comun.bytes
 use maquinas.sid
 use maquinas.sid.{Sid}
@@ -661,4 +663,9 @@ pub fn dura(x: mut Cyber, tope: U64) -> U64 {
     let mut n = 0.0;
     while not x.acabada and n < tope.to_f64() { cuadro(mut x); n += 19656.0 / x.chip.paso; }
     n.to_i64()
+}
+
+/// Lo que toca una voz. `salida` son los instantes por segundo.
+pub fn escucha(x: ref Cyber, i: U64, salida: F64) -> Oida {
+    if i < 3 { sid.escucha(ref x.chip, i, salida) } else { oida.nada() }
 }

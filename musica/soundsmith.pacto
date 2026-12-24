@@ -1,5 +1,7 @@
 module musica.soundsmith level 1
 
+use maquinas.oida
+use maquinas.oida.{Oida}
 use comun.bytes
 use maquinas.ensoniq
 
@@ -220,4 +222,11 @@ pub fn dura(s: mut Sonido, tope: U64) -> U64 {
     let mut n = 0.0;
     while not s.acabada and n < tope.to_f64() { s.falta = 0.0; paso(mut s); n += s.falta / s.avanza; }
     n.to_i64()
+}
+
+/// Lo que toca una voz. `salida` son los instantes por segundo.
+pub fn escucha(s: ref Sonido, i: U64, salida: F64) -> Oida {
+    if i >= s.pistas.len() { return oida.nada(); }
+    let a = ensoniq.escucha(ref s.pistas[i].par);
+    if a.vol > 0 { a } else { ensoniq.escucha(ref s.pistas[i].impar) }
 }

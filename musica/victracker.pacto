@@ -1,5 +1,7 @@
 module musica.victracker level 1
 
+use maquinas.oida
+use maquinas.oida.{Oida}
 use comun.bytes
 use maquinas.vic
 use maquinas.vic.{Vic}
@@ -266,4 +268,9 @@ pub fn dura(x: mut Victracker, tope: U64) -> U64 {
     let mut n = 0.0;
     while not x.acabada and n < tope.to_f64() { x.falta = 0.0; paso(mut x); n += x.falta; }
     n.to_i64()
+}
+
+/// Lo que toca una voz. `salida` son los instantes por segundo.
+pub fn escucha(x: ref Victracker, i: U64, salida: F64) -> Oida {
+    if i < 4 { vic.escucha(ref x.chip, i, salida) } else { oida.nada() }
 }

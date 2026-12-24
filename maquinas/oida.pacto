@@ -1,0 +1,36 @@
+module maquinas.oida level 1
+
+// Lo que está tocando una voz de un chip, para escribirlo como una partitura.
+
+/// El tono (0 si es un ruido o no se sabe), lo fuerte que suena de 0 a 64 (0, callada), con qué, y un número que solo baja cuando la
+/// nota se vuelve a tocar. El `timbre` de 0 a 255 se enseña tal cual; los mayores se numeran según van saliendo.
+pub type Oida { hz: F64, vol: U32, timbre: U32, golpe: U64 }
+
+/// Una voz callada.
+pub fn nada() -> Oida { Oida { hz: 0.0, vol: 0, timbre: 0, golpe: 0 } }
+
+/// Una muestra que suena a tantos valores por segundo. Como en los trackers del Amiga, 8287 por segundo es un do de la octava 2.
+pub fn muestra(por_segundo: F64, vol: U32, cual: U32, golpe: U64) -> Oida { Oida { hz: por_segundo / 126.7, vol: vol, timbre: cual, golpe: golpe } }
+
+/// Un ruido o un tambor.
+pub fn ruido(vol: U32, cual: U32, golpe: U64) -> Oida { Oida { hz: 0.0, vol: vol, timbre: cual, golpe: golpe } }
+
+/// Junta varios números en uno de los que se numeran, para distinguir un sonido de otro.
+pub fn junta(antes: U32, x: U32) -> U32 { ((antes *% 31 +% x) & 1048575) + 256 }
+
+/// Lo que se multiplica el tono al mezclar ondas de FM: el mayor número que cabe justo en lo que multiplica cada una. Todo en medios.
+pub fn comun(a: U32, b: U32) -> U32 {
+    let mut x = a;
+    let mut y = b;
+    while y > 0 { let r = x % y; x = y; y = r; }
+    x
+}
+
+/// Los medios que multiplica el número de cuatro bits de una onda del OPL.
+pub fn medios(modo: U32) -> U32 {
+    let n = modo & 15;
+    if n == 0 { return 1; }
+    if n == 11 { return 20; }
+    if n == 13 { return 24; }
+    if n == 14 { 30 } else { n * 2 }
+}

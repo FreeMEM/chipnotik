@@ -1,5 +1,7 @@
 module musica.archimedes level 1
 
+use maquinas.oida
+use maquinas.oida.{Oida}
 use comun.bytes
 
 // Archimedes Tracker y Coconizer, de Acorn Archimedes: de una a ocho voces, con las muestras y el volumen en la escala logarítmica del chip
@@ -518,4 +520,13 @@ pub fn dura(s: mut Sonido, tope: U64) -> U64 {
     let mut n = 0.0;
     while not s.acabada and n < tope.to_f64() { s.falta = 0.0; paso(mut s); if not s.acabada { n += s.falta; } }
     n.to_i64()
+}
+
+/// Lo que toca una voz. `salida` son los instantes por segundo.
+pub fn escucha(s: ref Sonido, i: U64, salida: F64) -> Oida {
+    if i >= s.voces.len() or not s.voces[i].suena or s.voces[i].oido < 1.0 { return oida.nada(); }
+    let v = s.voces[i].volumen / 4;
+    let va: U64 = s.voces[i].pos.to_i64();
+    let hz = 3546895.0 / s.voces[i].oido;
+    oida.muestra(hz, if v < 0 { 0 } else { v }, s.voces[i].instrumento & 255, 0 * va)
 }

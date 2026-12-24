@@ -1,5 +1,8 @@
 module musica.midi level 1
 
+use maquinas.oida
+use maquinas.oida.{Oida}
+use comun.mates
 use comun.bytes
 use bibliotecas.sinte
 use bibliotecas.sinte.{Sinte}
@@ -21,6 +24,8 @@ pub type Partitura {
     pos: U64,
     siguiente: U64,
     dura: U64,
+    /// De cada canal: la última nota más uno, su fuerza, cuántas lleva y el instrumento.
+    notas: Array[U32, 16], fuerzas: Array[U32, 16], veces: Array[U64, 16], puesto: Array[U32, 16],
 }
 
 type Pista {
@@ -157,7 +162,7 @@ pub fn leer(d: ref List[U8], salida: U32) -> Option[Partitura] effects { extern,
             let cola: U64 = salida;
             Some(Partitura {
                 s: s, titulo: titulo, nota: nota, datos: d.copy(), cuando: cuando, que: que, largos: largos, canales: canales, pos: 0, siguiente: 0,
-                dura: fin + cola * 2,
+                dura: fin + cola * 2, notas: Array.fill(0), fuerzas: Array.fill(0), veces: Array.fill(0), puesto: Array.fill(0),
             })
         },
     }
@@ -172,7 +177,24 @@ fn manda(p: mut Partitura, x: U32) effects { extern, alloc } {
         sinte.largo(ref p.s, ref m);
     } else {
         sinte.manda(ref p.s, x & 255, (x >> 8) & 127, (x >> 16) & 127);
+        // La última nota de cada canal, para escribirla.
+        let k: U64 = x & 15;
+        let nota = x >> 8 & 127;
+        let fuerza = x >> 16 & 127;
+        if x & 240 == 144 and fuerza > 0 { p.notas[k] = nota + 1; p.fuerzas[k] = fuerza / 2 + 1; p.veces[k] += 1; }
+        if (x & 240 == 128 or x & 240 == 144 and fuerza == 0) and p.notas[k] == nota + 1 { p.fuerzas[k] = 0; }
+        if x & 240 == 192 { p.puesto[k] = nota; }
     }
+}
+
+/// Lo que toca un canal. El 10 son los tambores.
+pub fn escucha(p: ref Partitura, i: U64) -> Oida {
+    if i >= p.canales.len() { return oida.nada(); }
+    let k = p.canales[i] & 15;
+    let golpe = 4294967296 - p.veces[k];
+    if k == 9 { return oida.ruido(p.fuerzas[k], p.notas[k], golpe); }
+    let n: I64 = p.notas[k];
+    Oida { hz: 440.0 * mates.dos_a((n - 70).to_f64() / 12.0), vol: p.fuerzas[k], timbre: p.puesto[k], golpe: golpe }
 }
 
 /// Suma `n` instantes de sonido a `sale`.

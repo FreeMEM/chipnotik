@@ -1,5 +1,7 @@
 module musica.goat level 1
 
+use maquinas.oida
+use maquinas.oida.{Oida}
 use comun.bytes
 use maquinas.sid
 use maquinas.sid.{Sid}
@@ -821,4 +823,9 @@ pub fn dura(x: mut Goat, tope: U64) -> U64 {
     let una = x.pasada.to_f64() / x.chip.paso;
     while not x.acabada and n < tope.to_f64() { cuadro(mut x); n += una; }
     n.to_i64()
+}
+
+/// Lo que toca una voz. `salida` son los instantes por segundo.
+pub fn escucha(x: ref Goat, i: U64, salida: F64) -> Oida {
+    if i < 3 { sid.escucha(ref x.chip, i, salida) } else { oida.nada() }
 }

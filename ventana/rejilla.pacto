@@ -4,12 +4,16 @@ use ventana.lienzo
 use ventana.lienzo.{Lienzo}
 use ventana.estilo
 use ventana.estilo.{Letras, fondo, panel, claro, medio, tenue, realce, ambar, blanco}
+use musica.oido
 use musica.partitura
+use musica.partitura.{Casilla}
 use musica.tocador
 use musica.tocador.{Tocador}
 
 // La partitura de la canción, como en un tracker: baja fila a fila, con la que suena en el centro. En cada canal, la nota, el
 // sonido, el volumen y el efecto; si no caben, se quitan por detrás.
+//
+// Las que no tienen partitura se escriben de oído según suenan: lo que viene no se sabe, y la fila que suena va abajo.
 
 fn alto_fila() -> I32 { 17 }
 
@@ -24,12 +28,28 @@ fn campo(l: mut Lienzo, t: mut Letras, x: I32, y: I32, dice: ref Text, vacio: re
     if dice == "" { let _v = lienzo.escribe(mut l, mut t.fija, x, y, 200, ref vacio, realce()); } else { let _d = lienzo.escribe(mut l, mut t.fija, x, y, 200, ref dice, color); }
 }
 
+/// ¿Hay algo que dibujar?
+pub fn hay(s: ref Tocador) -> Bool { s.oido.len() > 0 or partitura.hay(ref s.c) }
+
+/// Una casilla de lo escrito de oído.
+fn de_oido(s: ref Tocador, fila: U64, canal: U64) -> Casilla effects { alloc } {
+    let u = oido.casilla(ref s.oido[0], fila, canal);
+    let vol: U32 = u >> 16 & 255;
+    let arpegio: U32 = u >> 24 & 255;
+    Casilla {
+        nota: u & 255, sonido: u >> 8 & 255, volumen: if vol == 0 { "" } else { partitura.dos(vol - 1) },
+        efecto: if arpegio == 0 { "" } else { "0" + partitura.dos(arpegio) },
+    }
+}
+
 /// Dibuja la partitura. `atras` son los puntos de onda que aún no han salido por los altavoces.
 pub fn pinta(l: mut Lienzo, t: mut Letras, s: ref Tocador, atras: U64, color: U32, x: I32, y: I32, an: I32, al: I32) effects { extern, alloc } {
     let filas = (al - 26) / alto_fila();
     if filas < 3 or an < 80 { return (); }
-    let va = partitura.abre(tocador.fila(ref s, atras));
-    let hay: I64 = partitura.filas(ref s.c, va.compas);
+    let de_oidas = s.oido.len() > 0;
+    let suya = tocador.fila(ref s, atras);
+    let va = partitura.abre(if de_oidas { 0 } else { suya });
+    let hay: I64 = if de_oidas { s.oido[0].fila + 1 } else { partitura.filas(ref s.c, va.compas) };
     let letra = lienzo.mide(mut t.fija, ref "0000000000");
     let caben = (an - 16) * 10 / letra - 4;
     let canales: I32 = partitura.canales(ref s.c);
@@ -42,7 +62,7 @@ pub fn pinta(l: mut Lienzo, t: mut Letras, s: ref Tocador, atras: U64, color: U3
     lienzo.recorta(mut l, x, y, an, al);
     // Arriba, por dónde va y los números de los canales.
     let x0 = x + 10;
-    let compas = partitura.dos(va.compas);
+    let compas = if de_oidas { "" } else { partitura.dos(va.compas) };
     let _f = lienzo.escribe(mut l, mut t.fija, x0, y + 16, 60, ref compas, color);
     for c in 0..se_ven {
         let cx = x1 + c * paso;
@@ -50,20 +70,23 @@ pub fn pinta(l: mut Lienzo, t: mut Letras, s: ref Tocador, atras: U64, color: U3
         let _n = lienzo.escribe(mut l, mut t.fija, cx, y + 16, 60, ref numero, tenue());
     }
     if se_ven < canales { let _m = lienzo.escribe(mut l, mut t.fija, x + an - 22, y + 16, 30, ref "+" , medio()); }
-    let centro = filas / 2;
-    let va_por: I64 = va.fila;
+    let centro = if de_oidas { filas - 3 } else { filas / 2 };
+    let va_por: I64 = if de_oidas { suya } else { va.fila };
     lienzo.caja(mut l, x, y + 24 + centro * alto_fila(), an, alto_fila(), realce());
     for k in 0..filas {
         let f: I64 = va_por + k - centro;
-        if f >= 0 and f < hay {
+        if f >= 0 and f < hay and (not de_oidas or oido.esta(ref s.oido[0], f)) {
             let base = y + 24 + k * alto_fila() + 13;
             let suena = k == centro;
-            let marca = if suena { ambar() } else { if f % 4 == 0 { medio() } else { tenue() } };
-            let numero = partitura.dos(f);
+            // De oído, en vez del número de fila va el segundo, cuando cambia.
+            let segundo: U64 = if de_oidas { s.oido[0].cuando[f % oido.recuerda()] / s.salida } else { 0 };
+            let entra = de_oidas and (f == 0 or s.oido[0].cuando[(f + oido.recuerda() - 1) % oido.recuerda()] / s.salida != segundo);
+            let marca = if suena { ambar() } else { if f % 4 == 0 or entra { medio() } else { tenue() } };
+            let numero = if de_oidas { if entra { (segundo % 60).to_text() } else { "" } } else { partitura.dos(f) };
             let _n = lienzo.escribe(mut l, mut t.fija, x0, base, 60, ref numero, marca);
             for c in 0..se_ven {
                 let cx = x1 + c * paso;
-                let q = partitura.casilla(ref s.c, va.compas, f, c);
+                let q = if de_oidas { de_oido(ref s, f, c) } else { partitura.casilla(ref s.c, va.compas, f, c) };
                 let nota = if q.nota == 0 { "" } else { partitura.nombre(q.nota) };
                 let clara = if suena { blanco() } else { claro() };
                 campo(mut l, mut t, cx, base, ref nota, ref "···", clara);
