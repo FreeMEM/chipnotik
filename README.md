@@ -51,7 +51,7 @@ It also answers to the media keys of your desktop.
   Jason Page, Dave Lowe, ZoundMonitor, AProSys, Maximum Effect, Paul Robotham, Synth Dream, Synth Pack, GlueMon, The Musical Enlightenment, Speedy System, EMS (1.24 and 6), Fashion Tracker, Silmarils, Paul Shields, Peter Verswyvelen, NovoTrade and FuchsTracker packed MODs, OctaMED MMDC, Startrekker AM and Audio Sculpture, Digital Sonix & Chrome, SCUMM (the Lucasfilm adventures), Quadra Composer, Symphonie, and many game songs that carry their own player inside.
 - **Commodore 64 and VIC-20:** SID, GoatTracker (1 and 2), Sidplayer (the thousands of `.mus` songs of COMPUTE!, also in stereo for two chips), CyberTracker, VIC-Tracker.
 - **Spectrum, CPC and SAM Coupé:** AY, VTX, PT1 to PT3, STC, ASC, SQT, Beepola, TurboFM, Starkos, Arkos Tracker 2 and 3.
-- **Atari:** SNDH, SC68, YM, MusicMon 2, SidSound Designer, Magic Synth, SAP.
+- **Atari:** SNDH, SC68, YMST (Atari ST tunes prepared for MYST on the Amiga), YM, MusicMon 2, SidSound Designer, Magic Synth, SAP.
 - **MSX and Japanese computers:** KSS, MGSDRV, MPK, MoonBlaster, MuSICA, FAC SoundTracker, MDX, S98, PMD, FMP, EUP.
 - **PC:** S3M, XM, IT, STM, MTM, 669, FAR, ULT, D00, RAD, Loudness ("Tyrian"), RIX (the Softstar games), ROL (AdLib Visual Composer), LucasArts AdLib (Monkey Island, Indiana Jones, Day of the Tentacle), AdLib Tracker 2 (OPL3), KSM ("Ken's Labyrinth"), BAM, MK-Jamz, AMusic, Surprise! AdLib Tracker, Mlat, Digital FM and Master Tracker, IMF (the Id Software and Apogee games), DRO captures from DOSBox, HSC, CMF and more, and MIDI with FluidSynth.
 

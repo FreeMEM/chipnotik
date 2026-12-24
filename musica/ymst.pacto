@@ -1,0 +1,523 @@
+module musica.ymst level 1
+
+use comun.bytes
+use maquinas.ay
+use maquinas.ay.{Ay}
+use maquinas.bus_st
+use maquinas.bus_st.{St}
+use maquinas.m68000
+use maquinas.m68000.{Cpu}
+use maquinas.oida
+use maquinas.oida.{Oida}
+use maquinas.paula
+use maquinas.paula.{Voz}
+use musica.resumen
+
+// YMST: músicas de Atari ST preparadas para el Amiga por Mr. Styckx, con su programa MYST. Son el programa original del juego o de
+// la demo, retocado para que en vez de escribir en el chip deje los registros en una tabla. Aquí se ejecuta en un 68000 una vez
+// por cuadro, y la tabla se le pasa al YM2149. Además de los registros, la tabla lleva por voz una muestra y una "voz de SID": el
+// volumen que cambia entre dos valores al ritmo de un reloj.
+//
+// Muchas llevan el programa en otro fichero, que comparten las del mismo autor. El formato no está documentado: sale de leer
+// esos programas y el MYST.
+
+/// Los segundos que dura un cuadro son un cincuentavo.
+fn ritmo() -> F64 { 50.0 }
+
+/// Dónde se cargan la música y su programa, la tabla, un silencio, y dónde se vuelve cuando acaba una llamada.
+fn aqui() -> U32 { 131072 }
+fn alli() -> U32 { 393216 }
+fn tabla() -> U32 { 1048576 }
+fn silencio() -> U32 { 1052672 }
+fn vuelta() -> U32 { 1056768 }
+fn pila() -> U32 { 2064384 }
+
+/// Dónde están las rutinas que MYST ofrece a los programas; aquí solo hacen algo las de convertir muestras.
+fn ofrece() -> U32 { 1057024 }
+
+pub type Maquina {
+    cpu: Cpu,
+    bus: St,
+    ay: Ay,
+    /// Las muestras: una por cada voz del chip y otra suelta.
+    voces: List[Voz],
+    /// Si la voz toca una muestra, y los cuadros que faltan para mirar por dónde sigue.
+    toca: Array[Bool, 4],
+    falta: Array[U32, 4],
+    /// Lo que le falta a cada voz de SID para cambiar, en instantes.
+    cambia: Array[F64, 3],
+    /// Lo que se llama en cada cuadro.
+    avanza: U32,
+    copia: U32,
+    /// Las voces que se dibujan: alguna usa una cuarta, solo para muestras.
+    cuantas: U64,
+    cuadros: U64,
+    /// Los instantes por segundo.
+    salida: F64,
+    /// Lo que sobra de cada cuadro al pasarlo a instantes.
+    resto: F64,
+    fondo_i: F32,
+    fondo_d: F32,
+}
+
+pub type Ficha {
+    titulo: Text,
+    autor: Text,
+    nota: Text,
+    canciones: U64,
+    primera: U64,
+    /// Lo que dura cada una, en segundos; 0 si no lo dice.
+    duran: List[U64],
+}
+
+/// ¿Es una de estas?
+pub fn es(d: ref List[U8]) -> Bool { bytes.u32b(ref d, 0) == 1498239828 }
+
+/// Dónde empieza la segunda parte: el programa, si ya va pegado detrás.
+fn corte(d: ref List[U8]) -> U64 {
+    if d.len() < 8 { return d.len(); }
+    let n = d.len();
+    if bytes.u32b(ref d, n - 4) != 1498239812 { return n; }
+    let k: U64 = bytes.u32b(ref d, n - 8);
+    if k + 8 < n { k } else { n }
+}
+
+/// El valor de una etiqueta de la cabecera que empieza en `en`; las etiquetas son letras. Un 4294967295 es que no está.
+fn etiqueta(d: ref List[U8], en: U64, letra: U32) -> U32 {
+    for i in 0..40 {
+        let q = en + 4 + i * 8;
+        let t = bytes.u32b(ref d, q);
+        if t == 0 { return 4294967295; }
+        if t == 2147506432 + letra { return bytes.u32b(ref d, q + 4); }
+    }
+    4294967295
+}
+
+fn clase(d: ref List[U8]) -> U32 { etiqueta(ref d, 0, 77) }
+
+/// ¿Es solo el programa, sin música?
+pub fn es_programa(d: ref List[U8]) -> Bool { es(ref d) and clase(ref d) == 1 }
+
+fn texto(d: ref List[U8], letra: U32) -> Text effects { alloc } {
+    let i: U64 = etiqueta(ref d, 0, letra);
+    if i >= d.len() { "" } else { cadena(ref d, i) }
+}
+
+fn cadena(d: ref List[U8], i: U64) -> Text effects { alloc } {
+    let mut n: U64 = 0;
+    while n < 200 and i + n < d.len() and d[i + n] != 0 { n += 1; }
+    let t = bytes.texto(ref d, i, n);
+    t.trim().copy()
+}
+
+/// Las letras y las cifras de un nombre, en minúsculas y sin lo que llevan todos: "YM.TFMX_replay" y "tfmx-replay.ymst" son lo mismo.
+fn llano(l: ref List[U8]) -> List[U8] effects { alloc } {
+    let mut x: List[U8] = [];
+    for c in l {
+        if c >= 48 and c <= 57 or c >= 97 and c <= 122 { x.push(c); }
+        if c >= 65 and c <= 90 { x.push(c + 32); }
+    }
+    let mut y = quita(ref x, ref "ymst", false);
+    y = quita(ref y, ref "replay", false);
+    quita(ref y, ref "ym", true)
+}
+
+fn quita(l: ref List[U8], que: ref Text, delante: Bool) -> List[U8] effects { alloc } {
+    let n = que.len();
+    if l.len() < n { return l.copy(); }
+    let en = if delante { 0 } else { l.len() - n };
+    if not bytes.pone(ref l, en, ref que) { return l.copy(); }
+    let mut x: List[U8] = [];
+    for i in 0..l.len() { if i < en or i >= en + n { x.push(l[i]); } }
+    x
+}
+
+/// El nombre del programa que necesita, o nada si lo lleva dentro o ya lo tiene.
+pub fn pide(d: ref List[U8]) -> List[U8] effects { alloc } {
+    if not es(ref d) or clase(ref d) != 2 or corte(ref d) < d.len() { return []; }
+    let i: U64 = etiqueta(ref d, 0, 79);
+    let mut l: List[U8] = [];
+    let mut n: U64 = 0;
+    while n < 60 and i + n < d.len() and d[i + n] != 0 { l.push(d[i + n]); n += 1; }
+    llano(ref l)
+}
+
+/// ¿Es este nombre de fichero el del programa que se busca?
+pub fn casa(nombre: ref List[U8], quiero: ref List[U8]) -> Bool effects { alloc } {
+    let x = llano(ref nombre);
+    if x.len() != quiero.len() { return false; }
+    for i in 0..x.len() { if x[i] != quiero[i] { return false; } }
+    true
+}
+
+/// La música y su programa en uno.
+pub fn junta(d: ref List[U8], programa: ref List[U8]) -> List[U8] effects { alloc } {
+    let mut l = d.copy();
+    let n = d.len();
+    for x in programa { l.push(x); }
+    for i in 0..4 { l.push((n >> (24 - i * 8)) & 255); }
+    for x in "YMSD".bytes() { l.push(x); }
+    l
+}
+
+/// Lo que cuenta la cabecera.
+pub fn ficha(d: ref List[U8]) -> Ficha effects { alloc } {
+    let mut f = Ficha { titulo: texto(ref d, 83), autor: texto(ref d, 84), nota: texto(ref d, 87), canciones: 1, primera: 0, duran: [] };
+    let desde = etiqueta(ref d, 0, 93);
+    let hasta = etiqueta(ref d, 0, 94);
+    let una = etiqueta(ref d, 0, 95);
+    if desde < 1000 and hasta < 1000 and hasta >= desde { f.canciones = hasta - desde + 1; }
+    if una < 1000 and desde < 1000 and una >= desde and una <= hasta { f.primera = una - desde; }
+    // Los minutos y los segundos: de la única que hay o, si están todas, de cada una.
+    let i: U64 = etiqueta(ref d, 0, 82);
+    if i < d.len() {
+        let mut fin = d.len();
+        for k in 0..32 {
+            let q = 4 + k * 8;
+            let v: U64 = bytes.u32b(ref d, q + 4);
+            if bytes.u32b(ref d, q) == 0 { fin = if fin > d.len() { d.len() } else { fin }; } else { if v > i and v < fin and v > 100 { fin = v; } }
+        }
+        if (fin - i) / 4 >= f.canciones {
+            for k in 0..f.canciones {
+                let m: U64 = bytes.u16b(ref d, i + k * 4);
+                let s: U64 = bytes.u16b(ref d, i + k * 4 + 2);
+                f.duran.push(if m < 60 and s < 60 { m * 60 + s } else { 0 });
+            }
+        }
+    }
+    f
+}
+
+/// Llama a una rutina y espera a que vuelva, sin pasarse de `tope` ciclos.
+fn llama(m: mut Maquina, donde: U32, tope: U64) {
+    if donde == 0 { return (); }
+    m68000.pon_estado(mut m.cpu, 8960);
+    m.cpu.r[15] = pila() - 64;
+    m68000.pon4(mut m.bus, m.cpu.r[15], vuelta());
+    m.cpu.pc = donde;
+    m.cpu.quieto = false;
+    let fin = m.bus.t + tope;
+    while m.cpu.pc & 16777215 != vuelta() and m.bus.t < fin and not m.cpu.quieto {
+        if m.cpu.pc >= ofrece() and m.cpu.pc < ofrece() + 64 { convierte(mut m); }
+        m68000.paso(mut m.cpu, mut m.bus);
+    }
+}
+
+/// Las muestras del ST vienen en cuatro bits, como volúmenes del chip, o en ocho sin signo. El programa pide pasarlas a las del
+/// Amiga entre A0 y A1: por la rutina 40, con la curva del chip; por la 44, con otra casi recta; por la 48, solo el signo.
+fn convierte(m: mut Maquina) {
+    let cual = m.cpu.pc - ofrece();
+    if cual != 40 and cual != 44 and cual != 48 { return (); }
+    let mut i: U64 = m.cpu.r[8] & 16777215;
+    let mut fin: U64 = m.cpu.r[9] & 16777215;
+    if fin > m.bus.ram.len() { fin = m.bus.ram.len(); }
+    while i < fin {
+        let x: U32 = m.bus.ram[i];
+        let v = if x > 127 { 0 } else { x & 15 };
+        let mut y = x ^ 128;
+        if cual == 44 { y = ((if v < 3 { v * 5 } else { v * 4 + 4 }) * 255 >> 6) ^ 128; }
+        if cual == 40 {
+            let k: U64 = v * 2 + 1;
+            let z: U32 = (if v == 0 { 0.0 } else { m.ay.niveles[k & 31].to_f64() * 255.0 }).to_i64() & 255;
+            y = z ^ 128;
+        }
+        m.bus.ram[i] = y;
+        i += 1;
+    }
+}
+
+/// Pone un trozo del fichero en la memoria.
+fn carga(b: mut St, d: ref List[U8], desde: U64, hasta: U64, en: U32) requires hasta <= d.len() "dentro del fichero" {
+    let s: U64 = en;
+    for i in desde..hasta { let q = s + i - desde; if q < b.ram.len() { b.ram[q] = d[i]; } }
+}
+
+/// La dirección de lo que nombra una etiqueta, o 0 si no está.
+fn puerta(d: ref List[U8], en: U64, letra: U32, sitio: U32) -> U32 {
+    let v = etiqueta(ref d, en, letra);
+    if v < 1048576 { sitio + v } else { 0 }
+}
+
+/// Le dice al programa dónde está la música y lo que ocupa, que es lo que ha devuelto la última llamada.
+fn cuenta(m: mut Maquina, donde: U32, largo: U32) {
+    let a = m.cpu.r[8];
+    let z = m.cpu.r[9];
+    if donde > 0 { m68000.pon4(mut m.bus, donde, a); }
+    if largo > 0 { m68000.pon4(mut m.bus, largo, z -% a); }
+}
+
+/// La tabla recién encendida: todo callado.
+fn limpia(b: mut St) {
+    let t = tabla();
+    m68000.pon2(mut b, t + 14, 63);
+    m68000.pon2(mut b, t + 16, 65280);
+    m68000.pon4(mut b, t + 20, ofrece());
+    m68000.pon2(mut b, t + 26, 15);
+    m68000.pon2(mut b, t + 28, 1);
+    let orden: Array[U32, 4] = [0, 2, 3, 1];
+    for c in 0..4 {
+        let k: U32 = c;
+        let v = t + 30 + k * 52;
+        m68000.pon2(mut b, v + 30, 64);
+        m68000.pon4(mut b, v + 32, silencio());
+        m68000.pon4(mut b, v + 36, 65664);
+        m68000.pon4(mut b, v + 42, silencio());
+        m68000.pon4(mut b, v + 46, 65664);
+        // Dónde está cada bloque, en el orden de las voces del Amiga.
+        m68000.pon4(mut b, t + 238 + orden[c] * 4, v);
+    }
+    m68000.pon2(mut b, t + 296, 2048);
+    m68000.pon4(mut b, t + 298, silencio());
+}
+
+/// ¿Se queda la canción con la cuarta voz del Amiga? Lo dice escribiendo un -1 en su casilla de la tabla.
+fn con_cuarta(d: ref List[U8]) -> Bool {
+    for i in 0..d.len() / 2 { if bytes.u32b(ref d, i * 2) == 830275583 and bytes.u16b(ref d, i * 2 + 4) == 28 { return true; } }
+    false
+}
+
+/// Lista para tocar la canción `cual`, contando desde cero.
+pub fn monta(d: ref List[U8], cual: U64, salida: U32) -> Option[Maquina] effects { alloc } requires salida > 0 "instantes por segundo" {
+    let n = corte(ref d);
+    let hay = n < d.len();
+    if not es(ref d) or clase(ref d) == 1 or clase(ref d) == 2 and not hay { return None; }
+    if hay and not (bytes.u32b(ref d, n) == 1498239828 and etiqueta(ref d, n, 77) == 1) { return None; }
+    let mut b = bus_st.nuevo(salida);
+    b.sordo = true;
+    for v in 2..256 { let q: U32 = v * 4; m68000.pon4(mut b, q, vuelta() + 16); }
+    // Donde se vuelve, un salto a sí mismo; y un RTE, para lo que llame al sistema.
+    m68000.pon4(mut b, vuelta(), 1625161216);
+    m68000.pon4(mut b, vuelta() + 16, 1316179569);
+    carga(mut b, ref d, 0, n, aqui());
+    if hay { carga(mut b, ref d, n, d.len() - 8, alli()); }
+    limpia(mut b);
+    for i in 0..32 { let q: U32 = ofrece() + i * 2; m68000.pon2(mut b, q, 20085); }
+    let mut voces: List[Voz] = [];
+    for i in 0..4 { let _i = i; voces.push(paula.nueva()); }
+    let donde = if hay { n } else { 0 };
+    let sitio = if hay { alli() } else { aqui() };
+    let mut m = Maquina {
+        cpu: m68000.nuevo(), bus: b, ay: ay.nuevo(2000000.0, salida * 4, true, 0), voces: voces, toca: [false, false, false, false], falta: [0, 0, 0, 0],
+        cambia: [0.0, 0.0, 0.0], avanza: puerta(ref d, donde, 91, sitio), copia: puerta(ref d, donde, 92, sitio), cuantas: if con_cuarta(ref d) { 4 } else { 3 }, cuadros: 0, salida: salida.to_f64(), resto: 0.0, fondo_i: 0.0, fondo_d: 0.0,
+    };
+    let empieza = puerta(ref d, donde, 90, sitio);
+    if empieza == 0 or m.copia == 0 { return None; }
+    let rato: U64 = 400000000;
+    let p = puerta(ref d, 0, 80, aqui());
+    if p > 0 { m68000.pon4(mut m.bus, p, tabla()); }
+    m.cpu.r[8] = aqui();
+    m.cpu.r[9] = aqui() + n;
+    // Qué número tiene esa canción: el que dice una lista, o contando desde la primera.
+    let mut pista: U32 = cual;
+    let lista = etiqueta(ref d, 0, 96);
+    let desde = etiqueta(ref d, 0, 93);
+    if lista < 1048576 { let q: U64 = lista; pista = bytes.u32b(ref d, q + cual * 4); } else { pista = pista + (if desde < 1000 { desde } else { 1 }); }
+    if hay {
+        let q = puerta(ref d, n, 80, alli());
+        if q > 0 { m68000.pon4(mut m.bus, q, tabla()); }
+        let suya = puerta(ref d, n, 99, alli());
+        let largo = puerta(ref d, n, 100, alli());
+        // Primero se coloca la música y luego el programa; después, lo mismo con lo que hay que retocarles.
+        for letra in 88..90 {
+            llama(mut m, puerta(ref d, 0, letra, aqui()), rato);
+            cuenta(mut m, suya, largo);
+            llama(mut m, puerta(ref d, n, letra, alli()), rato);
+        }
+        m.cpu.r[0] = pista;
+        // Hay músicas que cuentan sus canciones de otra manera: lo que dejen en D0 es lo que vale.
+        llama(mut m, puerta(ref d, 0, 90, aqui()), rato);
+        cuenta(mut m, suya, largo);
+    } else {
+        for letra in 88..90 { llama(mut m, puerta(ref d, 0, letra, aqui()), rato); }
+        m.cpu.r[0] = pista;
+    }
+    llama(mut m, empieza, rato);
+    Some(m)
+}
+
+fn dos(m: ref Maquina, q: U32) -> U32 { m68000.mira4(ref m.bus, q) >> 16 }
+
+/// Un cuadro del programa, y lo que deja en la tabla, al chip.
+fn cuadro(m: mut Maquina) {
+    let avanza = m.avanza;
+    let copia = m.copia;
+    llama(mut m, avanza, 4000000);
+    llama(mut m, copia, 4000000);
+    m.cuadros += 1;
+    let t = tabla();
+    for c in 0..3 {
+        let k: U32 = c;
+        let p = dos(ref m, t + k * 4);
+        m.ay.r[c * 2] = p & 255;
+        m.ay.r[c * 2 + 1] = p >> 8 & 15;
+        m.ay.r[8 + c] = dos(ref m, t + k * 4 + 2) & 31;
+    }
+    m.ay.r[6] = dos(ref m, t + 12) & 31;
+    m.ay.r[7] = dos(ref m, t + 14) & 63;
+    let e = dos(ref m, t + 18);
+    m.ay.r[11] = e & 255;
+    m.ay.r[12] = e >> 8;
+    let forma = dos(ref m, t + 16);
+    if forma < 32768 {
+        ay.escribe(mut m.ay, 13, forma & 15);
+        m68000.pon2(mut m.bus, t + 16, 65280 | forma & 255);
+    }
+    for c in 0..4 { muestra(mut m, c); }
+}
+
+/// Lo que pide la tabla para la muestra de una voz.
+fn muestra(m: mut Maquina, c: U64) requires c < 4 "hay cuatro muestras" {
+    if c >= m.voces.len() { return (); }
+    let k: U32 = c;
+    let q = tabla() + 30 + k * 52;
+    let pide = dos(ref m, q);
+    // La cuarta voz del Amiga dobla a otra, menos cuando la canción se la queda.
+    let mia = c < 3 or dos(ref m, tabla() + 28) >= 32768;
+    if pide & 128 == 0 or not mia {
+        if m.toca[c] { paula.apaga(mut m.voces[c]); }
+        m.toca[c] = false;
+        if c < 3 { m.ay.fijo[c] = -1.0; }
+        return ();
+    }
+    m.toca[c] = true;
+    if c < 3 { m.ay.fijo[c] = 0.0; }
+    let fuerza = dos(ref m, q + 30);
+    if pide & 49152 != 0 {
+        m68000.pon2(mut m.bus, q, pide & 16383);
+        m.voces[c].periodo = dos(ref m, q + 38);
+        let v = (dos(ref m, q + 40) & 127) * (fuerza & 127) / 64;
+        m.voces[c].volumen = if v > 64 { 64 } else { v };
+    }
+    if pide & 32768 != 0 {
+        m.voces[c].luego = m68000.mira4(ref m.bus, q + 32) & 16777215;
+        m.voces[c].luego_largo = dos(ref m, q + 36) * 2;
+        paula.enciende(mut m.voces[c]);
+        m.falta[c] = 2;
+    } else {
+        // Dos cuadros después de empezar, lo que viene cuando se acabe.
+        if pide & 16384 == 0 and m.falta[c] > 0 {
+            m.falta[c] -= 1;
+            if m.falta[c] == 0 {
+                m.voces[c].luego = m68000.mira4(ref m.bus, q + 42) & 16777215;
+                m.voces[c].luego_largo = dos(ref m, q + 46) * 2;
+            }
+        }
+    }
+}
+
+/// Hace sonar un cuadro, a cuatro veces la frecuencia de salida, detrás de lo que quede por recoger.
+fn suena(m: mut Maquina) {
+    let salida = m.salida;
+    m.resto += salida * 4.0 / ritmo();
+    let n: U64 = m.resto.to_i64();
+    m.resto -= n.to_f64();
+    let hay = m.bus.sale.len() / 2;
+    if m.bus.n + n > hay { return (); }
+    let en = m.bus.n;
+    for i in en * 2..(en + n) * 2 { m.bus.sale[i] = 0.0; }
+    // Cada cuánto cambian las voces de SID; 0 si no la hay.
+    let t = tabla();
+    let mut cada: Array[F64, 3] = [0.0, 0.0, 0.0];
+    for c in 0..3 {
+        let k: U32 = c;
+        let q = t + 30 + k * 52;
+        if dos(ref m, q + 2) != 0 and not m.toca[c] {
+            let p = dos(ref m, q + 6);
+            cada[c] = (if p < 10 { 10 } else { p }).to_f64() * salida * 4.0 / 125000.0;
+            m.ay.r[8 + c] = dos(ref m, q + 10) >> 8 & 15;
+        }
+    }
+    let mut va: U64 = 0;
+    while va < n {
+        let mut k = n - va;
+        for c in 0..3 {
+            if cada[c] > 0.0 {
+                if m.cambia[c] < 1.0 {
+                    let i: U32 = c;
+                    let q = t + 38 + i * 52;
+                    let a = m68000.mira4(ref m.bus, q);
+                    m68000.pon4(mut m.bus, q, a >> 16 | (a & 65535) << 16);
+                    m.ay.r[8 + c] = a >> 24 & 15;
+                    m.cambia[c] += cada[c];
+                }
+                let queda: U64 = m.cambia[c].to_i64();
+                if queda < k { k = if queda < 1 { 1 } else { queda }; }
+            }
+        }
+        ay.suena(mut m.ay, mut m.bus.sale, en + va, k, 9000.0);
+        for c in 0..3 { if cada[c] > 0.0 { m.cambia[c] -= k.to_f64(); } }
+        va += k;
+    }
+    for c in 0..m.voces.len() { paula.mezcla(mut m.voces[c], ref m.bus.ram, mut m.bus.sale, en, n, 0.19, 0.19, salida * 4.0); }
+    m.bus.n += n;
+}
+
+/// Suma `n` instantes de sonido a `sale`.
+pub fn rellena(m: mut Maquina, sale: mut List[F32], n: U64) requires sale.len() >= n * 2 "cada instante lleva dos números" {
+    let mut hecho: U64 = 0;
+    while hecho < n {
+        let quiero = if n - hecho > 1024 { 1024 } else { n - hecho };
+        while m.bus.n < quiero * 4 {
+            cuadro(mut m);
+            suena(mut m);
+        }
+        for i in 0..quiero {
+            let mut a: F32 = 0.0;
+            let mut b: F32 = 0.0;
+            for k in 0..4 { a += m.bus.sale[(i * 4 + k) * 2]; b += m.bus.sale[(i * 4 + k) * 2 + 1]; }
+            a = a * 0.25;
+            b = b * 0.25;
+            m.fondo_i += (a - m.fondo_i) * 0.0006;
+            m.fondo_d += (b - m.fondo_d) * 0.0006;
+            sale[(hecho + i) * 2] += a - m.fondo_i;
+            sale[(hecho + i) * 2 + 1] += b - m.fondo_d;
+        }
+        let sobra = m.bus.n - quiero * 4;
+        for i in 0..sobra * 2 { m.bus.sale[i] = m.bus.sale[quiero * 8 + i]; }
+        m.bus.n = sobra;
+        hecho += quiero;
+    }
+}
+
+/// Un cuadro sin sonido, y una huella de lo que hay en el chip.
+pub fn sigue(m: mut Maquina) -> U64 {
+    cuadro(mut m);
+    let mut h = notas(ref m);
+    for i in 8..12 { let v: U64 = m.ay.r[i]; h = resumen.suma(h, v); }
+    h
+}
+
+/// Los tonos y qué suena, sin los volúmenes.
+pub fn notas(m: ref Maquina) -> U64 {
+    let mut h = resumen.vacia();
+    for i in 0..8 { let v: U64 = m.ay.r[i]; h = resumen.suma(h, v); }
+    for c in 0..m.voces.len() { if c < 4 and m.toca[c] { h = resumen.suma(h, m.voces[c].desde); } }
+    h
+}
+
+/// Solo las notas, sin sus temblores.
+pub fn gruesas(m: ref Maquina) -> U64 {
+    let mut h = resumen.vacia();
+    for i in 0..3 {
+        let alto: U64 = m.ay.r[i * 2 + 1] & 15;
+        let bajo: U64 = m.ay.r[i * 2];
+        h = resumen.suma(h, resumen.gruesa(alto << 8 | bajo));
+    }
+    h
+}
+
+/// Los segundos que lleva.
+pub fn va_por(m: ref Maquina) -> F64 { m.cuadros.to_f64() / ritmo() }
+
+/// Lo que suena ahora en una voz, para dibujarla.
+pub fn ve(m: ref Maquina, i: U64) -> F32 {
+    if i >= 4 or i >= m.voces.len() { return 0.0; }
+    if i == 3 or m.toca[i] { m.voces[i].ve } else { m.ay.ve[i] }
+}
+
+/// Lo que toca una voz. `salida` son los instantes por segundo.
+pub fn escucha(m: ref Maquina, i: U64, salida: F64) -> Oida {
+    if i >= 4 or i >= m.voces.len() { return oida.nada(); }
+    if i == 3 or m.toca[i] { return paula.escucha(ref m.voces[i], salida * 4.0); }
+    ay.escucha(ref m.ay, i, salida * 4.0)
+}

@@ -37,6 +37,7 @@ use musica.soundsmith
 use musica.silmarils
 use musica.synthpack
 use musica.tfmx
+use musica.ymst
 use musica.zound
 
 // Lee una canción del disco. Casi todas son un fichero; las TFMX, las de Quartet y las de Richard Joseph son dos, la
@@ -377,6 +378,25 @@ fn de_infogrames(leer: ref Key[FsRead], ruta: ref Text) -> Text effects { alloc,
 }
 
 /// Lo que hay en el fichero de la misma carpeta que se llama así, sin mirar mayúsculas; vacío si no está.
+/// El programa que toca una YMST, que está en su misma carpeta con su nombre escrito de varias maneras.
+fn de_ymst(leer: ref Key[FsRead], ruta: ref Text, quiero: ref List[U8]) -> List[U8] effects { alloc, fs.read } {
+    let mut carpeta = "";
+    let partes = ruta.split("/");
+    for i in 0..partes.len() { if i + 1 < partes.len() { carpeta = carpeta + partes[i] + "/"; } }
+    match leer.list(if carpeta == "" { "." } else { carpeta.copy() }) {
+        Err(_) => [],
+        Ok(l) => {
+            for n in l {
+                let suyo = n.bytes();
+                if ymst.casa(ref suyo, ref quiero) {
+                    match leer.read_bytes(carpeta + n) { Err(_) => {}, Ok(m) => { if ymst.es_programa(ref m) { return m; } }, }
+                }
+            }
+            []
+        },
+    }
+}
+
 fn suyo(leer: ref Key[FsRead], ruta: ref Text, quiero: List[U8]) -> List[U8] effects { alloc, fs.read } {
     if quiero.len() == 0 { return []; }
     match de_mdx(ref leer, ref ruta, ref quiero) {
@@ -428,6 +448,13 @@ pub fn lee(leer: ref Key[FsRead], ruta: ref Text) -> Result[List[U8], Text] effe
             }
             if sonix.es_partitura(ref d) { return con_sonix(ref leer, ref ruta, ref d); }
             if zound.es_partitura(ref d) { return con_zound(ref leer, ref ruta, ref d); }
+            if ymst.es_programa(ref d) { return Err("es el programa que toca otras canciones, no una canción"); }
+            if ymst.es(ref d) {
+                let quiero = ymst.pide(ref d);
+                if quiero.len() == 0 { return Ok(d); }
+                let otra = de_ymst(ref leer, ref ruta, ref quiero);
+                return if otra.len() == 0 { Err("falta el programa que la toca, " + quiero.utf8().unwrap_or("") + "-replay.ymst") } else { Ok(ymst.junta(ref d, ref otra)) };
+            }
             if page.clase(ref d) > 0 {
                 let otra = de_soundplayer(ref ruta);
                 if otra != "" { return match leer.read_bytes(otra.copy()) { Err(_) => Err("faltan sus muestras, " + otra), Ok(m) => Ok(page.junta(ref d, ref m)), }; }
