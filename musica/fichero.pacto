@@ -27,6 +27,7 @@ use musica.sonix
 use musica.soundplayer
 use musica.juegos_amiga
 use musica.soundsmith
+use musica.synthpack
 use musica.tfmx
 use musica.zound
 
@@ -408,6 +409,7 @@ pub fn lee(leer: ref Key[FsRead], ruta: ref Text) -> Result[List[U8], Text] effe
                 if otra != "" { return match leer.read_bytes(otra.copy()) { Err(_) => Err("faltan sus muestras, " + otra), Ok(m) => Ok(page.junta(ref d, ref m)), }; }
             }
             if maximo.es_partitura(ref d) { let otra = de_smp(ref leer, ref ruta)?; return Ok(maximo.junta(ref d, ref otra)); }
+            if synthpack.es_partitura(ref d) { let otra = de_smp(ref leer, ref ruta)?; return Ok(synthpack.junta(ref d, ref otra)); }
             if dream.es_partitura(ref d) { let otra = de_smp(ref leer, ref ruta)?; return Ok(dream.junta(ref d, ref otra)); }
             if robotham.es_partitura(ref d) {
                 let sola = ultimo(ref ruta);
