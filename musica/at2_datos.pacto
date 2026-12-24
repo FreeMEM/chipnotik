@@ -1,0 +1,365 @@
+module musica.at2_datos level 1
+
+use comun.bytes
+
+// Lo que hay dentro de una canción de AdLib Tracker 2: los bloques van comprimidos de tres maneras según la versión, y las
+// partituras cambiaron de forma tres veces. De aquí salen todas igual. Las reglas salen de leer, como documentación, el lector
+// de AdPlug.
+
+/// Una canción abierta.
+pub type Datos {
+    version: U32,
+    /// Sus instrumentos, tablas y ajustes, como los guarda la versión.
+    ajustes: List[U8],
+    /// Las notas: seis números cada una, por partitura, canal y fila.
+    notas: List[U8],
+    partituras: U64, canales: U64, filas: U64,
+}
+
+/// Por dónde va leyendo un descompresor, bit a bit.
+type Grifo { p: U64, fin: U64, quedan: U32, bolsa: U32 }
+
+// El de las versiones 1 y 5, "sixpack": un árbol que se va ordenando con lo que sale.
+
+type Arbol { padre: List[U32], izquierda: List[U32], derecha: List[U32], veces: List[U32] }
+
+/// El bit siguiente. Los octetos van de dos en dos, con el alto primero.
+fn bit_de_dos(d: ref List[U8], g: mut Grifo) -> U32 {
+    if g.quedan == 0 {
+        if g.p + 1 >= g.fin { g.p = g.fin + 1; return 0; }
+        g.bolsa = bytes.u16(ref d, g.p);
+        g.p += 2;
+        g.quedan = 16;
+    }
+    g.quedan -= 1;
+    g.bolsa >> g.quedan & 1
+}
+
+fn hermano(a: ref Arbol, i: U32) -> U32 { let p = a.padre[i]; if a.izquierda[p] == i { a.derecha[p] } else { a.izquierda[p] } }
+
+/// Cuenta de nuevo hacia arriba desde `i` y su hermano.
+fn cuenta(a: mut Arbol, i: U32) {
+    let mut k = i;
+    while k != 1 {
+        let otro = hermano(ref a, k);
+        let p = a.padre[k];
+        a.veces[p] = a.veces[k] + a.veces[otro];
+        k = p;
+    }
+    if a.veces[1] == 2000 { for j in 1..3550 { a.veces[j] = a.veces[j] / 2; } }
+}
+
+fn aprende(a: mut Arbol, codigo: U32) {
+    let mut i = codigo + 1775;
+    a.veces[i] += 1;
+    if a.padre[i] == 1 { return (); }
+    cuenta(mut a, i);
+    let mut p = a.padre[i];
+    while p != 1 {
+        let abuelo = a.padre[p];
+        let tio = hermano(ref a, p);
+        if a.veces[i] > a.veces[tio] {
+            // El que más sale sube, y su tío baja a su sitio.
+            if a.izquierda[abuelo] == p { a.derecha[abuelo] = i; } else { a.izquierda[abuelo] = i; }
+            if a.izquierda[p] == i { a.izquierda[p] = tio; } else { a.derecha[p] = tio; }
+            a.padre[tio] = p;
+            a.padre[i] = abuelo;
+            cuenta(mut a, tio);
+            i = tio;
+        }
+        i = a.padre[i];
+        p = a.padre[i];
+    }
+}
+
+fn abre_seis(d: ref List[U8], en: U64, n: U64, tope: U64) -> List[U8] effects { alloc } {
+    let mut g = Grifo { p: en, fin: if en + n < d.len() { en + n } else { d.len() }, quedan: 0, bolsa: 0 };
+    let mut a = Arbol { padre: [], izquierda: [], derecha: [], veces: [] };
+    for i in 0..3550 { let k: U32 = i; a.padre.push(k / 2); a.veces.push(1); a.izquierda.push(k * 2); a.derecha.push(k * 2 + 1); }
+    let mut sale: List[U8] = [];
+    let mut sigue = true;
+    while sigue and sale.len() < tope {
+        let mut i: U32 = 1;
+        while i < 1775 { i = if bit_de_dos(ref d, mut g) == 1 { a.derecha[i] } else { a.izquierda[i] }; }
+        let codigo = i - 1775;
+        if codigo == 256 or g.p > g.fin { sigue = false; } else {
+            aprende(mut a, codigo);
+            if codigo < 256 { sale.push(codigo); } else {
+                // Una copia de lo que ya salió: en seis tramos, cada vez más lejos.
+                let t = codigo - 257;
+                let tramo = t / 253;
+                let largo: U64 = t % 253 + 3;
+                let mut lejos: U64 = 0;
+                for j in 0..tramo * 2 + 4 { let b: U64 = bit_de_dos(ref d, mut g); lejos += b << j; }
+                let desde: Array[U64, 6] = [0, 16, 80, 336, 1360, 5456];
+                copia(mut sale, lejos + desde[tramo] + largo, largo, tope);
+            }
+        }
+    }
+    sale
+}
+
+/// Repite lo que salió hace `lejos`. Antes del principio todo es 0.
+fn copia(sale: mut List[U8], lejos: U64, largo: U64, tope: U64) effects { alloc } {
+    for _i in 0..largo { if sale.len() < tope { let b = if lejos == 0 or lejos > sale.len() { 0 } else { sale[sale.len() - lejos] }; sale.push(b); } }
+}
+
+// El de las versiones 9 a 11, aPLib.
+
+fn bit(d: ref List[U8], g: mut Grifo) -> U64 {
+    if g.quedan == 0 { g.bolsa = bytes.u8(ref d, g.p); g.p += 1; g.quedan = 8; }
+    g.quedan -= 1;
+    g.bolsa >> g.quedan & 1
+}
+
+/// Un número de los que dicen a cada paso si siguen.
+fn gamma(d: ref List[U8], g: mut Grifo) -> U64 {
+    let mut n: U64 = 1;
+    let mut sigue = true;
+    while sigue and n < 16777216 { n = n * 2 + bit(ref d, mut g); sigue = bit(ref d, mut g) == 1; }
+    n
+}
+
+fn abre_a(d: ref List[U8], en: U64, n: U64, tope: U64) -> List[U8] effects { alloc } {
+    let mut g = Grifo { p: en + 1, fin: if en + n < d.len() { en + n } else { d.len() }, quedan: 0, bolsa: 0 };
+    let mut sale: List[U8] = [bytes.u8(ref d, en)];
+    let mut antes: U64 = 0;
+    while g.p <= g.fin and sale.len() < tope {
+        if bit(ref d, mut g) == 0 { sale.push(bytes.u8(ref d, g.p)); g.p += 1; } else {
+            if bit(ref d, mut g) == 0 {
+                let alto = gamma(ref d, mut g);
+                if alto == 2 { let largo = gamma(ref d, mut g); copia(mut sale, antes, largo, tope); } else {
+                    let lejos = (alto - 3) * 256 + bytes.u8(ref d, g.p);
+                    g.p += 1;
+                    let mas = (if lejos >= 32000 { 1 } else { 0 }) + (if lejos >= 1280 { 1 } else { 0 }) + (if lejos < 128 { 2 } else { 0 });
+                    let largo = gamma(ref d, mut g);
+                    copia(mut sale, lejos, largo + mas, tope);
+                    antes = lejos;
+                }
+            } else {
+                if bit(ref d, mut g) == 0 {
+                    let b: U64 = bytes.u8(ref d, g.p);
+                    g.p += 1;
+                    antes = b / 2;
+                    // Un salto de 0 es el final.
+                    if antes == 0 { g.p = g.fin + 1; } else { copia(mut sale, antes, 2 + b % 2, tope); }
+                } else {
+                    let mut lejos: U64 = 0;
+                    for _i in 0..4 { lejos = lejos * 2 + bit(ref d, mut g); }
+                    copia(mut sale, lejos, 1, tope);
+                }
+            }
+        }
+    }
+    sale
+}
+
+// El de las versiones 12 a 14, LZH: las letras más usadas gastan menos bits, y cada bloque trae cuántos gasta cada una.
+
+type Letras {
+    /// Las letras ordenadas por lo que gastan, y cuántas gastan cada cantidad de bits.
+    orden: List[U32], cuantas: Array[U32, 17],
+    /// Si solo hay una, no gasta nada.
+    sola: Option[U32],
+}
+
+fn varios(d: ref List[U8], g: mut Grifo, n: U32) -> U32 {
+    let mut v: U32 = 0;
+    for _i in 0..n { let b: U32 = bit(ref d, mut g); v = v << 1 | b; }
+    v
+}
+
+fn ordena(largos: ref List[U32]) -> Letras effects { alloc } {
+    let mut x = Letras { orden: [], cuantas: Array.fill(0), sola: None };
+    for n in 1..17 {
+        for i in 0..largos.len() { let l: U64 = largos[i]; let q: U64 = n; if l == q { x.orden.push(i); x.cuantas[q] += 1; } }
+    }
+    x
+}
+
+fn letra(d: ref List[U8], g: mut Grifo, x: ref Letras) -> U32 {
+    match x.sola { Some(l) => { return l; }, None => {}, }
+    let mut codigo: U32 = 0;
+    let mut primero: U32 = 0;
+    let mut van: U32 = 0;
+    for n in 1..17 {
+        codigo = codigo * 2 + bit(ref d, mut g);
+        primero = primero * 2;
+        let q: U64 = n;
+        let c = x.cuantas[q];
+        if codigo >= primero and codigo - primero < c { return x.orden[van + codigo - primero]; }
+        van += c;
+        primero += c;
+    }
+    0
+}
+
+/// Lo que gasta cada una de `n` letras de las dos listas cortas. Tras la tercera de la primera lista puede haber un hueco.
+fn cortas(d: ref List[U8], g: mut Grifo, n: U64, bits: U32, hueco: Bool) -> Letras effects { alloc } {
+    let hay: U64 = varios(ref d, mut g, bits);
+    let mut largos: List[U32] = [];
+    if hay == 0 {
+        let l = varios(ref d, mut g, bits);
+        return Letras { orden: [], cuantas: Array.fill(0), sola: Some(if l < 32768 { l } else { 0 }) };
+    }
+    while largos.len() < hay and largos.len() < n {
+        let mut c = varios(ref d, mut g, 3);
+        let mut sigue = c == 7;
+        while sigue and c < 17 { if bit(ref d, mut g) == 1 { c += 1; } else { sigue = false; } }
+        largos.push(if c > 16 { 0 } else { c });
+        if hueco and largos.len() == 3 { for _i in 0..varios(ref d, mut g, 2) { largos.push(0); } }
+    }
+    ordena(ref largos)
+}
+
+fn largas(d: ref List[U8], g: mut Grifo, cortas: ref Letras) -> Letras effects { alloc } {
+    let hay: U64 = varios(ref d, mut g, 16);
+    let mut largos: List[U32] = [];
+    if hay == 0 {
+        let l = varios(ref d, mut g, 16);
+        return Letras { orden: [], cuantas: Array.fill(0), sola: Some(if l < 511 { l } else { 0 }) };
+    }
+    while largos.len() < hay and largos.len() < 511 {
+        let c = letra(ref d, mut g, ref cortas);
+        if c > 2 { largos.push(if c > 18 { 0 } else { c - 2 }); } else {
+            let n = if c == 0 { 1 } else { if c == 1 { varios(ref d, mut g, 4) + 3 } else { varios(ref d, mut g, 16) + 20 } };
+            for _i in 0..n { if largos.len() < 511 { largos.push(0); } }
+        }
+    }
+    ordena(ref largos)
+}
+
+fn abre_lzh(d: ref List[U8], en: U64, n: U64, tope: U64) -> List[U8] effects { alloc } {
+    let mut g = Grifo { p: en + 5, fin: if en + n < d.len() { en + n } else { d.len() }, quedan: 0, bolsa: 0 };
+    let dice: U64 = bytes.u32(ref d, en + 1);
+    let largo = if dice < tope { dice } else { tope };
+    let mut sale: List[U8] = [];
+    while sale.len() < largo and g.p <= g.fin {
+        let mut quedan = varios(ref d, mut g, 16);
+        if quedan == 0 { g.p = g.fin + 9; }
+        let ayuda = cortas(ref d, mut g, 19, 15, true);
+        let letras = largas(ref d, mut g, ref ayuda);
+        let saltos = cortas(ref d, mut g, 15, 14, false);
+        while quedan > 0 and sale.len() < largo and g.p <= g.fin + 2 {
+            quedan -= 1;
+            let l = letra(ref d, mut g, ref letras);
+            if l < 256 { sale.push(l); } else {
+                let s = letra(ref d, mut g, ref saltos);
+                let lejos: U64 = if s == 0 { 0 } else { if s > 15 { 0 } else { (1 << (s - 1)) + varios(ref d, mut g, s - 1) } };
+                if l < 511 { copia(mut sale, lejos + 1, l - 254, largo); } else { g.p = g.fin + 9; }
+            }
+        }
+    }
+    sale
+}
+
+/// Abre un bloque. Lo que no salga es 0.
+fn abre(d: ref List[U8], version: U32, en: U64, n: U64, tope: U64) -> List[U8] effects { alloc } {
+    let mut s: List[U8] = [];
+    if n > 0 and en < d.len() {
+        s = if version == 4 or version == 8 { let mut x: List[U8] = []; for i in 0..n { if i < tope { x.push(bytes.u8(ref d, en + i)); } } x } else {
+            if version < 9 { abre_seis(ref d, en, n, tope) } else { if version < 12 { abre_a(ref d, en, n, tope) } else { abre_lzh(ref d, en, n, tope) } }
+        };
+    }
+    while s.len() < tope { s.push(0); }
+    s
+}
+
+/// ¿Es una canción de AdLib Tracker 2 de las que se saben abrir?
+pub fn es(d: ref List[U8]) -> Bool {
+    if d.len() < 40 or bytes.u32b(ref d, 0) != 1598108269 or bytes.u32b(ref d, 4) != 1868854636 or bytes.u16b(ref d, 8) != 25951 { return false; }
+    let v = bytes.u8(ref d, 14);
+    // La 2, la 3, la 6 y la 7 iban comprimidas de otras maneras, y no se ha encontrado ninguna.
+    v == 1 or v == 4 or v == 5 or v > 7 and v < 15
+}
+
+/// La abre entera.
+pub fn lee(d: ref List[U8]) -> Datos effects { alloc } {
+    let version: U32 = bytes.u8(ref d, 14);
+    let hay: U64 = bytes.u8(ref d, 15);
+    let nueva = version > 8;
+    let bloques: U64 = if version < 5 { 5 } else { if nueva { 17 } else { 9 } };
+    let por_bloque: U64 = if version < 5 { 16 } else { 8 };
+    let mut largos: List[U64] = [];
+    for i in 0..bloques {
+        let n: U64 = if nueva { bytes.u32(ref d, 16 + i * 4) } else { bytes.u16(ref d, 16 + i * 2) };
+        // En las viejas, detrás de los que hacen falta puede haber basura.
+        largos.push(if nueva or i <= hay / por_bloque + 1 { n } else { 0 });
+    }
+    let mut p = 16 + bloques * (if nueva { 4 } else { 2 });
+    let ajustes = abre(ref d, version, p, largos[0], if nueva { 1138338 } else { 11717 });
+    p += largos[0];
+    let canales: U64 = if nueva { let c: U64 = bytes.u8(ref ajustes, 1124514); if c < 1 or c > 20 { 18 } else { c } } else { if version < 5 { 9 } else { 18 } };
+    let filas: U64 = if nueva { let f: U64 = bytes.u16(ref ajustes, 1124512); if f < 1 or f > 256 { 64 } else { f } } else { 64 };
+    let mut x = Datos { version: version, ajustes: ajustes, notas: [], partituras: if hay > 128 { 128 } else { hay }, canales: canales, filas: filas };
+    // El canal al que las viejas mandan los cambios de su envolvente.
+    let mut oida: Array[Bool, 9] = Array.fill(false);
+    for b in 1..bloques {
+        let primera = (b - 1) * por_bloque;
+        if primera < x.partituras {
+            let uno: U64 = if nueva { 30720 } else { if version < 5 { 2304 } else { 4608 } };
+            let s = abre(ref d, version, p, largos[b], uno * por_bloque);
+            p += largos[b];
+            for k in 0..por_bloque {
+                if primera + k < x.partituras {
+                    for c in 0..canales {
+                        for f in 0..filas {
+                            if nueva {
+                                let i = k * uno + (c * 256 + f) * 6;
+                                for j in 0..6 { x.notas.push(s[i + j]); }
+                            } else {
+                                let i = k * uno + (if version < 5 { f * 9 + c } else { c * 64 + f }) * 4;
+                                x.notas.push(s[i]);
+                                x.notas.push(s[i + 1]);
+                                let e = if version < 5 { de_antes(s[i + 2], s[i + 3], c, mut oida) } else { con_mano(s[i + 2], s[i + 3]) };
+                                x.notas.push(e.que);
+                                x.notas.push(e.cuanto);
+                                x.notas.push(0);
+                                x.notas.push(0);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    x
+}
+
+/// Un efecto y su número.
+type Efecto { que: U32, cuanto: U32 }
+
+/// En las versiones de la 5 a la 8, el 22 subía o bajaba la afinación.
+fn con_mano(que: U32, cuanto: U32) -> Efecto {
+    if que != 22 { return Efecto { que: que, cuanto: cuanto }; }
+    Efecto { que: 36, cuanto: if cuanto > 15 { 64 | cuanto >> 4 } else { 80 | cuanto } }
+}
+
+/// Los efectos de las versiones de la 1 a la 4, con los números de ahora.
+fn de_antes(que: U32, cuanto: U32, canal: U64, oida: mut Array[Bool, 9]) -> Efecto {
+    let ahora: Array[U32, 16] = [0, 1, 2, 7, 8, 3, 5, 4, 6, 0, 12, 13, 11, 15, 14, 0];
+    if que > 15 { return Efecto { que: 0, cuanto: 0 }; }
+    let alto = cuanto >> 4;
+    let bajo = cuanto & 15;
+    if que == 9 {
+        if alto > 0 { return Efecto { que: 18, cuanto: alto * 4 + 3 }; }
+        return if bajo > 0 { Efecto { que: 9, cuanto: bajo * 4 + 3 } } else { Efecto { que: 0, cuanto: cuanto } };
+    }
+    if que < 15 { return Efecto { que: ahora[que], cuanto: cuanto }; }
+    if alto < 2 { return Efecto { que: 35, cuanto: cuanto }; }
+    if alto == 2 { return Efecto { que: 19, cuanto: if bajo < 4 { bajo << 4 | 15 } else { bajo - 4 & 15 | 240 } }; }
+    if alto == 3 { return Efecto { que: 36, cuanto: 64 | bajo }; }
+    if alto == 4 { return Efecto { que: 36, cuanto: 80 | bajo }; }
+    if alto == 5 { return Efecto { que: 10, cuanto: bajo << 4 }; }
+    if alto == 6 { return Efecto { que: 10, cuanto: bajo }; }
+    if alto == 7 { return Efecto { que: 20, cuanto: bajo << 4 }; }
+    if alto == 8 { return Efecto { que: 20, cuanto: bajo }; }
+    if alto == 9 { return Efecto { que: 21, cuanto: bajo + 1 }; }
+    let c = if canal < 9 { canal } else { 0 };
+    // Ataque, caída, lo que aguanta y lo que tarda en apagarse, de una onda o de la otra.
+    if alto < 14 { return Efecto { que: 35, cuanto: (alto - 8 + (if oida[c] { 4 } else { 0 })) << 4 | bajo }; }
+    if alto == 14 { return Efecto { que: 35, cuanto: 160 | bajo }; }
+    if bajo == 5 or bajo == 6 { oida[c] = bajo == 5; return Efecto { que: 0, cuanto: 0 }; }
+    let ordenes: Array[U32, 10] = [0, 2, 3, 4, 5, 0, 0, 7, 6, 8];
+    if bajo > 9 { Efecto { que: 0, cuanto: 0 } } else { Efecto { que: 35, cuanto: 240 | ordenes[bajo] } }
+}
