@@ -307,6 +307,15 @@ fn salta(c: mut Cpu, b: mut St, o: U32) {
     let base = c.pc;
     let mut d = ancho(o & 255, 1);
     let largo = o & 255 == 0;
+    // El salto de 32 bits es del 68020, pero hay música que lo usa. En un 68000 iría a una dirección impar.
+    if o & 255 == 255 {
+        d = trae(mut c, mut b) << 16;
+        d = d | trae(mut c, mut b);
+        if k == 1 { let pc = c.pc; mete4(mut c, mut b, pc); }
+        if k == 1 or cumple(ref c, k) { c.pc = base +% d; }
+        b.t += 6;
+        return ();
+    }
     if k == 1 {
         if largo { d = ancho(trae(mut c, mut b), 2); }
         let pc = c.pc;

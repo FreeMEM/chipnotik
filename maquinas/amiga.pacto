@@ -136,6 +136,8 @@ pub fn lee_cia(a: ref Amiga, cual: U64, r: U32, t: U64) -> U32 requires cual < 2
         let x: U32 = if a.fin[k] > 0.0 { ((a.fin[k] - t.to_f64()) / 10.0).to_i64() & 65535 } else { a.cuenta[k] };
         return if r & 1 == 0 { x & 255 } else { x >> 8 };
     }
+    // La cuenta larga: el segundo CIA cuenta líneas de la pantalla, y el primero, pantallas.
+    if r >= 8 and r < 11 { return ((if cual == 0 { t / 454 } else { t / 142102 }) >> (r - 8) * 8) & 255; }
     if r == 0 and cual == 1 and a.led { return 253; }
     if r == 13 { return a.avisa_cia[cual]; }
     if r == 14 or r == 15 { return a.mando[cual * 2 + r - 14]; }

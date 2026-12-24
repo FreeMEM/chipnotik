@@ -47,6 +47,10 @@ pub type Puertas {
     cede: Bool,
     /// El número de la canción va también en D1.
     en_d1: Bool,
+    /// Para quien pide más: por cada canción, lo que va de D0 a D4 al empezarla y luego lo que va cada vez que se toca.
+    registros: List[U32],
+    /// Lo que hay que dejar escrito antes de empezar: dónde, cuántos octetos y qué octeto.
+    deja: List[U32],
 }
 
 pub type Maquina {
@@ -65,6 +69,8 @@ pub type Maquina {
     apurada: Bool,
     /// Dónde empieza la pila.
     pila: U32,
+    /// Lo que va de D0 a D4 cada vez que se toca, si se pide algo.
+    pide: List[U32],
 }
 
 /// Dónde se pone el programa en la memoria.
@@ -113,7 +119,7 @@ fn busca(d: ref List[U8], de: U64, n: U64, que: U32) -> Option[U64] {
 fn vacias(formato: Text, empieza: U64, toca: U64) -> Puertas {
     let e: U32 = empieza & 1048575;
     let t: U32 = toca & 1048575;
-    Puertas { formato: formato, titulo: "", autor: "", prepara: None, con: 0, empieza: e, base: 0, paso: 1, lejos: 0, numero: None, toca: Some(t), aviso: None, canciones: 1, en: sitio(), corto: false, limpia: None, pasos: 0, cede: false, en_d1: false }
+    Puertas { formato: formato, titulo: "", autor: "", prepara: None, con: 0, empieza: e, base: 0, paso: 1, lejos: 0, numero: None, toca: Some(t), aviso: None, canciones: 1, en: sitio(), corto: false, limpia: None, pasos: 0, cede: false, en_d1: false, registros: [], deja: [] }
 }
 
 /// Las de un programa que ya se conoce por otro lado.
@@ -549,6 +555,119 @@ fn sound_master(d: ref List[U8]) -> Option[Puertas] {
     Some(p)
 }
 
+/// Sound Images: se le deja escrito el número de la canción, y la empieza la próxima vez que se le llama. Las notas nuevas
+/// se las avisa Paula.
+fn sound_images(d: ref List[U8]) -> Option[Puertas] effects { alloc } {
+    let mut p = vacias("Sound Images", 0, 0);
+    if w(ref d, 0) == 45690 and w(ref d, 2) == 60 and w(ref d, 4) == 28190 and w(ref d, 6) == 18663 {
+        // La versión suelta: una entrada para todo, y en D1 lo que se quiere.
+        p.prepara = Some(0);
+        p.registros = [1, 4, 0, 0, 0, 0, 3, 0, 0, 0];
+        if w(ref d, 164) == 16890 { p.aviso = Some(lleva(ref d, 166) & 65535); }
+        return Some(p);
+    }
+    if w(ref d, 0) != 24576 or w(ref d, 2) > 512 { return None; }
+    let toca = lleva(ref d, 2);
+    if w(ref d, toca) != 18663 or w(ref d, toca + 2) != 61670 { return None; }
+    // Entre lo que llama está lo que mira si hay canción nueva. Puede ir antes lo de los efectos, que empieza de otra manera.
+    let mut hasta: U64 = 0;
+    let mut i = toca;
+    while i < toca + 256 and hasta == 0 {
+        if w(ref d, i) == 24832 {
+            let mira = lleva(ref d, i + 2);
+            if w(ref d, mira) == 18989 or w(ref d, mira) == 19053 { match busca(ref d, mira, 36, 45116) { Some(j) => { hasta = j + 2; }, None => {}, } }
+            if hasta > 0 and w(ref d, mira) == 18989 and w(ref d, mira + 2) == 8 { p.deja = [12, 1, 1]; }
+        }
+        i += 2;
+    }
+    if hasta == 0 { return None; }
+    p.numero = Some(4);
+    p.corto = true;
+    p.aviso = match busca(ref d, 22, 24, 18663) { Some(j) => Some(j & 65535), None => Some(26), };
+    for x in [4, 8, 0, 14, 8, 0] { p.deja.push(x); }
+    let n = w(ref d, hasta) & 255;
+    p.canciones = if n > 1 { n - 1 } else { 1 };
+    Some(p)
+}
+
+/// Darius Zendeh: una sola entrada para todo, y lo que se quiere se dice de D0 a D4.
+fn zendeh(d: ref List[U8]) -> Option[Puertas] effects { alloc } {
+    if w(ref d, 0) != 18663 or w(ref d, 4) != 16890 or w(ref d, 8) != 19672 or w(ref d, 10) != 1536 { return None; }
+    let que = w(ref d, 12);
+    let mut p = vacias("Darius Zendeh", 0, 0);
+    p.autor = "Darius Zendeh";
+    let suya = w(ref d, 2) == 30960;
+    if suya and que == 3072 {
+        p.registros = [255, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        return Some(p);
+    }
+    if w(ref d, 2) != 240 { return None; }
+    // "Si D4 es tanto": las canciones de cuatro voces.
+    let mut cuatro: U64 = 0;
+    let mut i: U64 = 12;
+    let mut donde: U64 = 0;
+    while i < 256 and donde == 0 { if w(ref d, i) == 3076 and w(ref d, i + 4) >> 8 == 102 and w(ref d, i + 6) == 16890 { donde = i; cuatro = 1 + w(ref d, i + 2); } i += 2; }
+    if que == 19012 {
+        p.registros = [0, 0, 0, 255, 0, 0, 0, 0, 2, 0, 0, 1, 0, 255, 0, 0, 0, 0, 2, 0];
+    } else {
+        if que != 18944 { return None; }
+        p.registros = [255, 0, 0, 0, 0, 2, 0, 0, 0, 0];
+        // Si las demás son la misma, no se repite.
+        let mut uno: U64 = 0;
+        match busca(ref d, 16, 32, 16890) { Some(j) => { uno = lleva(ref d, j + 2); }, None => {}, }
+        if donde == 0 or lleva(ref d, donde + 8) == uno { cuatro = 0; }
+    }
+    for k in 0..cuatro {
+        if k < 16 {
+            let n: U32 = (k + 1) * 256 + 255;
+            for x in [0, 0, 0, 0, n, 0, 0, 0, 0, 1] { p.registros.push(x); }
+        }
+    }
+    p.canciones = p.registros.len() / 10;
+    Some(p)
+}
+
+/// Anders Oland: el programa, la partitura y los instrumentos van en tres trozos, y se le dice dónde están los dos últimos.
+fn oland(d: ref List[U8]) -> Option[Puertas] effects { alloc } {
+    // "mpl", "mdt" y "msm", y el número de la versión: los tres llevan el mismo.
+    let v: U32 = bytes.u8(ref d, 3);
+    if bytes.u32b(ref d, 0) >> 8 != 7172204 or v < 49 or v > 57 { return None; }
+    let a: U64 = bytes.u32b(ref d, 4);
+    if a < 64 or a % 2 == 1 or a + 64 > d.len() { return None; }
+    if bytes.u32b(ref d, a) != 1835299840 + v { return None; }
+    let b: U64 = a + bytes.u32b(ref d, a + 4);
+    if b % 2 == 1 or b + 8 > d.len() { return None; }
+    if bytes.u32b(ref d, b) != 1836281088 + v { return None; }
+    if w(ref d, 8) >> 8 != 96 or w(ref d, 10) != 24576 { return None; }
+    let mut p = vacias("Anders Oland", 8, 10);
+    p.autor = "Anders Oland";
+    let una = w(ref d, a + 10);
+    let otra = w(ref d, a + 12);
+    let n: U32 = if otra > una + 4 and otra < una + 256 { (otra - una) / 4 } else { 1 };
+    for k in 0..n {
+        for x in [k, sitio() + (b + 8), sitio() + (a + 8), 0, 0, 0, 0, 0, 0, 0] { p.registros.push(x); }
+    }
+    p.canciones = n;
+    Some(p)
+}
+
+/// Sean Connolly: una fila de saltos, con la canción en D0.
+fn connolly(d: ref List[U8]) -> Option[Puertas] {
+    for i in 0..4 { if w(ref d, i * 4) != 24576 { return None; } }
+    let de = lleva(ref d, 2);
+    if w(ref d, de) != 18663 { return None; }
+    let nueva = w(ref d, 16) == 24576 and w(ref d, de + 2) == 16624 and w(ref d, de + 4) == 18944;
+    let vieja = w(ref d, 16) != 24576 and w(ref d, de + 2) == 32766 and w(ref d, de + 4) == 59784 and w(ref d, de + 6) == 16890;
+    if not nueva and not vieja { return None; }
+    let mut p = vacias("Sean Connolly", 0, if nueva { 4 } else { 8 });
+    p.autor = "Sean Connolly";
+    // La tabla de canciones, de 16 bytes cada una, acaba donde empiezan las pistas.
+    let tabla = lleva(ref d, if nueva { de + 60 } else { de + 8 });
+    let pistas = lleva(ref d, if nueva { de + 68 } else { de + 2398 });
+    if pistas >= tabla + 32 and pistas <= tabla + 1024 { p.canciones = (pistas - tabla) / 16; }
+    Some(p)
+}
+
 /// Por dónde se entra, si se conoce el programa.
 pub fn puertas(d: ref List[U8]) -> Option[Puertas] effects { alloc } {
     if d.len() < 512 or d.len() > 1048576 { return None; }
@@ -562,6 +681,7 @@ pub fn puertas(d: ref List[U8]) -> Option[Puertas] effects { alloc } {
     if p.is_none() { p = beben(ref d); }
     if p.is_none() { p = special_fx(ref d); }
     if p.is_none() { p = barrett(ref d); }
+    if p.is_none() { p = zendeh(ref d); }
     if p.is_none() { p = mark(ref d); }
     if p.is_none() { p = delta(ref d); }
     if p.is_none() { p = sidmon(ref d); }
@@ -569,6 +689,9 @@ pub fn puertas(d: ref List[U8]) -> Option[Puertas] effects { alloc } {
     if p.is_none() { p = ensamblador(ref d); }
     if p.is_none() { p = activision(ref d); }
     if p.is_none() { p = sound_master(ref d); }
+    if p.is_none() { p = sound_images(ref d); }
+    if p.is_none() { p = oland(ref d); }
+    if p.is_none() { p = connolly(ref d); }
     p
 }
 
@@ -640,7 +763,7 @@ pub fn vacia(salida: U32) -> Maquina effects { alloc } requires salida > 0 "inst
     // Las llamadas al sistema no hacen nada: todas las que hay antes de 3000 vuelven con un cero.
     m68000.pon4(mut b, 4, 12288);
     for i in 0..680 { let q: U32 = 12288 - (i + 1) * 6; m68000.pon4(mut b, q, 1879068277); }
-    let mut m = Maquina { cpu: m68000.nuevo(), bus: b, toca: 0, proxima: 0.0, cada: amiga.reloj() / 50.0, hasta: 0.0, ocioso: false, so: [], apurada: false, pila: 262144 - 64 };
+    let mut m = Maquina { cpu: m68000.nuevo(), bus: b, toca: 0, proxima: 0.0, cada: amiga.reloj() / 50.0, hasta: 0.0, ocioso: false, so: [], apurada: false, pila: 262144 - 64, pide: [] };
     m.cpu.sistema = false;
     m
 }
@@ -655,6 +778,7 @@ pub fn monta(d: ref List[U8], p: ref Puertas, cual: U64, salida: U32) -> Maquina
     }
     if p.cede { m68000.pon4(mut m.bus, 108, vuelve()); }
     match p.limpia { Some(a) => bus_st.pon(mut m.bus, p.en + a, 0), None => {}, }
+    for i in 0..p.deja.len() / 3 { for j in 0..p.deja[i * 3 + 1] { bus_st.pon(mut m.bus, p.en + p.deja[i * 3] + j, p.deja[i * 3 + 2]); } }
     if m.bus.amiga.len() == 0 { return m; }
     match p.prepara { Some(a) => espera(mut m, p.en + a, p.con), None => {}, }
     if p.pasos > 0 { m.cada = p.pasos.to_f64() * 10.0; }
@@ -664,7 +788,14 @@ pub fn monta(d: ref List[U8], p: ref Puertas, cual: U64, salida: U32) -> Maquina
     if p.aviso.is_some() { bus_st.pon_amiga(mut m.bus, 14676122, 51072); }
     // Alguno quiere saber dónde está él mismo.
     m.cpu.r[8] = p.en;
-    espera_con(mut m, p.en + p.empieza + p.lejos * k, p.base + p.paso * k, if p.en_d1 { k } else { 0 });
+    let suyos = cual * 10;
+    if p.registros.len() >= suyos + 10 {
+        for i in 2..5 { m.cpu.r[i] = p.registros[suyos + i]; }
+        espera_con(mut m, p.en + p.empieza, p.registros[suyos], p.registros[suyos + 1]);
+        for i in 5..10 { m.pide.push(p.registros[suyos + i]); }
+    } else {
+        espera_con(mut m, p.en + p.empieza + p.lejos * k, p.base + p.paso * k, if p.en_d1 { k } else { 0 });
+    }
     match p.toca { Some(a) => { m.toca = p.en + a; m.proxima = m.bus.t.to_f64() + 1.0; }, None => {}, }
     m
 }
@@ -748,6 +879,7 @@ fn corre(m: mut Maquina, hasta: U64) effects { alloc } requires m.bus.amiga.len(
             // Hay quien espera que la dirección de los chips esté puesta.
             m.cpu.r[14] = 14675968;
             m.cpu.r[0] = 0;
+            for i in 0..m.pide.len() { if i < 5 { m.cpu.r[i] = m.pide[i]; } }
             let a = m.toca;
             llama(mut m, a);
         }
