@@ -1,0 +1,143 @@
+module musica.novotrade level 1
+
+use comun.bytes
+
+// Dos maneras de apretar un MOD de Amiga: la de NovoTrade, con sus juegos, y la de FuchsTracker. Aquí se estiran y se devuelve el MOD de
+// siempre. Cómo va cada una sale de libxmp.
+
+fn grande(d: ref List[U8], i: U64) -> U64 { bytes.u16b(ref d, i) }
+
+fn pon(s: mut List[U8], v: U64) effects { alloc } { s.push(v >> 8 & 255); s.push(v & 255); }
+
+fn huecos(s: mut List[U8], n: U64) effects { alloc } { for _i in 0..n { s.push(0); } }
+
+// Las cuatro letras que hay en un sitio, en un número.
+fn marca(d: ref List[U8], i: U64) -> U32 { bytes.u32b(ref d, i) }
+
+// ---- NovoTrade
+
+fn cuerpo(d: ref List[U8]) -> U64 { grande(ref d, 20) + 8 }
+fn sonidos(d: ref List[U8]) -> U64 { cuerpo(ref d) + grande(ref d, 28) + 4 }
+
+// Las marcas: "MODU", "BODY" y "SAMP".
+
+/// ¿Es un MOD de NovoTrade?
+pub fn es(d: ref List[U8]) -> Bool {
+    if d.len() < 64 or marca(ref d, 0) != 1297040469 { return false; }
+    let fichas = grande(ref d, 22);
+    let largo = grande(ref d, 24);
+    let trozos = grande(ref d, 26);
+    if fichas == 0 or fichas > 31 or largo == 0 or largo > 128 or trozos == 0 or trozos > 128 { return false; }
+    if cuerpo(ref d) < 34 + fichas * 8 + (largo + trozos) * 2 or sonidos(ref d) > d.len() { return false; }
+    if marca(ref d, cuerpo(ref d) - 4) != 1112491097 or marca(ref d, sonidos(ref d) - 4) != 1396788560 { return false; }
+    for i in 0..fichas { if bytes.u8(ref d, 30 + i * 8) > 30 or bytes.u8(ref d, 31 + i * 8) > 64 { return false; } }
+    for i in 0..largo { if grande(ref d, 30 + fichas * 8 + i * 2) >= trozos { return false; } }
+    true
+}
+
+/// El MOD de NovoTrade, estirado.
+pub fn estira(d: ref List[U8]) -> List[U8] effects { alloc } {
+    let mut s: List[U8] = [];
+    for i in 0..20 { s.push(if i < 16 { bytes.u8(ref d, 4 + i) } else { 0 }); }
+    let fichas = grande(ref d, 22);
+    let largo = grande(ref d, 24);
+    for i in 0..31 {
+        huecos(mut s, 22);
+        let mut suya: U64 = 0;
+        for k in 0..fichas { let n: U64 = bytes.u8(ref d, 30 + k * 8); if n == i { suya = 30 + k * 8; } }
+        if suya == 0 { huecos(mut s, 7); s.push(1); } else {
+            pon(mut s, grande(ref d, suya + 2));
+            s.push(0);
+            s.push(bytes.u8(ref d, suya + 1));
+            pon(mut s, grande(ref d, suya + 4));
+            pon(mut s, grande(ref d, suya + 6));
+        }
+    }
+    s.push(largo);
+    s.push(127);
+    let orden = 30 + fichas * 8;
+    let mut hasta: U64 = 0;
+    for i in 0..128 {
+        let v = if i < largo { grande(ref d, orden + i * 2) } else { 0 };
+        if v > hasta { hasta = v; }
+        s.push(v);
+    }
+    for b in "M.K.".bytes() { s.push(b); }
+    for t in 0..hasta + 1 {
+        let mut p = cuerpo(ref d) + grande(ref d, orden + (largo + t) * 2);
+        for _f in 0..64 {
+            let trae = grande(ref d, p);
+            p += 2;
+            for c in 0..4 {
+                if trae >> c & 1 == 1 { for k in 0..4 { s.push(bytes.u8(ref d, p + k)); } p += 4; } else { huecos(mut s, 4); }
+            }
+        }
+    }
+    // Las muestras van en el orden de sus fichas, que puede no ser el de sus números.
+    for i in 0..31 {
+        let mut p = sonidos(ref d);
+        for k in 0..fichas {
+            let mide = grande(ref d, 32 + k * 8) * 2;
+            let n: U64 = bytes.u8(ref d, 30 + k * 8);
+            if n == i { for j in 0..mide { s.push(bytes.u8(ref d, p + j)); } }
+            p += mide;
+        }
+    }
+    s
+}
+
+// ---- FuchsTracker
+
+// Las marcas: "SONG" e "INST".
+
+/// ¿Es un MOD de FuchsTracker?
+pub fn es_fuchs(d: ref List[U8]) -> Bool {
+    if d.len() < 210 or marca(ref d, 192) != 1397706311 { return false; }
+    let mide: U64 = bytes.u32b(ref d, 196);
+    let largo = grande(ref d, 110);
+    if mide == 0 or mide & 1023 != 0 or mide > 131072 or largo == 0 or largo > 40 or marca(ref d, 200 + mide) != 1229869908 { return false; }
+    for i in 0..16 { if grande(ref d, 46 + i * 2) > 64 or grande(ref d, 78 + i * 2) > grande(ref d, 14 + i * 2) { return false; } }
+    for i in 0..40 { if grande(ref d, 112 + i * 2) * 1024 >= mide { return false; } }
+    true
+}
+
+/// El MOD de FuchsTracker, estirado.
+pub fn estira_fuchs(d: ref List[U8]) -> List[U8] effects { alloc } {
+    let mut s: List[U8] = [];
+    for i in 0..20 { s.push(if i < 10 { bytes.u8(ref d, i) } else { 0 }); }
+    for i in 0..31 {
+        huecos(mut s, 22);
+        if i > 15 { huecos(mut s, 7); s.push(1); } else {
+            let mide = grande(ref d, 14 + i * 2);
+            let vuelve = grande(ref d, 78 + i * 2);
+            pon(mut s, mide / 2);
+            pon(mut s, grande(ref d, 46 + i * 2));
+            pon(mut s, vuelve / 2);
+            pon(mut s, if vuelve == 0 or vuelve == mide { 1 } else { (mide - vuelve) / 2 });
+        }
+    }
+    s.push(grande(ref d, 110));
+    s.push(127);
+    let mut hasta: U64 = 0;
+    for i in 0..128 {
+        let v = if i < 40 { grande(ref d, 112 + i * 2) } else { 0 };
+        if v > hasta { hasta = v; }
+        s.push(v);
+    }
+    for b in "M.K.".bytes() { s.push(b); }
+    for i in 0..(hasta + 1) * 256 {
+        let p = 200 + i * 4;
+        for k in 0..3 { s.push(bytes.u8(ref d, p + k)); }
+        // El volumen está escrito en decimal.
+        let dato: U64 = bytes.u8(ref d, p + 3);
+        s.push(if bytes.u8(ref d, p + 2) & 15 == 12 { (dato >> 4) * 10 + (dato & 15) & 255 } else { dato });
+    }
+    let mut p: U64 = bytes.u32b(ref d, 196);
+    p += 204;
+    for i in 0..16 {
+        let mide = grande(ref d, 14 + i * 2);
+        for j in 0..mide / 2 * 2 { s.push(bytes.u8(ref d, p + j)); }
+        p += mide;
+    }
+    s
+}

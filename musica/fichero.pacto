@@ -17,6 +17,7 @@ use musica.maxtrax
 use musica.maximo
 use musica.mdx
 use musica.mfp
+use musica.novotrade
 use musica.midi
 use musica.page
 use musica.pierre
@@ -488,6 +489,8 @@ pub fn lee(leer: ref Key[FsRead], ruta: ref Text) -> Result[List[U8], Text] effe
                 let otra = ruta.copy() + ".W";
                 return match leer.read_bytes(otra.copy()) { Err(_) => Err("faltan sus muestras, " + otra), Ok(m) => Ok(soundsmith.junta(ref d, ref m)), };
             }
+            if novotrade.es(ref d) { return Ok(novotrade.estira(ref d)); }
+            if novotrade.es_fuchs(ref d) { return Ok(novotrade.estira_fuchs(ref d)); }
             if mfp.es_partitura(ref d) {
                 let otra = de_empaquetado(ref ruta);
                 return match leer.read_bytes(otra.copy()) { Err(_) => Err("faltan sus muestras, " + otra), Ok(m) => Ok(mfp.junta(ref d, ref m)), };
