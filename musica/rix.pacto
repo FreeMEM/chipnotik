@@ -1,0 +1,219 @@
+module musica.rix level 1
+
+use comun.bytes
+use maquinas.opl
+
+// Los RIX de los juegos de Softstar, de Taiwán, para la tarjeta AdLib: "The Legend of Sword and Fairy" y otros de los noventa.
+// Los MKF llevan dentro muchos, uno detrás de otro. Las reglas salen de leer, como documentación, el lector de AdPlug.
+//
+// La partitura son parejas de octetos: un valor y una orden con su canal, o una espera. Hay nueve canales, o seis y cinco
+// tambores.
+
+pub type Rix {
+    d: List[U8],
+    p: U64, partitura: U64, sonidos: U64, acaba: U64,
+    tambores: Bool,
+    /// Los tambores que están sonando.
+    suenan: U32,
+    /// El número que pide el chip para cada nota, con sus veinticinco afinaciones.
+    tonos: List[U32],
+    nota: Array[I32, 11], semitono: Array[I32, 11], fino: Array[U64, 11],
+    /// De cada onda, los trece números de su sonido y su volumen.
+    ondas: List[U32], volumen: Array[U32, 18],
+    /// Los segundos hasta el paso siguiente.
+    espera: F64,
+}
+
+fn marca(d: ref List[U8], i: U64) -> Bool { bytes.u16b(ref d, i) == 43605 }
+
+/// ¿Trae varias canciones? Empieza por la tabla de dónde está cada una.
+fn varias(d: ref List[U8]) -> Bool {
+    let n: U64 = bytes.u32(ref d, 0);
+    n > 3 and n < 4096 and n % 4 == 0 and n + 16 < d.len() and marca(ref d, n)
+}
+
+fn vale(d: ref List[U8], i: U64) -> Bool {
+    let suyos: U64 = bytes.u16(ref d, i + 8);
+    let partitura: U64 = bytes.u16(ref d, i + 12);
+    marca(ref d, i) and bytes.u8(ref d, i + 2) < 2 and suyos > 13 and suyos < partitura and i + partitura + 4 < d.len()
+}
+
+/// Dónde empieza la canción `cual`, o dónde acaba el fichero si no la hay.
+fn sitio(d: ref List[U8], cual: U64) -> U64 {
+    if not varias(ref d) { return if cual == 0 { 0 } else { d.len() }; }
+    let n: U64 = bytes.u32(ref d, 0);
+    let mut antes: U64 = 0;
+    let mut van: U64 = 0;
+    for k in 0..n / 4 {
+        let en: U64 = bytes.u32(ref d, k * 4);
+        if en > antes {
+            antes = en;
+            if vale(ref d, en) { if van == cual { return en; } van += 1; }
+        }
+    }
+    d.len()
+}
+
+/// ¿Es un RIX, o un MKF con varios?
+pub fn es(d: ref List[U8]) -> Bool { d.len() > 32 and (vale(ref d, 0) or varias(ref d) and sitio(ref d, 0) < d.len()) }
+
+/// Cuántas canciones trae.
+pub fn canciones(d: ref List[U8]) -> U64 {
+    if not varias(ref d) { return 1; }
+    let mut n: U64 = 0;
+    while n < 1024 and sitio(ref d, n) < d.len() { n += 1; }
+    n
+}
+
+/// Preparada para tocar desde el principio.
+pub fn monta(d: ref List[U8], cual: U64) -> Rix effects { alloc } {
+    let en = sitio(ref d, cual);
+    let de = if en < d.len() { en } else { 0 };
+    let otra = sitio(ref d, cual + 1);
+    let mut tonos: List[U32] = [];
+    for i in 0..25 {
+        let k: U64 = i;
+        let mut n: U64 = (k * 24 + 10000) * 52088 / 250000 * 147456 / 111875;
+        for _j in 0..12 { tonos.push((n + 4) / 8); n = n * 106 / 100; }
+    }
+    let mut ondas: List[U32] = [];
+    for _i in 0..252 { ondas.push(0); }
+    let partitura: U64 = bytes.u16(ref d, de + 12);
+    let sonidos: U64 = bytes.u16(ref d, de + 8);
+    let mut x = Rix {
+        d: d.copy(), p: de + partitura, partitura: de + partitura, sonidos: de + sonidos, acaba: if otra > de { otra } else { d.len() },
+        tambores: bytes.u8(ref d, de + 2) != 0, suenan: 0, tonos: tonos, nota: Array.fill(0), semitono: Array.fill(0), fino: Array.fill(0),
+        ondas: ondas, volumen: Array.fill(127), espera: 0.0,
+    };
+    if x.tambores { x.nota[7] = 31; x.nota[8] = 24; }
+    x
+}
+
+type Pareja { una: U64, otra: U64 }
+
+/// Las dos ondas de un canal, por orden de registro de tres en tres; la segunda es 18 si no la hay.
+fn suyas(x: ref Rix, c: U64) -> Pareja {
+    if x.tambores and c > 6 {
+        // La caja, el timbal, el plato y el charles tienen una onda cada uno.
+        let una: U64 = if c == 7 { 16 } else { if c == 8 { 14 } else { if c == 9 { 17 } else { 13 } } };
+        return Pareja { una: una, otra: 18 };
+    }
+    let k = c / 3 * 6 + c % 3;
+    Pareja { una: k, otra: k + 3 }
+}
+
+/// El hueco del chip que toca a cada onda.
+fn hueco(q: U64) -> U32 { q / 6 * 8 + q % 6 }
+
+fn pon_volumen(x: ref Rix, o: mut opl.Opl, q: U64) {
+    let fuerza = (63 - (x.ondas[q * 14 + 8] & 63)) * x.volumen[q];
+    let y = (fuerza * 2 + 127) / 254;
+    opl.escribe(mut o, 64 + hueco(q), (63 - y) | (x.ondas[q * 14] & 3) << 6);
+}
+
+fn pon_tambores(x: ref Rix, o: mut opl.Opl) { opl.escribe(mut o, 189, (if x.tambores { 32 } else { 0 }) | x.suenan); }
+
+fn si(v: U32, bit: U32) -> U32 { if v == 0 { 0 } else { bit } }
+
+/// Manda al chip el sonido de una onda: trece números, y aparte la forma.
+fn pon_onda(x: mut Rix, o: mut opl.Opl, q: U64, de: U64, forma: U64) {
+    if q > 17 { return (); }
+    for k in 0..13 { x.ondas[q * 14 + k] = bytes.u8(ref x.d, de + k * 2); }
+    x.ondas[q * 14 + 13] = bytes.u8(ref x.d, forma);
+    let i = q * 14;
+    let h = hueco(q);
+    pon_volumen(ref x, mut o, q);
+    if q % 6 < 3 {
+        let canal: U32 = q / 6 * 3 + q % 6;
+        opl.escribe(mut o, 192 + canal, (x.ondas[i + 2] & 7) << 1 | (if x.ondas[i + 12] == 0 { 1 } else { 0 }));
+    }
+    opl.escribe(mut o, 96 + h, (x.ondas[i + 3] & 15) << 4 | x.ondas[i + 6] & 15);
+    opl.escribe(mut o, 128 + h, (x.ondas[i + 4] & 15) << 4 | x.ondas[i + 7] & 15);
+    opl.escribe(mut o, 32 + h, si(x.ondas[i + 9], 128) | si(x.ondas[i + 10], 64) | si(x.ondas[i + 5], 32) | si(x.ondas[i + 11], 16) | x.ondas[i + 1] & 15);
+    opl.escribe(mut o, 224 + h, x.ondas[i + 13] & 3);
+}
+
+fn pon_nota(x: mut Rix, o: mut opl.Opl, c: U64, nota: I32, suena: Bool) {
+    if c > 8 { return (); }
+    x.nota[c] = nota;
+    let v = nota + x.semitono[c];
+    let n: U64 = if v < 0 { 0 } else { if v > 95 { 95 } else { v } };
+    let f = x.tonos[x.fino[c] * 12 + n % 12];
+    let canal: U32 = c;
+    let octava: U32 = n / 12;
+    opl.escribe(mut o, 160 + canal, f & 255);
+    opl.escribe(mut o, 176 + canal, octava << 2 | (if suena { 32 } else { 0 }) | f >> 8 & 3);
+}
+
+fn calla(x: mut Rix, o: mut opl.Opl, c: U64) {
+    if x.tambores and c > 5 {
+        let k: U32 = c - 6;
+        x.suenan = x.suenan & (31 - (16 >> k));
+        pon_tambores(ref x, mut o);
+    } else { let n = x.nota[c]; pon_nota(mut x, mut o, c, n, false); }
+}
+
+fn toca(x: mut Rix, o: mut opl.Opl, c: U64, valor: I32) {
+    let nota = if valor > 11 { valor - 12 } else { 0 };
+    if x.tambores and c > 5 {
+        if c == 6 or c == 8 { pon_nota(mut x, mut o, c, nota, false); }
+        if c == 8 { pon_nota(mut x, mut o, 7, nota + 7, false); }
+        let k: U32 = c - 6;
+        x.suenan = x.suenan | 16 >> k;
+        pon_tambores(ref x, mut o);
+    } else { pon_nota(mut x, mut o, c, nota, true); }
+}
+
+/// Sube o baja la nota, hasta un semitono: 128 es sin mover.
+fn dobla(x: mut Rix, o: mut opl.Opl, c: U64, valor: I32) {
+    if x.tambores and c > 6 { return (); }
+    let v = if valor > 255 { 255 } else { valor };
+    let n = (v - 128) * 25 / 128;
+    if n >= 0 { x.semitono[c] = 0; x.fino[c] = n; } else {
+        x.semitono[c] = 0 - 1;
+        x.fino[c] = if n < 0 - 24 { 1 } else { 25 + n };
+    }
+    // Se quita y se pone con lo que ya estaba: si sonaba, sigue.
+    let canal: U32 = c;
+    let suena = c < 9 and opl.escrito(ref o, canal) & 32 != 0;
+    let nota = x.nota[c];
+    pon_nota(mut x, mut o, c, nota, suena);
+}
+
+/// Manda al chip todo lo que va junto, hasta la espera siguiente. Da si ya ha acabado.
+pub fn paso(x: mut Rix, o: mut opl.Opl) -> Bool {
+    while x.p + 1 < x.acaba and x.d[x.p + 1] != 128 {
+        let valor: U32 = x.d[x.p];
+        let orden: U32 = x.d[x.p + 1];
+        x.p += 2;
+        let c: U64 = orden & 15;
+        if orden < 144 {
+            // Las esperas van en catorceavos del reloj del juego, unos setenta por segundo.
+            let n = orden * 256 + valor;
+            if n > 0 { x.espera = n.to_f64() * 17000.0 / 14.0 / 1193182.0; return false; }
+        } else {
+            if c < 11 {
+                if orden < 160 {
+                    let de = x.sonidos + valor * 64;
+                    if de + 56 < x.partitura {
+                        let w = suyas(ref x, c);
+                        pon_onda(mut x, mut o, w.una, de, de + 52);
+                        pon_onda(mut x, mut o, w.otra, de + 26, de + 54);
+                    }
+                } else {
+                    if orden < 176 { dobla(mut x, mut o, c, valor); } else {
+                        if orden < 192 {
+                            let w = suyas(ref x, c);
+                            let q = if w.otra < 18 { w.otra } else { w.una };
+                            if q < 18 { x.volumen[q] = if valor > 127 { 127 } else { valor }; pon_volumen(ref x, mut o, q); }
+                        } else { if orden < 208 { calla(mut x, mut o, c); if valor != 0 { toca(mut x, mut o, c, valor); } } }
+                    }
+                }
+            }
+        }
+    }
+    for c in 0..9 { calla(mut x, mut o, c); }
+    x.p = x.partitura;
+    x.espera = 0.3;
+    true
+}
