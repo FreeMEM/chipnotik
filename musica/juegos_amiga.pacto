@@ -913,6 +913,33 @@ fn tel(d: ref List[U8]) -> Option[Puertas] effects { alloc } {
     Some(p)
 }
 
+/// Sean Conran. Empieza por la tabla de los tonos, y a veces lleva detrás la de los volúmenes.
+fn conran(d: ref List[U8]) -> Option[Puertas] {
+    let tonos = l(ref d, 0);
+    if tonos != 268373986 and tonos != 268439522 and tonos != 253497102 { return None; }
+    let mut e: U64 = 292;
+    while e < 768 and w(ref d, e) != 17914 and w(ref d, e) != 17401 and w(ref d, e) != 16889 { e += 2; }
+    if e >= 768 { return None; }
+    // La que toca viene detrás de un RTS: MOVEQ #0 y un salto hacia atrás, que se cumple si la música está parada.
+    let mut t = e;
+    while t < e + 1024 and (w(ref d, t) != 20085 or w(ref d, t + 2) & 61951 != 28672 or w(ref d, t + 4) & 65408 != 26496) { t += 2; }
+    if t >= e + 1024 { return None; }
+    let mut p = vacias("Sean Conran", e, t + 2);
+    // El volumen va en la mitad alta del número: lo más fuerte es 15.
+    p.base = 3840;
+    // La lista de canciones acaba donde empieza la primera.
+    let mut i = e;
+    while i < e + 256 {
+        if w(ref d, i) & 65528 == 59208 and w(ref d, i + 2) == 17402 {
+            let lista = lleva(ref d, i + 4);
+            let una: U64 = w(ref d, lista);
+            if una > lista + 8 and una < lista + 512 { p.canciones = (una - lista) / 8; }
+        }
+        i += 2;
+    }
+    Some(p)
+}
+
 /// Por dónde se entra, si se conoce el programa.
 pub fn puertas(d: ref List[U8]) -> Option[Puertas] effects { alloc } {
     if d.len() < 512 or d.len() > 1048576 { return None; }
@@ -943,6 +970,7 @@ pub fn puertas(d: ref List[U8]) -> Option[Puertas] effects { alloc } {
     if p.is_none() { p = brooke(ref d); }
     if p.is_none() { p = davies(ref d); }
     if p.is_none() { p = tel(ref d); }
+    if p.is_none() { p = conran(ref d); }
     p
 }
 
