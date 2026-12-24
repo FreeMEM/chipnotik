@@ -1,0 +1,297 @@
+module musica.verswyvelen level 1
+
+use comun.bytes
+use maquinas.paula
+
+// La música de Peter Verswyvelen para Amiga ("Ziriax", "Zarathrusta"). Es como un MOD, pero apretado: trozos de 16 filas sueltos por voz, y
+// cada nota dice cuántas filas se repite.
+//
+// Las reglas salen de nuade (licencia MIT), leído como documentación.
+
+pub type Voz {
+    chip: paula.Voz,
+    va: U64,
+    tono: I32,
+    periodo: I32,
+    repite: I32,
+    toca: Bool,
+    orden: U32,
+    dato: I32,
+    en: U64,
+    largo: U64,
+    vuelve: U64,
+    vuelta: U64,
+    volumen: I32,
+    volumen_fila: I32,
+    periodo_fila: I32,
+    pide: Bool,
+    meta: I32,
+    baja: Bool,
+    cuanto: I32,
+    tiembla_paso: I32,
+    tiembla: I32,
+    tiembla_en: I32,
+}
+
+pub type Verswyvelen {
+    d: List[U8],
+    sitios: List[U64],
+    lista: U64,
+    trozos: U64,
+    fin: U64,
+    vuelve_a: U64,
+    puesto: U64,
+    vistos: List[Bool],
+    filas: I32,
+    lento: I32,
+    cuenta: I32,
+    voces: List[Voz],
+    salida: F64,
+    falta: F64,
+    acabada: Bool,
+}
+
+fn uno(d: ref List[U8], p: U64) -> I32 { let n: I32 = bytes.u8(ref d, p); n }
+fn dos(d: ref List[U8], p: U64) -> U64 { let n: U64 = bytes.u16b(ref d, p); n }
+
+/// ¿Es una canción de Peter Verswyvelen?
+pub fn es(d: ref List[U8]) -> Bool {
+    if d.len() < 300 or d.len() > 4000000 { return false; }
+    let mut total: U64 = 0;
+    for i in 0..31 {
+        let largo = dos(ref d, i * 8);
+        if largo > 32767 or dos(ref d, i * 8 + 2) > 64 or dos(ref d, i * 8 + 4) > 32767 or dos(ref d, i * 8 + 6) > 32767 { return false; }
+        total += largo * 2;
+    }
+    let tabla = dos(ref d, 248);
+    let puestos = dos(ref d, 250);
+    let mide = dos(ref d, 254);
+    if total == 0 or tabla < 2 or tabla > 16383 or puestos == 0 or puestos > 4095 or puestos & 1 == 1 or puestos <= dos(ref d, 252) { return false; }
+    if mide == 0 or mide > 32767 or mide & 1 == 1 or 256 + tabla * 2 + puestos * 8 + mide + total > d.len() { return false; }
+    for i in 0..tabla - 1 {
+        let n = dos(ref d, 256 + i * 2);
+        if n > mide or n & 1 == 1 or i + 2 < tabla and n > dos(ref d, 258 + i * 2) { return false; }
+    }
+    // Cada puesto nombra cuatro trozos de la tabla.
+    for i in 0..puestos * 4 { if dos(ref d, 256 + tabla * 2 + i * 2) >= tabla * 2 { return false; } }
+    true
+}
+
+/// Prepara la canción para sonar a `salida` instantes por segundo.
+pub fn monta(d: ref List[U8], salida: U32) -> Option[Verswyvelen] effects { alloc } {
+    if not es(ref d) { return None; }
+    let puestos = dos(ref d, 250);
+    let lista = 256 + dos(ref d, 248) * 2;
+    let trozos = lista + puestos * 8;
+    let mut l = d.copy();
+    let mut sitios: List[U64] = [];
+    let mut p = trozos + dos(ref d, 254);
+    for i in 0..31 {
+        sitios.push(p);
+        // Los cuatro primeros bytes de cada muestra se callan: es donde vuelve la que no tiene vuelta.
+        for k in 0..4 { if p + k < l.len() { l[p + k] = 0; } }
+        p += dos(ref d, i * 8) * 2;
+    }
+    let mut vistos: List[Bool] = [];
+    for i in 0..puestos { let _i = i; vistos.push(false); }
+    let mut voces: List[Voz] = [];
+    for i in 0..4 {
+        let _i = i;
+        voces.push(Voz {
+            chip: paula.nueva(), va: 0, tono: 0, periodo: 0, repite: 0, toca: false, orden: 0, dato: 0, en: 0, largo: 0, vuelve: 0, vuelta: 0,
+            volumen: 0, volumen_fila: 0, periodo_fila: 0, pide: false, meta: 0, baja: false, cuanto: 0, tiembla_paso: 0, tiembla: 0, tiembla_en: 0,
+        });
+    }
+    Some(Verswyvelen {
+        d: l, sitios: sitios, lista: lista, trozos: trozos, fin: puestos, vuelve_a: dos(ref d, 252), puesto: 0, vistos: vistos, filas: 0, lento: 6,
+        cuenta: 0, voces: voces, salida: salida.to_f64(), falta: 0.0, acabada: false,
+    })
+}
+
+fn ficha(x: mut Verswyvelen, i: U64, cual: U64) requires i < x.voces.len() "la voz existe" {
+    let r = cual * 8;
+    let en = x.sitios[cual];
+    let vuelve = dos(ref x.d, r + 4);
+    let vuelta = dos(ref x.d, r + 6);
+    x.voces[i].en = en;
+    x.voces[i].largo = (if vuelve != 0 { vuelve + vuelta } else { dos(ref x.d, r) }) * 2;
+    x.voces[i].vuelve = en + vuelve * 2;
+    x.voces[i].vuelta = vuelta * 2;
+    x.voces[i].volumen = dos(ref x.d, r + 2);
+}
+
+fn empieza(v: mut Voz, tono: I32) {
+    v.periodo = tono;
+    v.tiembla_en = 0;
+    v.chip.volumen = 0;
+    paula.apaga(mut v.chip);
+    v.chip.luego = v.en;
+    v.chip.luego_largo = v.largo;
+    v.pide = true;
+}
+
+/// Las órdenes que se hacen al empezar la fila.
+fn al_empezar(x: mut Verswyvelen, i: U64) requires i < x.voces.len() "la voz existe" {
+    x.voces[i].volumen_fila = x.voces[i].volumen;
+    x.voces[i].periodo_fila = x.voces[i].periodo;
+    let que = x.voces[i].orden;
+    let dato = x.voces[i].dato;
+    if que == 11 {
+        x.puesto = if dato > 0 { (dato - 1) * 4 } else { 0 };
+        x.filas = 0;
+    }
+    if que == 12 { x.voces[i].volumen = if dato > 64 { 64 } else { dato }; x.voces[i].chip.volumen = x.voces[i].volumen; }
+    if que == 13 {
+        x.puesto = x.puesto / 4 * 4 + 4;
+        if x.puesto >= x.fin { x.puesto = x.vuelve_a; }
+        x.filas = 0;
+    }
+    if que == 15 { x.lento = dato; x.cuenta = dato; }
+}
+
+fn fila_de(x: mut Verswyvelen, i: U64) requires i < x.voces.len() "la voz existe" {
+    x.voces[i].repite -= 1;
+    if x.voces[i].repite >= 0 {
+        if not x.voces[i].toca { x.voces[i].tono = 0; x.voces[i].orden = 0; x.voces[i].dato = 0; return (); }
+        if x.voces[i].tono == 0 { return (); }
+        x.voces[i].volumen = x.voces[i].volumen_fila;
+        x.voces[i].periodo = x.voces[i].periodo_fila;
+        if x.voces[i].orden != 3 {
+            let t = x.voces[i].tono;
+            empieza(mut x.voces[i], t);
+            al_empezar(mut x, i);
+        }
+        return ();
+    }
+    let p = x.voces[i].va;
+    let a = uno(ref x.d, p);
+    let b = uno(ref x.d, p + 2);
+    let tono = a * 256 + uno(ref x.d, p + 1) & 1023;
+    x.voces[i].toca = a & 4 != 0;
+    if a > 7 { ficha(mut x, i, (a >> 3) - 1); }
+    x.voces[i].orden = b & 15;
+    x.voces[i].repite = b >> 4;
+    x.voces[i].dato = uno(ref x.d, p + 3);
+    x.voces[i].va = p + 4;
+    x.voces[i].tono = tono;
+    if tono != 0 {
+        if x.voces[i].orden == 3 {
+            x.voces[i].meta = tono;
+            x.voces[i].baja = tono < x.voces[i].periodo;
+            x.voces[i].cuanto = x.voces[i].dato;
+            x.voces[i].pide = true;
+            return ();
+        }
+        empieza(mut x.voces[i], tono);
+    }
+    al_empezar(mut x, i);
+}
+
+fn otros_trozos(x: mut Verswyvelen) {
+    x.filas = 16;
+    if x.puesto >= x.fin { x.puesto = x.vuelve_a; }
+    // La canción acaba cuando vuelve a un puesto por el que ya ha pasado.
+    if x.vistos[x.puesto] {
+        x.acabada = true;
+        for i in 0..x.vistos.len() { x.vistos[i] = false; }
+    }
+    x.vistos[x.puesto] = true;
+    let p = x.lista + x.puesto * 8;
+    x.puesto += 1;
+    if x.puesto >= x.fin { x.puesto = x.vuelve_a; }
+    for i in 0..x.voces.len() { x.voces[i].va = x.trozos + dos(ref x.d, 256 + dos(ref x.d, p + i * 2)); }
+}
+
+fn fila(x: mut Verswyvelen) {
+    x.cuenta = x.lento;
+    for i in 0..x.voces.len() { x.voces[i].pide = false; }
+    x.filas -= 1;
+    if x.filas <= 0 { otros_trozos(mut x); }
+    for i in 0..x.voces.len() { fila_de(mut x, i); }
+    for i in 0..x.voces.len() {
+        if x.voces[i].pide {
+            if not x.voces[i].chip.suena { paula.enciende(mut x.voces[i].chip); }
+            x.voces[i].chip.luego = x.voces[i].vuelve;
+            x.voces[i].chip.luego_largo = x.voces[i].vuelta;
+            x.voces[i].chip.periodo = x.voces[i].periodo;
+            x.voces[i].chip.volumen = x.voces[i].volumen;
+        }
+    }
+}
+
+/// El tono `mas` semitonos por encima, según la tabla del programa.
+fn sube(tono: I32, mas: U64) -> I32 {
+    let t: Array[I32, 36] = [
+        856, 808, 762, 720, 678, 640, 604, 570, 538, 508, 480, 453, 428, 404, 381, 360, 339, 320, 302, 285, 269, 254, 240, 226, 214, 202, 190, 180,
+        170, 160, 151, 143, 135, 127, 120, 113,
+    ];
+    let mut i: U64 = 0;
+    while i < 36 and tono < t[i] { i += 1; }
+    if i + mas < 36 { t[i + mas] } else { tono }
+}
+
+/// Lo que hace la orden de una voz entre fila y fila.
+fn sigue(v: mut Voz, tic: I32) {
+    let dato = v.dato;
+    if v.orden == 0 and dato != 0 {
+        let mas: U64 = if tic == 2 or tic == 5 { dato & 15 } else { dato >> 4 };
+        v.chip.periodo = if tic == 0 or tic == 3 { v.periodo } else { sube(v.periodo, mas) };
+    }
+    if v.orden == 1 { v.periodo = if v.periodo - dato < 113 { 113 } else { v.periodo - dato }; v.chip.periodo = v.periodo; }
+    if v.orden == 2 { v.periodo = if v.periodo + dato > 856 { 856 } else { v.periodo + dato }; v.chip.periodo = v.periodo; }
+    if v.orden == 3 {
+        if dato != 0 { v.cuanto = dato; }
+        if v.periodo != v.meta {
+            v.periodo += if v.baja { 0 - v.cuanto } else { v.cuanto };
+            if v.baja and v.periodo < v.meta or not v.baja and v.periodo > v.meta { v.periodo = v.meta; }
+            v.chip.periodo = v.periodo;
+        }
+    }
+    if v.orden == 4 {
+        if dato != 0 { v.tiembla_paso = dato >> 4; v.tiembla = dato & 15; }
+        let onda: Array[I32, 32] = [
+            0, 24, 49, 74, 97, 120, 141, 161, 180, 197, 212, 224, 235, 244, 250, 253, 255, 253, 250, 244, 235, 224, 212, 197, 180, 161, 141, 120, 97,
+            74, 49, 24,
+        ];
+        let k: U64 = v.tiembla_en & 127;
+        v.chip.periodo = v.periodo + (onda[k >> 2] * v.tiembla >> 6);
+        v.tiembla_en = v.tiembla_en + v.tiembla_paso * 4 & 255;
+    }
+    if v.orden == 10 {
+        v.volumen += if dato > 15 { dato >> 4 } else { 0 - (dato & 15) };
+        if v.volumen > 64 { v.volumen = 64; }
+        if v.volumen < 0 { v.volumen = 0; }
+        v.chip.volumen = v.volumen;
+    }
+}
+
+fn paso(x: mut Verswyvelen) {
+    x.falta += x.salida / 50.0;
+    x.cuenta -= 1;
+    if x.cuenta <= 0 { fila(mut x); return (); }
+    let tic = x.lento - x.cuenta;
+    for i in 0..x.voces.len() { sigue(mut x.voces[i], tic); }
+}
+
+/// Suma `n` instantes de música a `sale`.
+pub fn rellena(x: mut Verswyvelen, sale: mut List[F32], n: U64) requires sale.len() >= n * 2 "dos números por instante" {
+    let mut hecho: U64 = 0;
+    while hecho < n {
+        while x.falta < 1.0 { paso(mut x); }
+        let mut k: U64 = x.falta.to_i64();
+        if k > n - hecho { k = n - hecho; }
+        x.falta -= k.to_f64();
+        for i in 0..x.voces.len() {
+            let izquierda = i == 0 or i == 3;
+            paula.mezcla(mut x.voces[i].chip, ref x.d, mut sale, hecho, k, if izquierda { 1.0 } else { 0.4 }, if izquierda { 0.4 } else { 1.0 }, x.salida);
+        }
+        hecho += k;
+    }
+}
+
+/// Los instantes que dura, o `tope` si no acaba antes. La deja en su final.
+pub fn dura(x: mut Verswyvelen, tope: U64) -> U64 {
+    let mut n = 0.0;
+    while not x.acabada and n < tope.to_f64() { x.falta = 0.0; paso(mut x); n += x.falta; }
+    n.to_i64()
+}
