@@ -6,11 +6,12 @@ use musica.cmf
 use musica.d00
 use musica.hsc
 use musica.opl_crudo
+use musica.opl_juegos
 use musica.rad
 
 // Las canciones escritas para el chip AdLib y nada más: su ritmo y su sonido.
 
-/// Una canción abierta: hay una de las cinco clases.
+/// Una canción abierta: solo una de las listas tiene algo.
 pub type Tocada {
     chip: opl.Opl,
     con_d00: List[d00.D00],
@@ -18,20 +19,22 @@ pub type Tocada {
     con_hsc: List[hsc.Hsc],
     con_crudo: List[opl_crudo.Crudo],
     con_cmf: List[cmf.Cmf],
+    con_lista: List[opl_juegos.Lista],
     ritmo: F64,
     salida: F64,
     queda: F64,
     acabada: Bool,
 }
 
-/// ¿Es un D00, un RAD, un RAW de RdosPlay o un CMF? Los HSC no llevan marca: se miran aparte, cuando no es nada más.
-pub fn es(d: ref List[U8]) -> Bool effects { alloc } { d00.es(ref d) or rad.es(ref d) or opl_crudo.es(ref d) or cmf.es(ref d) }
+/// ¿Es un D00, un RAD, un RAW de RdosPlay, un CMF, un IMF o un DRO? Los HSC no llevan marca: se miran aparte, cuando no es nada más.
+pub fn es(d: ref List[U8]) -> Bool effects { alloc } { d00.es(ref d) or rad.es(ref d) or opl_crudo.es(ref d) or cmf.es(ref d) or opl_juegos.es(ref d) }
 
 /// Cómo se llama su formato.
 pub fn formato(d: ref List[U8]) -> Text effects { alloc } {
     if d00.es(ref d) { return "D00"; }
     if rad.es(ref d) { return "RAD"; }
     if opl_crudo.es(ref d) { return "RAW"; }
+    if opl_juegos.es(ref d) { return opl_juegos.formato(ref d); }
     if cmf.es(ref d) { "CMF" } else { "HSC" }
 }
 
@@ -40,7 +43,7 @@ pub fn monta(d: ref List[U8], cual: U64, salida: U32) -> Tocada effects { alloc 
     let mut o = opl.nuevo(salida);
     // Deja usar las cuatro formas de onda.
     opl.escribe(mut o, 1, 32);
-    let mut t = Tocada { chip: o, con_d00: [], con_rad: [], con_hsc: [], con_crudo: [], con_cmf: [], ritmo: 50.0, salida: salida.to_f64(), queda: 0.0, acabada: false };
+    let mut t = Tocada { chip: o, con_d00: [], con_rad: [], con_hsc: [], con_crudo: [], con_cmf: [], con_lista: [], ritmo: 50.0, salida: salida.to_f64(), queda: 0.0, acabada: false };
     if d00.es(ref d) {
         t.ritmo = d00.ritmo(ref d);
         t.con_d00.push(d00.monta(ref d, cual));
@@ -52,6 +55,7 @@ pub fn monta(d: ref List[U8], cual: U64, salida: U32) -> Tocada effects { alloc 
         return t;
     }
     if opl_crudo.es(ref d) { t.con_crudo.push(opl_crudo.monta(ref d)); return t; }
+    if opl_juegos.es(ref d) { t.con_lista.push(opl_juegos.monta(ref d)); return t; }
     if cmf.es(ref d) {
         let c = cmf.monta(ref d);
         t.queda = c.espera * t.salida;
@@ -73,6 +77,7 @@ fn paso(t: mut Tocada) -> F64 {
     if t.con_hsc.len() > 0 { fin = hsc.paso(mut t.con_hsc[0], mut t.chip); }
     if t.con_crudo.len() > 0 { fin = opl_crudo.paso(mut t.con_crudo[0], mut t.chip); segundos = t.con_crudo[0].espera; }
     if t.con_cmf.len() > 0 { fin = cmf.paso(mut t.con_cmf[0], mut t.chip); segundos = t.con_cmf[0].espera; }
+    if t.con_lista.len() > 0 { fin = opl_juegos.paso(mut t.con_lista[0], mut t.chip); segundos = t.con_lista[0].espera; }
     if fin { t.acabada = true; }
     let n = segundos * t.salida;
     t.queda += n;
@@ -108,6 +113,7 @@ pub fn dice(d: ref List[U8], que: U32) -> Text effects { alloc } {
         return t.trim().copy();
     }
     if cmf.es(ref d) { return cmf.dice(ref d, que); }
+    if opl_juegos.es(ref d) { return opl_juegos.dice(ref d, que); }
     if que != 2 { return ""; }
     if rad.es(ref d) { return rad.nota(ref d); }
     if opl_crudo.es(ref d) { opl_crudo.nota(ref d) } else { "" }

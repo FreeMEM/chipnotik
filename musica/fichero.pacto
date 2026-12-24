@@ -6,6 +6,7 @@ use musica.dream
 use musica.eup
 use musica.fmp
 use musica.goat
+use musica.opl_juegos
 use musica.sidplayer
 use musica.hipc
 use musica.hipst
@@ -458,6 +459,11 @@ pub fn lee(leer: ref Key[FsRead], ruta: ref Text) -> Result[List[U8], Text] effe
             if pierre.es_partitura(ref d) {
                 let una = suyo(ref leer, ref ruta, "smp.set".bytes());
                 return if una.len() == 0 { Err("faltan sus muestras, smp.set") } else { Ok(pierre.junta(ref d, ref una)) };
+            }
+            if opl_juegos.es_imf(ref d) {
+                // No llevan marca: se conocen por cómo acaba su nombre.
+                let baja = minusculas(ref ruta).utf8().unwrap_or("");
+                if baja.contains(".imf") or baja.contains(".wlf") or baja.contains(".adlib") { return Ok(opl_juegos.con_ritmo(ref d, ref baja)); }
             }
             if sidplayer.es_partitura(ref d) {
                 // En estéreo, las tres voces del segundo chip van en otro fichero, que solo no es una canción.

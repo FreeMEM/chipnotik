@@ -1,0 +1,198 @@
+module musica.opl_juegos level 1
+
+use comun.bytes
+use maquinas.opl
+
+// Dos listas de lo que recibe la tarjeta AdLib, registro a registro.
+//
+// Los IMF son las canciones de los juegos de Id Software y Apogee: "Commander Keen", "Wolfenstein 3D", "Duke Nukem II"… Cada
+// paso son cuatro octetos: el registro, su valor y lo que se espera después. No llevan marca, ni dicen a qué velocidad van: es
+// la del reloj de cada juego. Martin Fernandez les puso una cabecera con el título y el juego.
+//
+// Los DRO los graba el emulador DOSBox de lo que manda cualquier programa. Aquí, los de sus dos versiones.
+
+pub type Lista {
+    d: List[U8],
+    p: U64, empieza: U64, acaba: U64,
+    /// 1, un IMF; 2 y 3, las dos versiones de DRO.
+    clase: U32,
+    /// Pasos por segundo.
+    ritmo: F64,
+    /// El segundo chip de las tarjetas dobles no se oye.
+    otro: Bool,
+    /// Los segundos hasta el paso siguiente.
+    espera: F64,
+}
+
+/// La cabecera de Martin Fernandez: `ADLIB` y un 1.
+fn con_titulo(d: ref List[U8], de: U64) -> Bool { bytes.u32b(ref d, de) == 1094995017 and bytes.u16b(ref d, de + 4) == 16897 }
+
+/// Dónde sigue lo que hay detrás del texto que empieza en `i`.
+fn tras(d: ref List[U8], i: U64) -> U64 {
+    let mut k = i;
+    while k < d.len() and d[k] != 0 { k += 1; }
+    k + 1
+}
+
+/// Dónde empieza la música de un IMF.
+fn principio(d: ref List[U8], de: U64) -> U64 {
+    if con_titulo(ref d, de) {
+        let k = tras(ref d, tras(ref d, de + 6)) + 1;
+        return if bytes.u32(ref d, k) == 0 { k } else { k + 4 };
+    }
+    if bytes.u16(ref d, de) == 0 { de } else { de + 2 }
+}
+
+/// Dónde acaba: puede llevar un texto detrás.
+fn final(d: ref List[U8], de: U64) -> U64 {
+    let en = principio(ref d, de);
+    let mut n: U64 = 0;
+    if con_titulo(ref d, de) { if en >= 4 and bytes.u32(ref d, en - 4) != 0 { n = bytes.u32(ref d, en - 4); } } else { if en > de { n = bytes.u16(ref d, de); } }
+    if n == 0 or en + n > d.len() { d.len() } else { en + n }
+}
+
+/// ¿Hay un registro del chip con ese número?
+fn hay(r: U32) -> Bool {
+    let k = r & 31;
+    if r < 32 { return r < 5 or r == 8; }
+    if r == 189 { return true; }
+    if r >= 160 and r < 224 { return r < 208 and r & 15 < 9; }
+    k < 22
+}
+
+/// ¿Parece un IMF? Casi todo tienen que ser registros que existan, y tiene que haber notas.
+pub fn es_imf(d: ref List[U8]) -> Bool {
+    let mut i = principio(ref d, 0);
+    let fin = final(ref d, 0);
+    if fin < i + 80 { return false; }
+    let mut malos: U64 = 0;
+    let mut notas: U64 = 0;
+    let mut esperas: U64 = 0;
+    let n = (fin - i) / 4;
+    while i + 1 < fin {
+        let r: U32 = d[i];
+        if not hay(r) { malos += 1; }
+        if r >= 176 and r < 185 and d[i + 1] & 32 != 0 { notas += 1; }
+        esperas += bytes.u16(ref d, i + 2);
+        i += 4;
+    }
+    malos * 20 < n and notas > 3 and esperas > 20
+}
+
+/// Le pone delante la velocidad, que sale del nombre del fichero y de su carpeta, en minúsculas.
+pub fn con_ritmo(d: ref List[U8], r: ref Text) -> List[U8] effects { alloc } {
+    let lento = r.contains("duke");
+    let vivo = r.contains("wolf") or r.contains("spear") or r.contains("blake") or r.contains("corridor") or r.contains("body count") or r.contains(".wlf") or con_titulo(ref d, 0);
+    let n: U32 = if lento { 280 } else { if vivo { 700 } else { 560 } };
+    let mut s: List[U8] = [73, 77, 70, 82, n >> 8, n & 255];
+    for b in d { s.push(b); }
+    s
+}
+
+fn preparado(d: ref List[U8]) -> Bool { bytes.u32b(ref d, 0) == 1229801042 }
+
+/// La marca de DOSBox: `DBRAWOPL`.
+fn de_dosbox(d: ref List[U8]) -> Bool { d.len() > 30 and bytes.u32b(ref d, 0) == 1145197121 and bytes.u32b(ref d, 4) == 1464815692 }
+
+fn segunda(d: ref List[U8]) -> Bool { bytes.u32(ref d, 8) == 2 }
+
+/// ¿Es una captura de DOSBox, o un IMF al que ya se le ha puesto su velocidad?
+pub fn es(d: ref List[U8]) -> Bool { preparado(ref d) or de_dosbox(ref d) and (not segunda(ref d) or bytes.u8(ref d, 21) == 0 and bytes.u8(ref d, 22) == 0) }
+
+/// Cómo se llama su formato.
+pub fn formato(d: ref List[U8]) -> Text { if preparado(ref d) { "IMF" } else { "DRO" } }
+
+/// Preparada para tocar desde el principio.
+pub fn monta(d: ref List[U8]) -> Lista effects { alloc } {
+    let mut x = Lista { d: d.copy(), p: 0, empieza: 0, acaba: d.len(), clase: 1, ritmo: 1000.0, otro: false, espera: 0.0 };
+    if preparado(ref d) {
+        let n: U32 = bytes.u16b(ref d, 4);
+        x.ritmo = if n == 0 { 560.0 } else { n.to_f64() };
+        x.empieza = principio(ref d, 6);
+        x.acaba = final(ref d, 6);
+    } else {
+        if segunda(ref d) {
+            x.clase = 3;
+            x.empieza = 26 + bytes.u8(ref d, 25);
+        } else {
+            x.clase = 2;
+            // Las primeras no decían la versión, y el tipo de tarjeta ocupaba un octeto o cuatro.
+            let con = bytes.u32(ref d, 8) == 65536;
+            let en: U64 = if con { 20 } else { 16 };
+            let n: U64 = bytes.u32(ref d, en - 4);
+            x.empieza = if con and bytes.u16(ref d, 21) == 0 and bytes.u8(ref d, 23) == 0 { 24 } else { en + 1 };
+            if x.empieza + n < d.len() { x.acaba = x.empieza + n; }
+        }
+    }
+    x.p = x.empieza;
+    x
+}
+
+/// El título, el autor o la nota: 0, 1 y 2.
+pub fn dice(d: ref List[U8], que: U32) -> Text effects { alloc } {
+    if not preparado(ref d) or que == 1 { return ""; }
+    if con_titulo(ref d, 6) {
+        let en = if que == 0 { 12 } else { tras(ref d, 12) };
+        return bytes.texto(ref d, en, 80);
+    }
+    let fin = final(ref d, 6);
+    if fin >= d.len() { return ""; }
+    // Detrás puede ir el nombre: tal cual, en el pie de Adam Nielsen o en el del editor Muse.
+    if bytes.u8(ref d, fin) == 26 {
+        let k = if que == 0 { fin + 1 } else { tras(ref d, tras(ref d, fin + 1)) };
+        return bytes.texto(ref d, k, 200);
+    }
+    if d.len() - fin == 88 { return bytes.texto(ref d, if que == 0 { fin + 2 } else { fin + 18 }, 64); }
+    if que == 0 { "" } else { bytes.texto(ref d, fin, 200) }
+}
+
+fn manda(x: ref Lista, o: mut opl.Opl, r: U32, v: U32) { if not x.otro { opl.escribe(mut o, r, v); } }
+
+fn da_imf(x: mut Lista, o: mut opl.Opl) -> U64 {
+    let r: U32 = bytes.u8(ref x.d, x.p);
+    let v: U32 = bytes.u8(ref x.d, x.p + 1);
+    let n: U64 = if x.p + 3 < x.acaba { bytes.u16(ref x.d, x.p + 2) } else { 0 };
+    x.p += 4;
+    if hay(r) { manda(ref x, mut o, r, v); }
+    n
+}
+
+fn da_dro(x: mut Lista, o: mut opl.Opl) -> U64 {
+    let r: U32 = bytes.u8(ref x.d, x.p);
+    let v: U32 = bytes.u8(ref x.d, x.p + 1);
+    x.p += 2;
+    if r == 0 { return v + 1; }
+    if r == 1 { x.p += 1; return 1 + bytes.u16(ref x.d, x.p - 2); }
+    if r == 2 or r == 3 { x.otro = r == 3; x.p -= 1; return 0; }
+    if r == 4 {
+        let w: U32 = bytes.u8(ref x.d, x.p);
+        x.p += 1;
+        manda(ref x, mut o, v, w);
+        return 0;
+    }
+    manda(ref x, mut o, r, v);
+    0
+}
+
+fn da_dro2(x: mut Lista, o: mut opl.Opl) -> U64 {
+    let r: U32 = bytes.u8(ref x.d, x.p);
+    let v: U32 = bytes.u8(ref x.d, x.p + 1);
+    x.p += 2;
+    if r == bytes.u8(ref x.d, 23) { return v + 1; }
+    if r == bytes.u8(ref x.d, 24) { return (v + 1) * 256; }
+    // Los registros van por su sitio en una tabla; el bit de arriba es el segundo chip.
+    if r & 127 < bytes.u8(ref x.d, 25) { x.otro = r > 127; let q: U32 = bytes.u8(ref x.d, 26 + (r & 127)); manda(ref x, mut o, q, v); }
+    0
+}
+
+/// Manda al chip todo lo que va junto, hasta la espera siguiente. Da si ya ha acabado.
+pub fn paso(x: mut Lista, o: mut opl.Opl) -> Bool {
+    while x.p + 1 < x.acaba {
+        let n = if x.clase == 1 { da_imf(mut x, mut o) } else { if x.clase == 2 { da_dro(mut x, mut o) } else { da_dro2(mut x, mut o) } };
+        if n > 0 { x.espera = n.to_f64() / x.ritmo; return false; }
+    }
+    x.p = x.empieza;
+    x.otro = false;
+    x.espera = 0.02;
+    true
+}
