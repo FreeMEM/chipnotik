@@ -6,6 +6,7 @@ use musica.cmf
 use musica.d00
 use musica.hsc
 use musica.loudness
+use musica.opl_breves
 use musica.opl_crudo
 use musica.opl_juegos
 use musica.opl_pistas
@@ -26,14 +27,15 @@ pub type Tocada {
     con_loud: List[loudness.Loudness],
     con_rix: List[rix.Rix],
     con_pistas: List[opl_pistas.Pistas],
+    con_breve: List[opl_breves.Breve],
     ritmo: F64,
     salida: F64,
     queda: F64,
     acabada: Bool,
 }
 
-/// ¿Es un D00, un RAD, un RAW de RdosPlay, un CMF, un IMF, un DRO, un Loudness, un RIX o de un tracker de AdLib? Los HSC no llevan marca: se miran aparte, cuando no es nada más.
-pub fn es(d: ref List[U8]) -> Bool effects { alloc } { d00.es(ref d) or rad.es(ref d) or opl_crudo.es(ref d) or cmf.es(ref d) or opl_juegos.es(ref d) or loudness.es(ref d) or rix.es(ref d) or opl_pistas.es(ref d) }
+/// ¿Es un D00, un RAD, un RAW de RdosPlay, un CMF, un IMF, un DRO, un Loudness, un RIX, un BAM, un MKJ, un KSM o de un tracker de AdLib? Los HSC no llevan marca: se miran aparte, cuando no es nada más.
+pub fn es(d: ref List[U8]) -> Bool effects { alloc } { d00.es(ref d) or rad.es(ref d) or opl_crudo.es(ref d) or cmf.es(ref d) or opl_juegos.es(ref d) or loudness.es(ref d) or rix.es(ref d) or opl_pistas.es(ref d) or opl_breves.es(ref d) }
 
 /// Cómo se llama su formato.
 pub fn formato(d: ref List[U8]) -> Text effects { alloc } {
@@ -44,6 +46,7 @@ pub fn formato(d: ref List[U8]) -> Text effects { alloc } {
     if loudness.es(ref d) { return "Loudness"; }
     if rix.es(ref d) { return "RIX"; }
     if opl_pistas.es(ref d) { return opl_pistas.formato(ref d); }
+    if opl_breves.es(ref d) { return opl_breves.formato(ref d); }
     if cmf.es(ref d) { "CMF" } else { "HSC" }
 }
 
@@ -52,7 +55,7 @@ pub fn monta(d: ref List[U8], cual: U64, salida: U32) -> Tocada effects { alloc 
     let mut o = opl.nuevo(salida);
     // Deja usar las cuatro formas de onda.
     opl.escribe(mut o, 1, 32);
-    let mut t = Tocada { chip: o, con_d00: [], con_rad: [], con_hsc: [], con_crudo: [], con_cmf: [], con_lista: [], con_loud: [], con_rix: [], con_pistas: [], ritmo: 50.0, salida: salida.to_f64(), queda: 0.0, acabada: false };
+    let mut t = Tocada { chip: o, con_d00: [], con_rad: [], con_hsc: [], con_crudo: [], con_cmf: [], con_lista: [], con_loud: [], con_rix: [], con_pistas: [], con_breve: [], ritmo: 50.0, salida: salida.to_f64(), queda: 0.0, acabada: false };
     if d00.es(ref d) {
         t.ritmo = d00.ritmo(ref d);
         t.con_d00.push(d00.monta(ref d, cual));
@@ -68,6 +71,12 @@ pub fn monta(d: ref List[U8], cual: U64, salida: U32) -> Tocada effects { alloc 
         t.ritmo = loudness.ritmo(ref d);
         let l = loudness.monta(ref d, mut t.chip);
         t.con_loud.push(l);
+        return t;
+    }
+    if opl_breves.es(ref d) {
+        t.ritmo = opl_breves.ritmo(ref d);
+        let b = opl_breves.monta(ref d, mut t.chip);
+        t.con_breve.push(b);
         return t;
     }
     if opl_pistas.es(ref d) { t.con_pistas.push(opl_pistas.monta(ref d)); return t; }
@@ -95,6 +104,7 @@ fn paso(t: mut Tocada) -> F64 {
     if t.con_crudo.len() > 0 { fin = opl_crudo.paso(mut t.con_crudo[0], mut t.chip); segundos = t.con_crudo[0].espera; }
     if t.con_cmf.len() > 0 { fin = cmf.paso(mut t.con_cmf[0], mut t.chip); segundos = t.con_cmf[0].espera; }
     if t.con_loud.len() > 0 { fin = loudness.paso(mut t.con_loud[0], mut t.chip); }
+    if t.con_breve.len() > 0 { fin = opl_breves.paso(mut t.con_breve[0], mut t.chip); }
     if t.con_pistas.len() > 0 { fin = opl_pistas.paso(mut t.con_pistas[0], mut t.chip); segundos = opl_pistas.espera(ref t.con_pistas[0]); }
     if t.con_rix.len() > 0 { fin = rix.paso(mut t.con_rix[0], mut t.chip); segundos = t.con_rix[0].espera; }
     if t.con_lista.len() > 0 { fin = opl_juegos.paso(mut t.con_lista[0], mut t.chip); segundos = t.con_lista[0].espera; }

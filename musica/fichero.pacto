@@ -6,6 +6,7 @@ use musica.dream
 use musica.eup
 use musica.fmp
 use musica.goat
+use musica.opl_breves
 use musica.opl_juegos
 use musica.sidplayer
 use musica.hipc
@@ -459,6 +460,10 @@ pub fn lee(leer: ref Key[FsRead], ruta: ref Text) -> Result[List[U8], Text] effe
             if pierre.es_partitura(ref d) {
                 let una = suyo(ref leer, ref ruta, "smp.set".bytes());
                 return if una.len() == 0 { Err("faltan sus muestras, smp.set") } else { Ok(pierre.junta(ref d, ref una)) };
+            }
+            if opl_breves.es_partitura(ref d) {
+                let una = suyo(ref leer, ref ruta, "insts.dat".bytes());
+                return if una.len() < 8448 { Err("faltan sus sonidos, insts.dat") } else { Ok(opl_breves.junta(ref d, ref una)) };
             }
             if opl_juegos.es_imf(ref d) {
                 // No llevan marca: se conocen por cómo acaba su nombre.

@@ -1,0 +1,345 @@
+module musica.opl_breves level 1
+
+use comun.bytes
+use maquinas.opl
+
+// Tres formatos pequeños de AdLib. Las reglas salen de leer, como documentación, los lectores de AdPlug.
+//
+//   BAM, Bob's AdLib Music: una lista de órdenes con esperas, marcas y repeticiones. Va a 25 pasos por segundo.
+//   MKJ, MK-Jamz: los números de cada canal, uno de cada uno por turno. Va a 100.
+//   KSM, los de Ken Silverman ("Ken's Labyrinth"): notas con su hora, a 240, y los sonidos en otro fichero, `insts.dat`.
+
+type Marca { en: U64, puesta: Bool, quedan: U32 }
+
+type Voz {
+    /// En MKJ: por dónde va y lo que le falta. En KSM: la nota que suena y desde cuándo.
+    p: U64, falta: U32, prisa: U32, octava: U32,
+    nota: U32, desde: U64, pista: U64,
+}
+
+pub type Breve {
+    d: List[U8],
+    clase: U32,
+    voces: List[Voz],
+    marcas: List[Marca],
+    p: U64, falta: U32,
+    /// A dónde se vuelve del estribillo, si se está en él.
+    vuelve: U64, estribillo: Bool,
+    canales: U64,
+    /// La hora, en KSM, y la de lo próximo que suena.
+    hora: U64, meta: U64,
+    tambores: U32,
+    fin: Bool,
+}
+
+fn bam(d: ref List[U8]) -> Bool { d.len() > 8 and bytes.u32b(ref d, 0) == 1128418630 }
+
+fn mkj(d: ref List[U8]) -> Bool {
+    let c: U64 = bytes.u16(ref d, 10);
+    d.len() > 64 and bytes.u32b(ref d, 0) == 1296779873 and bytes.u16b(ref d, 4) == 28026 and c > 0 and c < 10 and bytes.u16(ref d, 12 + c * 16) > 0
+}
+
+fn ksm(d: ref List[U8]) -> Bool { d.len() > 8534 and bytes.u32b(ref d, 0) == 1263414611 }
+
+/// ¿Es uno de los tres? Un KSM, con sus sonidos ya puestos.
+pub fn es(d: ref List[U8]) -> Bool { bam(ref d) or mkj(ref d) or ksm(ref d) }
+
+/// Cómo se llama su formato.
+pub fn formato(d: ref List[U8]) -> Text { if bam(ref d) { "BAM" } else { if mkj(ref d) { "MK-Jamz" } else { "KSM" } } }
+
+/// Los pasos por segundo.
+pub fn ritmo(d: ref List[U8]) -> F64 { if bam(ref d) { 25.0 } else { if mkj(ref d) { 100.0 } else { 240.0 } } }
+
+/// ¿Parece la partitura de un KSM? No lleva marca, pero todo tiene que cuadrar.
+pub fn es_partitura(d: ref List[U8]) -> Bool {
+    let n: U64 = bytes.u16(ref d, 80);
+    if n < 4 or d.len() < 82 + n * 4 or d.len() > 82 + n * 4 + 256 { return false; }
+    let mut voces: U32 = 0;
+    for i in 0..16 {
+        let v: U32 = bytes.u8(ref d, 32 + i);
+        voces += v;
+        if v > 9 or bytes.u8(ref d, 64 + i) > 63 { return false; }
+    }
+    let mut antes: U32 = 0;
+    for i in 0..n {
+        let t = bytes.u32(ref d, 82 + i * 4) >> 12;
+        if t < antes { return false; }
+        antes = t;
+    }
+    voces > 0
+}
+
+/// Pone los sonidos delante de la partitura.
+pub fn junta(d: ref List[U8], sonidos: ref List[U8]) -> List[U8] effects { alloc } {
+    let mut s: List[U8] = [75, 78, 45, 83];
+    for i in 0..8448 { s.push(bytes.u8(ref sonidos, i)); }
+    for b in d { s.push(b); }
+    s
+}
+
+/// El número del chip para una nota, con la octava en los bits de arriba. Son los de BAM.
+fn tono_bam(n: U32) -> U32 {
+    let t: Array[U32, 12] = [345, 365, 387, 410, 435, 460, 489, 517, 547, 580, 614, 651];
+    let i: U64 = n % 12;
+    let o = n / 12;
+    if o == 0 { return t[i] / 2; }
+    if o < 9 { return (o - 1) * 1024 + t[i]; }
+    if t[i] * 2 > 1023 or o > 9 { 8191 } else { 7168 + t[i] * 2 }
+}
+
+/// Los de Ken Silverman: la nota 1 es el do de la tercera octava del chip.
+fn tono_ken(n: U32) -> U32 {
+    let t: Array[U32, 12] = [342, 363, 386, 408, 432, 458, 485, 514, 544, 577, 611, 647];
+    if n == 0 { return 0; }
+    let i: U64 = (n - 1) % 12;
+    ((n - 1) / 12 + 2) * 1024 + t[i]
+}
+
+/// Las notas de MK-Jamz son letras y otros códigos. Las que no están son silencios.
+fn tono_mkj(n: U32) -> U32 {
+    let letras: Array[U32, 12] = [68, 69, 70, 71, 65, 66, 67, 17, 18, 20, 21, 15];
+    let t: Array[U32, 12] = [385, 432, 458, 514, 577, 647, 686, 363, 408, 485, 544, 611];
+    for i in 0..12 { if letras[i] == n { return t[i]; } }
+    0
+}
+
+fn sonido(x: ref Breve, s: U64, k: U64) -> U32 { bytes.u8(ref x.d, 4 + s * 33 + 20 + k) }
+
+/// Un número de la cabecera de un KSM, para la pista `i`: 0 el sonido, 16 el compás, 32 las voces y 64 el volumen.
+fn suyo(x: ref Breve, que: U64, i: U64) -> U32 { bytes.u8(ref x.d, 8452 + que + i) }
+
+fn dato(x: ref Breve, i: U64) -> U32 { bytes.u32(ref x.d, 8452 + 82 + i * 4) }
+
+fn notas(x: ref Breve) -> U64 { bytes.u16(ref x.d, 8452 + 80) }
+
+/// Pone un sonido de Ken en una voz: `otra` da el de la onda que tuerce, que en los tambores es otro tambor.
+fn viste(x: ref Breve, o: mut opl.Opl, v: U32, una: U64, otra: U64) {
+    let r = opl.sitio(v);
+    opl.escribe(mut o, 160 + v, 0);
+    opl.escribe(mut o, 176 + v, 0);
+    for k in 0..2 {
+        let pista = if k == 0 { otra } else { una };
+        let s: U64 = suyo(ref x, 0, pista);
+        let en: U64 = if k == 0 { 5 } else { 0 };
+        let q: U32 = r + k * 3;
+        let mut fuerte = sonido(ref x, s, en + 1);
+        // El volumen de la pista solo toca a la onda que se oye.
+        if k == 1 or una != otra { fuerte = fuerte & 192 | suyo(ref x, 64, pista) & 63 ^ 63; }
+        opl.escribe(mut o, 32 + q, sonido(ref x, s, en));
+        opl.escribe(mut o, 64 + q, fuerte);
+        opl.escribe(mut o, 96 + q, sonido(ref x, s, en + 2));
+        opl.escribe(mut o, 128 + q, sonido(ref x, s, en + 3));
+        opl.escribe(mut o, 224 + q, sonido(ref x, s, en + 4));
+        if k == 0 { opl.escribe(mut o, 192 + v, sonido(ref x, s, 10)); }
+    }
+}
+
+fn prepara_ken(x: mut Breve, o: mut opl.Opl) {
+    let con = suyo(ref x, 32, 11) != 0;
+    x.tambores = if con { 32 } else { 0 };
+    x.canales = if con { 6 } else { 9 };
+    opl.escribe(mut o, 8, 0);
+    opl.escribe(mut o, 189, x.tambores);
+    if con {
+        viste(ref x, mut o, 6, 11, 11);
+        viste(ref x, mut o, 7, 12, 15);
+        viste(ref x, mut o, 8, 14, 13);
+    }
+    // Cada pista tiene las voces que pide, por orden, mientras queden.
+    let mut v: U64 = 0;
+    for i in 0..16 { for _k in 0..suyo(ref x, 32, i) { if v < x.canales { x.voces[v].pista = i; v += 1; } } }
+    for c in 0..x.canales { let i = x.voces[c].pista; viste(ref x, mut o, c, i, i); }
+    let t: U64 = dato(ref x, 0) >> 12;
+    x.meta = if t > 0 { t - 1 } else { 0 };
+    x.hora = x.meta;
+}
+
+/// Preparada para tocar desde el principio.
+pub fn monta(d: ref List[U8], o: mut opl.Opl) -> Breve effects { alloc } {
+    let mut voces: List[Voz] = [];
+    for c in 0..9 { voces.push(Voz { p: c, falta: 0, prisa: 0, octava: 4, nota: 0, desde: 0, pista: 0 }); }
+    let mut marcas: List[Marca] = [];
+    for i in 0..16 { marcas.push(Marca { en: 4, puesta: i == 0, quedan: 255 }); }
+    let mut x = Breve {
+        d: d.copy(), clase: if bam(ref d) { 1 } else { if mkj(ref d) { 2 } else { 3 } }, voces: voces, marcas: marcas, p: if bam(ref d) { 4 } else { 0 },
+        falta: 0, vuelve: 4, estribillo: false, canales: 9, hora: 0, meta: 0, tambores: 0, fin: false,
+    };
+    if x.clase == 2 {
+        x.canales = bytes.u16(ref d, 10);
+        for c in 0..x.canales {
+            let r = opl.sitio(c);
+            for k in 0..2 {
+                // Primero va la onda que se oye y luego la que la tuerce.
+                let q: U32 = r + 3 - k * 3;
+                let en = 12 + c * 16 + k * 8;
+                opl.escribe(mut o, 32 + q, bytes.u8(ref d, en));
+                opl.escribe(mut o, 64 + q, bytes.u8(ref d, en + 2));
+                opl.escribe(mut o, 96 + q, bytes.u8(ref d, en + 4));
+                opl.escribe(mut o, 128 + q, bytes.u8(ref d, en + 6));
+            }
+        }
+    }
+    if x.clase == 3 { prepara_ken(mut x, mut o); }
+    x
+}
+
+fn manda(o: mut opl.Opl, v: U32, f: U32, tecla: U32) {
+    opl.escribe(mut o, 160 + v, f & 255);
+    opl.escribe(mut o, 176 + v, f >> 8 & 31 | tecla);
+}
+
+/// Una orden de BAM. Da si ha sido una espera.
+fn da_bam(x: mut Breve, o: mut opl.Opl) -> Bool {
+    if x.p >= x.d.len() { x.p = 4; x.fin = true; return true; }
+    let v: U32 = x.d[x.p];
+    let n: U32 = bytes.u8(ref x.d, x.p + 1);
+    if v > 127 { x.falta = v - 128; x.p += 1; return true; }
+    let c = v & 15;
+    let que = v >> 4;
+    x.p += 1;
+    if que == 0 { x.p = 4; x.fin = true; return true; }
+    if que == 1 { if c < 9 { manda(mut o, c, tono_bam(n), 32); } x.p += 1; }
+    if que == 2 and c < 9 { opl.escribe(mut o, 176 + c, 0); }
+    if que == 3 {
+        if c < 9 {
+            let r = opl.sitio(c);
+            let bases: Array[U32, 5] = [32, 64, 96, 128, 224];
+            for k in 0..5 {
+                opl.escribe(mut o, bases[k] + r, bytes.u8(ref x.d, x.p + k * 2));
+                opl.escribe(mut o, bases[k] + r + 3, bytes.u8(ref x.d, x.p + k * 2 + 1));
+            }
+            opl.escribe(mut o, 192 + c, bytes.u8(ref x.d, x.p + 10));
+        }
+        x.p += 11;
+    }
+    if que == 5 { x.marcas[c].en = x.p; x.marcas[c].puesta = true; }
+    if que == 6 and not x.marcas[c].puesta { x.p += 1; }
+    if que == 6 and x.marcas[c].puesta {
+        let sigue = x.p + 1;
+        x.p = sigue;
+        if n == 254 { x.p = x.marcas[c].en; x.fin = true; }
+        if n == 255 and not x.estribillo { x.estribillo = true; x.vuelve = sigue; x.p = x.marcas[c].en; }
+        if n > 0 and n < 254 {
+            let q = x.marcas[c].quedan;
+            if q == 0 { x.marcas[c].quedan = 255; } else {
+                x.marcas[c].quedan = if q < 255 { q - 1 } else { n - 1 };
+                x.p = x.marcas[c].en;
+            }
+        }
+    }
+    if que == 7 and x.estribillo { x.p = x.vuelve; x.estribillo = false; }
+    false
+}
+
+fn numero(x: ref Breve, i: U64) -> U32 { bytes.u16(ref x.d, 14 + x.canales * 18 + i * 2) }
+
+fn da_mkj(x: mut Breve, o: mut opl.Opl, c: U64) {
+    let v: U32 = c;
+    let largo: U64 = bytes.u16(ref x.d, 12 + x.canales * 16);
+    if x.voces[c].falta > 0 { x.voces[c].falta -= 1; return (); }
+    opl.escribe(mut o, 176 + v, 0);
+    let mut sigue = true;
+    for _k in 0..4096 {
+        if sigue {
+            let n = numero(ref x, x.voces[c].p);
+            // El primero de cada canal no cuenta como nota.
+            if x.voces[c].p > x.canales + c and n > 0 and n < 250 { x.voces[c].falta = x.voces[c].prisa; }
+            let f = tono_mkj(n);
+            if f > 0 { manda(mut o, v, f + (x.voces[c].octava << 10), 32); }
+            if n > 251 and n < 256 {
+                x.voces[c].p += x.canales;
+                let w = numero(ref x, x.voces[c].p);
+                if n == 255 { x.voces[c].falta = w; }
+                if n == 254 { x.voces[c].octava = w & 7; }
+                if n == 253 { x.voces[c].prisa = w; }
+                if n == 252 { opl.escribe(mut o, 224 + (if v > 2 { v * 2 + 6 } else { v }), w + 212 & 255); }
+            }
+            if n == 251 { x.fin = true; for i in 0..x.canales { x.voces[i].p = i; } return (); }
+            if x.voces[c].p < largo + c { x.voces[c].p += x.canales; } else { x.voces[c].p = c; x.fin = true; }
+            if x.voces[c].falta > 0 { sigue = false; }
+        }
+    }
+}
+
+fn tambor(x: mut Breve, o: mut opl.Opl, pista: U64, n: U32, fuerte: U32) {
+    let k: U32 = pista - 11;
+    let bit = 16 >> k;
+    // El bombo, la caja, el timbal, el plato y el charles.
+    let canal: U32 = if k == 0 { 6 } else { if k == 1 or k == 4 { 7 } else { 8 } };
+    let f = tono_ken(n);
+    let baja = k < 2 or k == 4;
+    manda(mut o, canal, if baja { if f > 2048 { f - 2048 } else { 0 } } else { f }, 0);
+    opl.escribe(mut o, 189, x.tambores & 255 - bit);
+    x.tambores = x.tambores | bit;
+    let oye = k < 2 or k == 3;
+    let s: U64 = suyo(ref x, 0, pista);
+    let v = sonido(ref x, s, if oye { 1 } else { 6 }) & 192 | fuerte ^ 63;
+    opl.escribe(mut o, 64 + opl.sitio(canal) + (if oye { 3 } else { 0 }), v);
+    opl.escribe(mut o, 189, x.tambores);
+}
+
+fn da_ken(x: mut Breve, o: mut opl.Opl) {
+    let e = dato(ref x, x.p);
+    let n = e & 63;
+    let pista: U64 = e >> 8 & 15;
+    let como = e >> 6 & 3;
+    if como == 0 {
+        // Se suelta la voz que la tocaba.
+        let mut hecho = false;
+        for c in 0..x.canales {
+            if not hecho and x.voces[c].nota == n and x.voces[c].pista == pista {
+                hecho = true;
+                opl.escribe(mut o, 176 + c, tono_ken(n) >> 8 & 223);
+                x.voces[c].nota = 0;
+                x.voces[c].desde = 0;
+            }
+        }
+    } else {
+        // Tres maneras de dar la nota: floja, normal y fuerte.
+        let base = suyo(ref x, 64, pista) & 63;
+        let fuerte = if como == 2 { if base > 4 { base - 4 } else { 0 } } else { if como == 3 { if base > 59 { 63 } else { base + 4 } } else { base } };
+        if pista > 10 { if x.tambores & 32 != 0 { tambor(mut x, mut o, pista, n, fuerte); } } else {
+            // La toca la voz de esa pista que lleva más tiempo.
+            let mut cual: U64 = 99;
+            for c in 0..x.canales { if x.voces[c].pista == pista and (cual == 99 or x.voces[c].desde <= x.voces[cual].desde) { cual = c; } }
+            if cual < 9 {
+                let c: U32 = cual;
+                let s: U64 = suyo(ref x, 0, pista);
+                opl.escribe(mut o, 176 + c, 0);
+                opl.escribe(mut o, 67 + opl.sitio(c), sonido(ref x, s, 1) & 192 | fuerte ^ 63);
+                manda(mut o, c, tono_ken(n), 32);
+                x.voces[cual].nota = n;
+                x.voces[cual].desde = x.meta;
+            }
+        }
+    }
+    x.p += 1;
+    if x.p >= notas(ref x) {
+        x.p = 0;
+        x.fin = true;
+        let t: U64 = dato(ref x, 0) >> 12;
+        x.hora = if t > 0 { t - 1 } else { 0 };
+        for c in 0..9 { x.voces[c].desde = 0; }
+    }
+    // Cada pista cuadra sus notas a una parte del compás, que dura 240.
+    let otra = dato(ref x, x.p);
+    let parte: U64 = suyo(ref x, 16, otra >> 8 & 15);
+    let cada: U64 = if parte == 0 or parte > 240 { 240 } else { 240 / parte };
+    x.meta = ((otra >> 12) + cada / 2) / cada * cada;
+}
+
+/// Un paso. Da si ha dado la vuelta.
+pub fn paso(x: mut Breve, o: mut opl.Opl) -> Bool {
+    x.fin = false;
+    if x.clase == 1 {
+        if x.falta > 0 { x.falta -= 1; return false; }
+        let mut sigue = true;
+        for _i in 0..4096 { if sigue and da_bam(mut x, mut o) { sigue = false; } }
+    }
+    if x.clase == 2 { for c in 0..x.canales { if bytes.u16(ref x.d, 14 + x.canales * 16 + c * 2) != 0 { da_mkj(mut x, mut o, c); } } }
+    if x.clase == 3 {
+        x.hora += 1;
+        for _i in 0..64 { if x.hora >= x.meta and not x.fin { da_ken(mut x, mut o); } }
+    }
+    x.fin
+}
