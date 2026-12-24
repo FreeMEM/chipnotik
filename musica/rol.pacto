@@ -1,0 +1,236 @@
+module musica.rol level 1
+
+use comun.bytes
+use maquinas.opl
+use musica.voces_adlib
+
+// Los ROL de Visual Composer, el programa que venía con la tarjeta AdLib. Las canciones llevan por separado las notas, los
+// sonidos, los volúmenes y los dobleces de cada voz. Los sonidos están en un banco aparte, un `.bnk`: el que se llama como la
+// canción o el de siempre, `standard.bnk`. Las reglas salen de leer, como documentación, el lector de AdPlug.
+
+/// Una lista de sucesos de una voz: dónde está, cuántos tiene y por cuál va.
+type Lista { en: U64, n: U64, va: U64 }
+
+type Voz { notas: Lista, sonidos: Lista, volumenes: Lista, dobleces: Lista, dura: U64, lleva: U64, acabada: Bool }
+
+pub type Rol {
+    d: List[U8],
+    voces: List[Voz],
+    chip: voces_adlib.Voces,
+    /// Dónde está en `d` la canción, detrás de su banco.
+    en: U64,
+    tempos: Lista,
+    pulso: F64, tempo: F64, veces: F64,
+    t: U64, final: U64,
+}
+
+/// Un número con decimales de los de 32 bits.
+fn decimal(d: ref List[U8], i: U64) -> F64 {
+    let v = bytes.u32(ref d, i);
+    let e = v >> 23 & 255;
+    if e == 0 or e > 190 { return 0.0; }
+    let mut x = ((v & 8388607) + 8388608).to_f64() / 8388608.0;
+    let mut k = e;
+    while k > 127 { x = x * 2.0; k -= 1; }
+    while k < 127 { x = x / 2.0; k += 1; }
+    if v >> 31 == 1 { 0.0 - x } else { x }
+}
+
+/// ¿Es la partitura de un ROL?
+pub fn es_partitura(d: ref List[U8]) -> Bool {
+    if d.len() < 260 or bytes.u32(ref d, 0) != 262144 { return false; }
+    let pulso = bytes.u16(ref d, 44);
+    let tempo = decimal(ref d, 197);
+    pulso > 0 and pulso < 256 and bytes.u8(ref d, 53) < 2 and tempo > 5.0 and tempo < 2000.0
+}
+
+fn es_banco(d: ref List[U8]) -> Bool { d.len() > 60 and bytes.u32b(ref d, 2) == 1094995017 and bytes.u8(ref d, 6) == 66 and bytes.u8(ref d, 7) == 45 }
+
+/// ¿Es un ROL con su banco delante?
+pub fn es(d: ref List[U8]) -> Bool { d.len() > 320 and bytes.u32b(ref d, 0) == 1380928578 }
+
+/// Pone el banco delante de la canción. Si no es un banco, no da nada.
+pub fn junta(d: ref List[U8], banco: ref List[U8]) -> List[U8] effects { alloc } {
+    if not es_banco(ref banco) { return []; }
+    let n: U32 = banco.len();
+    let mut s: List[U8] = [82, 79, 76, 66, n & 255, n >> 8 & 255, n >> 16 & 255, n >> 24];
+    for b in banco { s.push(b); }
+    for b in d { s.push(b); }
+    // El sonido que se pone cuando falta uno.
+    for b in "piano1".bytes() { s.push(b); }
+    s.push(0);
+    s
+}
+
+/// Lee una lista de sucesos de `ancho` octetos y da dónde sigue lo demás.
+fn lista(d: ref List[U8], en: U64) -> Lista { Lista { en: en + 2, n: bytes.u16(ref d, en), va: 0 } }
+
+/// Preparada para tocar desde el principio.
+pub fn monta(d: ref List[U8], o: mut opl.Opl) -> Rol effects { alloc } {
+    let banco: U64 = bytes.u32(ref d, 4);
+    let en = if banco > d.len() { d.len() } else { 8 + banco };
+    // Un 0 dice que hay tambores.
+    let tambores = bytes.u8(ref d, en + 53) == 0;
+    let tempos = lista(ref d, en + 201);
+    let mut p = en + 203 + tempos.n * 6;
+    let mut voces: List[Voz] = [];
+    let mut final: U64 = 0;
+    for _v in 0..if tambores { 11 } else { 9 } {
+        // Delante de cada lista va su nombre, en quince octetos.
+        p += 15;
+        let largo: U64 = bytes.u16(ref d, p);
+        p += 2;
+        let notas = p;
+        let mut n: U64 = 0;
+        let mut suma: U64 = 0;
+        while suma < largo and p + 3 < d.len() { suma += bytes.u16(ref d, p + 2); p += 4; n += 1; }
+        if largo > final { final = largo; }
+        let sonidos = lista(ref d, p + 15);
+        p += 17 + sonidos.n * 14;
+        let volumenes = lista(ref d, p + 15);
+        p += 17 + volumenes.n * 6;
+        let dobleces = lista(ref d, p + 15);
+        p += 17 + dobleces.n * 6;
+        voces.push(Voz { notas: Lista { en: notas, n: n, va: 0 }, sonidos: sonidos, volumenes: volumenes, dobleces: dobleces, dura: 0, lleva: 0, acabada: n == 0 });
+    }
+    let pulso = bytes.u16(ref d, en + 44);
+    Rol {
+        d: d.copy(), voces: voces, chip: voces_adlib.nuevas(tambores, mut o), en: en, tempos: tempos,
+        pulso: if pulso > 60 { 60.0 } else { pulso.to_f64() }, tempo: decimal(ref d, en + 197), veces: 1.0, t: 0, final: final,
+    }
+}
+
+fn baja(c: U32) -> U32 { if c > 64 and c < 91 { c + 32 } else { c } }
+
+/// Dónde está en el banco el sonido que se llama como lo que hay en `i`. Las mayúsculas dan igual.
+fn busca(x: ref Rol, i: U64) -> Option[U64] {
+    let hay: U64 = bytes.u16(ref x.d, 18);
+    let nombres: U64 = bytes.u32(ref x.d, 20);
+    let datos: U64 = bytes.u32(ref x.d, 24);
+    for k in 0..hay {
+        let q = 8 + nombres + k * 12;
+        if q + 12 > x.en { return None; }
+        if bytes.u8(ref x.d, q + 2) != 0 {
+            let mut igual = true;
+            let mut sigue = true;
+            for j in 0..8 {
+                let a = baja(bytes.u8(ref x.d, q + 3 + j));
+                let b = baja(bytes.u8(ref x.d, i + j));
+                if sigue and a != b { igual = false; }
+                if a == 0 or b == 0 { sigue = false; }
+            }
+            let cual: U64 = bytes.u16(ref x.d, q);
+            if igual { return Some(8 + datos + cual * 30); }
+        }
+    }
+    None
+}
+
+/// Los trece números de una mitad, juntos como los quiere el chip.
+fn mitad(x: ref Rol, i: U64, forma: U64) -> voces_adlib.Mitad {
+    let ksl: U32 = bytes.u8(ref x.d, i);
+    let multiplo: U32 = bytes.u8(ref x.d, i + 1);
+    let ataque: U32 = bytes.u8(ref x.d, i + 3);
+    let queda: U32 = bytes.u8(ref x.d, i + 4);
+    let aguanta: U32 = bytes.u8(ref x.d, i + 5);
+    let cae: U32 = bytes.u8(ref x.d, i + 6);
+    let acaba: U32 = bytes.u8(ref x.d, i + 7);
+    let nivel: U32 = bytes.u8(ref x.d, i + 8);
+    let tiembla: U32 = bytes.u8(ref x.d, i + 9);
+    let vibra: U32 = bytes.u8(ref x.d, i + 10);
+    let acorta: U32 = bytes.u8(ref x.d, i + 11);
+    let f: U32 = bytes.u8(ref x.d, forma);
+    voces_adlib.Mitad {
+        multiplo: (tiembla & 1) << 7 | (vibra & 1) << 6 | (aguanta & 1) << 5 | (acorta & 1) << 4 | multiplo & 15,
+        volumen: (ksl & 3) << 6 | nivel & 63, sube: (ataque & 15) << 4 | cae & 15, cae: (queda & 15) << 4 | acaba & 15, forma: f & 3,
+    }
+}
+
+fn pon_sonido(x: mut Rol, o: mut opl.Opl, v: U64, i: U64) {
+    let suyo = busca(ref x, i);
+    // Si no está en el banco, suena el piano. Un tambor se queda callado.
+    let cual = if suyo.is_none() and (x.voces.len() == 9 or v < 6) { busca(ref x, x.d.len() - 7) } else { suyo };
+    match cual {
+        None => {
+            let nada = voces_adlib.Mitad { multiplo: 0, volumen: 63, sube: 0, cae: 255, forma: 0 };
+            voces_adlib.sonido(mut x.chip, mut o, v, ref nada, ref nada, 0);
+        },
+        Some(q) => {
+            let una = mitad(ref x, q + 2, q + 28);
+            let otra = mitad(ref x, q + 15, q + 29);
+            let vuelve: U32 = bytes.u8(ref x.d, q + 4);
+            let tuerce: U32 = bytes.u8(ref x.d, q + 14);
+            voces_adlib.sonido(mut x.chip, mut o, v, ref una, ref otra, (vuelve & 7) << 1 | (if tuerce == 0 { 1 } else { 0 }));
+        },
+    }
+}
+
+/// ¿Toca ya el suceso siguiente? Da dónde está.
+fn toca_ya(x: ref Rol, l: ref Lista, ancho: U64) -> Option[U64] {
+    let i = l.en + l.va * ancho;
+    let cuando: U64 = bytes.u16(ref x.d, i);
+    if l.va < l.n and i + ancho <= x.d.len() and cuando == x.t { Some(i) } else { None }
+}
+
+/// Los segundos que dura un paso.
+pub fn espera(x: ref Rol) -> F64 {
+    let hz = x.pulso * x.tempo * x.veces / 60.0;
+    if hz < 0.5 { 2.0 } else { if hz > 5000.0 { 0.0002 } else { 1.0 / hz } }
+}
+
+fn mueve(x: mut Rol, o: mut opl.Opl, v: U64) {
+    match toca_ya(ref x, ref x.voces[v].sonidos, 14) { None => {}, Some(i) => { pon_sonido(mut x, mut o, v, i + 2); x.voces[v].sonidos.va += 1; }, }
+    match toca_ya(ref x, ref x.voces[v].volumenes, 6) {
+        None => {},
+        Some(i) => {
+            let f = decimal(ref x.d, i + 2) * 127.0;
+            voces_adlib.volumen(mut x.chip, mut o, v, if f < 0.0 { 0 } else { if f > 127.0 { 127 } else { f.to_i64() } });
+            x.voces[v].volumenes.va += 1;
+        },
+    }
+    if x.t == 0 or x.voces[v].lleva >= x.voces[v].dura {
+        if x.t > 0 { x.voces[v].notas.va += 1; }
+        if x.voces[v].notas.va >= x.voces[v].notas.n {
+            voces_adlib.suelta(mut x.chip, mut o, v);
+            x.voces[v].acabada = true;
+            return ();
+        }
+        let i = x.voces[v].notas.en + x.voces[v].notas.va * 4;
+        let nota: I32 = bytes.u16(ref x.d, i);
+        if nota == 0 { voces_adlib.suelta(mut x.chip, mut o, v); } else { voces_adlib.toca(mut x.chip, mut o, v, nota - 12); }
+        x.voces[v].dura = bytes.u16(ref x.d, i + 2);
+        x.voces[v].lleva = 0;
+    }
+    match toca_ya(ref x, ref x.voces[v].dobleces, 6) {
+        None => {},
+        Some(i) => {
+            // 1 es sin doblar; de 0 a 2, un semitono para cada lado.
+            let f = (decimal(ref x.d, i + 2) - 1.0) * 25.0;
+            voces_adlib.dobla(mut x.chip, mut o, v, if f < 0.0 - 25.0 { 0 - 25 } else { if f > 25.0 { 25 } else { f.to_i64() } });
+            x.voces[v].dobleces.va += 1;
+        },
+    }
+    x.voces[v].lleva += 1;
+}
+
+/// Un paso. Da si ha llegado al final, y entonces empieza otra vez.
+pub fn paso(x: mut Rol, o: mut opl.Opl) -> Bool {
+    match toca_ya(ref x, ref x.tempos, 6) { None => {}, Some(i) => { x.veces = decimal(ref x.d, i + 2); x.tempos.va += 1; }, }
+    for v in 0..x.voces.len() { if not x.voces[v].acabada { mueve(mut x, mut o, v); } }
+    x.t += 1;
+    if x.t <= x.final { return false; }
+    x.t = 0;
+    x.veces = 1.0;
+    x.tempos.va = 0;
+    for v in 0..x.voces.len() {
+        voces_adlib.suelta(mut x.chip, mut o, v);
+        x.voces[v].notas.va = 0;
+        x.voces[v].sonidos.va = 0;
+        x.voces[v].volumenes.va = 0;
+        x.voces[v].dobleces.va = 0;
+        x.voces[v].lleva = 0;
+        x.voces[v].dura = 0;
+        x.voces[v].acabada = x.voces[v].notas.n == 0;
+    }
+    true
+}

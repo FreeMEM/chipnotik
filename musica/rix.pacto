@@ -2,6 +2,7 @@ module musica.rix level 1
 
 use comun.bytes
 use maquinas.opl
+use musica.voces_adlib
 
 // Los RIX de los juegos de Softstar, de Taiwán, para la tarjeta AdLib: "The Legend of Sword and Fairy" y otros de los noventa.
 // Los MKF llevan dentro muchos, uno detrás de otro. Las reglas salen de leer, como documentación, el lector de AdPlug.
@@ -70,19 +71,13 @@ pub fn monta(d: ref List[U8], cual: U64) -> Rix effects { alloc } {
     let en = sitio(ref d, cual);
     let de = if en < d.len() { en } else { 0 };
     let otra = sitio(ref d, cual + 1);
-    let mut tonos: List[U32] = [];
-    for i in 0..25 {
-        let k: U64 = i;
-        let mut n: U64 = (k * 24 + 10000) * 52088 / 250000 * 147456 / 111875;
-        for _j in 0..12 { tonos.push((n + 4) / 8); n = n * 106 / 100; }
-    }
     let mut ondas: List[U32] = [];
     for _i in 0..252 { ondas.push(0); }
     let partitura: U64 = bytes.u16(ref d, de + 12);
     let sonidos: U64 = bytes.u16(ref d, de + 8);
     let mut x = Rix {
         d: d.copy(), p: de + partitura, partitura: de + partitura, sonidos: de + sonidos, acaba: if otra > de { otra } else { d.len() },
-        tambores: bytes.u8(ref d, de + 2) != 0, suenan: 0, tonos: tonos, nota: Array.fill(0), semitono: Array.fill(0), fino: Array.fill(0),
+        tambores: bytes.u8(ref d, de + 2) != 0, suenan: 0, tonos: voces_adlib.tonos(), nota: Array.fill(0), semitono: Array.fill(0), fino: Array.fill(0),
         ondas: ondas, volumen: Array.fill(127), espera: 0.0,
     };
     if x.tambores { x.nota[7] = 31; x.nota[8] = 24; }

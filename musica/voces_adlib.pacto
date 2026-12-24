@@ -1,0 +1,141 @@
+module musica.voces_adlib level 1
+
+use maquinas.opl
+
+// Las voces de la tarjeta AdLib como las manejaba la biblioteca que venía con ella, y que usaban Visual Composer y muchos juegos:
+// nueve voces, o seis y cinco tambores. Las notas van de 0 a 95, y entre una y la siguiente hay veinticinco pasos.
+// Las reglas salen de leer, como documentación, los reproductores de AdPlug.
+
+type Voz {
+    nota: I32, pulsa: Bool,
+    /// Lo que se ha doblado la nota: semitonos enteros y pasos sueltos.
+    semitono: I32, fino: U64,
+    /// El volumen que se le pide, de 0 a 127, y el de su sonido.
+    volumen: U32, suyo: U32,
+}
+
+pub type Voces { voces: List[Voz], tonos: List[U32], tambores: Bool, suenan: U32 }
+
+/// El número que pide el chip para cada nota de la octava, con sus veinticinco afinaciones.
+pub fn tonos() -> List[U32] effects { alloc } {
+    let mut t: List[U32] = [];
+    for i in 0..25 {
+        let k: U64 = i;
+        let mut n: U64 = (k * 24 + 10000) * 52088 / 250000 * 147456 / 111875;
+        for _j in 0..12 { t.push((n + 4) / 8); n = n * 106 / 100; }
+    }
+    t
+}
+
+/// Las voces en silencio. Con `tambores`, las seis primeras son voces y las cinco siguientes, el bombo, la caja, el timbal, el plato y el charles.
+pub fn nuevas(tambores: Bool, o: mut opl.Opl) -> Voces effects { alloc } {
+    let mut voces: List[Voz] = [];
+    for _i in 0..11 { voces.push(Voz { nota: 0, pulsa: false, semitono: 0, fino: 0, volumen: 127, suyo: 0 }); }
+    let mut x = Voces { voces: voces, tonos: tonos(), tambores: tambores, suenan: 0 };
+    ritmo(ref x, mut o);
+    if tambores { afina(mut x, mut o, 8, 24, false); afina(mut x, mut o, 7, 31, false); }
+    x
+}
+
+fn ritmo(x: ref Voces, o: mut opl.Opl) { opl.escribe(mut o, 189, (if x.tambores { 32 } else { 0 }) | x.suenan); }
+
+fn afina(x: mut Voces, o: mut opl.Opl, v: U64, nota: I32, pulsa: Bool) {
+    if v > 8 { return (); }
+    x.voces[v].nota = nota;
+    x.voces[v].pulsa = pulsa;
+    let q = nota + x.voces[v].semitono;
+    let n: U64 = if q < 0 { 0 } else { if q > 95 { 95 } else { q } };
+    let f = x.tonos[x.voces[v].fino * 12 + n % 12];
+    let c: U32 = v;
+    let octava: U32 = n / 12;
+    opl.escribe(mut o, 160 + c, f & 255);
+    opl.escribe(mut o, 176 + c, octava << 2 | f >> 8 & 3 | (if pulsa { 32 } else { 0 }));
+}
+
+/// Suelta la nota que suena.
+pub fn suelta(x: mut Voces, o: mut opl.Opl, v: U64) {
+    if x.tambores and v > 5 {
+        if v > 10 { return (); }
+        let k: U32 = v - 6;
+        x.suenan = x.suenan & 31 - (16 >> k);
+        ritmo(ref x, mut o);
+        return ();
+    }
+    if v < 9 { let n = x.voces[v].nota; afina(mut x, mut o, v, n, false); }
+}
+
+/// Toca una nota.
+pub fn toca(x: mut Voces, o: mut opl.Opl, v: U64, nota: I32) {
+    suelta(mut x, mut o, v);
+    if x.tambores and v > 5 {
+        if v > 10 { return (); }
+        // Al mover el timbal se mueve la caja, que va siete semitonos por encima.
+        if v == 6 or v == 8 { afina(mut x, mut o, v, nota, false); }
+        if v == 8 { afina(mut x, mut o, 7, nota + 7, false); }
+        let k: U32 = v - 6;
+        x.suenan = x.suenan | 16 >> k;
+        ritmo(ref x, mut o);
+        return ();
+    }
+    afina(mut x, mut o, v, nota, true);
+}
+
+/// Dobla la nota: 25 pasos son un semitono.
+pub fn dobla(x: mut Voces, o: mut opl.Opl, v: U64, pasos: I32) {
+    if v > 8 or x.tambores and v > 5 { return (); }
+    let p = if pasos > 300 { 300 } else { if pasos < 0 - 300 { 0 - 300 } else { pasos } };
+    let entero = (p + 300) / 25 - 12;
+    x.voces[v].semitono = entero;
+    x.voces[v].fino = p - entero * 25;
+    let nota = x.voces[v].nota;
+    let pulsa = x.voces[v].pulsa;
+    afina(mut x, mut o, v, nota, pulsa);
+}
+
+/// El hueco del chip de la onda que se oye en cada voz.
+fn oye(x: ref Voces, v: U64) -> U32 {
+    if x.tambores and v > 6 { return if v == 7 { 20 } else { if v == 8 { 18 } else { if v == 9 { 21 } else { 17 } } }; }
+    let c: U32 = if v < 9 { v } else { 0 };
+    opl.sitio(c) + 3
+}
+
+fn pon_volumen(x: ref Voces, o: mut opl.Opl, v: U64) {
+    let s = x.voces[v].suyo;
+    let y = ((63 - (s & 63)) * x.voces[v].volumen * 2 + 127) / 254;
+    opl.escribe(mut o, 64 + oye(ref x, v), 63 - y | s & 192);
+}
+
+/// El volumen, de 0 a 127.
+pub fn volumen(x: mut Voces, o: mut opl.Opl, v: U64, fuerza: U32) {
+    if v > 10 or not x.tambores and v > 8 { return (); }
+    x.voces[v].volumen = if fuerza > 127 { 127 } else { fuerza };
+    pon_volumen(ref x, mut o, v);
+}
+
+/// Las dos mitades de un sonido, tal como van al chip.
+pub type Mitad { multiplo: U32, volumen: U32, sube: U32, cae: U32, forma: U32 }
+
+fn viste(o: mut opl.Opl, r: U32, m: ref Mitad) {
+    opl.escribe(mut o, 32 + r, m.multiplo);
+    opl.escribe(mut o, 64 + r, m.volumen);
+    opl.escribe(mut o, 96 + r, m.sube);
+    opl.escribe(mut o, 128 + r, m.cae);
+    opl.escribe(mut o, 224 + r, m.forma);
+}
+
+/// Pone un sonido en una voz. Los tambores, menos el bombo, solo gastan la primera mitad.
+pub fn sonido(x: mut Voces, o: mut opl.Opl, v: U64, una: ref Mitad, otra: ref Mitad, une: U32) {
+    if v > 10 or not x.tambores and v > 8 { return (); }
+    let r = oye(ref x, v);
+    if x.tambores and v > 6 {
+        x.voces[v].suyo = una.volumen;
+        viste(mut o, r, ref una);
+    } else {
+        let c: U32 = v;
+        x.voces[v].suyo = otra.volumen;
+        viste(mut o, r - 3, ref una);
+        viste(mut o, r, ref otra);
+        opl.escribe(mut o, 192 + c, une);
+    }
+    pon_volumen(ref x, mut o, v);
+}
