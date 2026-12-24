@@ -37,10 +37,16 @@ fn entero(d: ref Dato) -> I64 {
     }
 }
 
+/// Súbelo al añadir un formato o arreglar un lector.
+fn sabe() -> I64 { 1 }
+
 /// Abre la base de datos de la carpeta, y la crea si no está.
 pub fn abrir(leer: ref Key[FsRead], escribir: ref Key[FsWrite]) -> Result[Db, Fallo] effects { extern, alloc, fs.read, fs.write } {
     let db = sqlite.abrir(ref leer, ref escribir, ref "coleccion.db")?;
     let nada: List[Dato] = [];
+    // Sin esto el disco hace esperar en cada canción que se apunta. Si se va la luz, a lo sumo se vuelven a mirar las últimas.
+    let _modo = sqlite.consultar(ref db, ref "pragma journal_mode = wal", ref nada)?;
+    sqlite.ejecutar(ref db, ref "pragma synchronous = normal", ref nada)?;
     sqlite.ejecutar(ref db, ref "create table if not exists canciones (ruta text primary key, titulo text not null, autor text not null, formato text not null, maquina text not null, canciones integer not null, segundos integer not null, favorita integer not null default 0, veces integer not null default 0)", ref nada)?;
     sqlite.ejecutar(ref db, ref "create table if not exists ajustes (clave text primary key, valor text not null)", ref nada)?;
     sqlite.ejecutar(ref db, ref "create table if not exists en_lista (lista text not null, ruta text not null, orden integer not null, primary key (lista, ruta))", ref nada)?;
@@ -49,6 +55,11 @@ pub fn abrir(leer: ref Key[FsRead], escribir: ref Key[FsWrite]) -> Result[Db, Fa
     // Los números de las canciones de un KSS: hay que escucharlo entero para saberlos.
     sqlite.ejecutar(ref db, ref "create table if not exists duran (ruta text not null, cual integer not null, ms integer not null, baja integer not null, primary key (ruta, cual))", ref nada)?;
     sqlite.ejecutar(ref db, ref "create table if not exists numeros (ruta text primary key, lista text not null)", ref nada)?;
+    // Los ficheros que no son canciones, para no volver a mirarlos cada vez. Se olvidan a los siete días, y cuando el programa
+    // aprende un formato: si no, los que ya estaban no saldrían nunca.
+    sqlite.ejecutar(ref db, ref "create table if not exists otros (ruta text primary key, sabe integer not null, dia integer not null)", ref nada)?;
+    let ahora = [Dato.Entero(sabe())];
+    sqlite.ejecutar(ref db, ref "delete from otros where sabe <> ? or dia < cast(julianday('now') as integer) - 7", ref ahora)?;
     // Las que se apuntaron antes de quitarles la extensión de delante se llaman todas "cust".
     sqlite.ejecutar(ref db, ref "update canciones set titulo = substr(ruta, instr(ruta, '/cust.') + 6) where titulo = 'cust' and instr(ruta, '/cust.') > 0", ref nada)?;
     Ok(db)
@@ -91,6 +102,13 @@ pub fn recorre(leer: ref Key[FsRead]) -> List[Text] effects { alloc, fs.read } {
 
 /// Apunta un fichero si es una canción que se sabe tocar. Da true si lo es.
 pub fn apunta(leer: ref Key[FsRead], db: ref Db, ruta: ref Text) -> Result[Bool, Fallo] effects { par, extern, alloc, fs.read, fs.write } {
+    if prueba(ref leer, ref db, ref ruta)? { return Ok(true); }
+    let v = [Dato.Texto(ruta.copy()), Dato.Entero(sabe())];
+    sqlite.ejecutar(ref db, ref "insert or replace into otros values (?, ?, cast(julianday('now') as integer))", ref v)?;
+    Ok(false)
+}
+
+fn prueba(leer: ref Key[FsRead], db: ref Db, ruta: ref Text) -> Result[Bool, Fallo] effects { par, extern, alloc, fs.read, fs.write } {
     // Los instrumentos de Aegis Sonix van sueltos, a cientos: no son canciones.
     let trozos = ruta.split(".");
     let fin = trozos[trozos.len() - 1].copy();
@@ -121,11 +139,11 @@ pub fn apunta(leer: ref Key[FsRead], db: ref Db, ruta: ref Text) -> Result[Bool,
     }
 }
 
-/// Las rutas que ya están apuntadas.
+/// Las rutas que ya se han mirado, sean canciones o no, en orden.
 pub fn apuntadas(db: ref Db) -> Result[List[Text], Fallo] effects { extern, alloc, fs.read, fs.write } {
     let nada: List[Dato] = [];
     let mut l: List[Text] = [];
-    for f in sqlite.consultar(ref db, ref "select ruta from canciones order by ruta", ref nada)? { l.push(texto(ref f[0])); }
+    for f in sqlite.consultar(ref db, ref "select ruta from canciones union select ruta from otros order by ruta", ref nada)? { l.push(texto(ref f[0])); }
     Ok(l)
 }
 
@@ -252,10 +270,21 @@ fn es_ajeno(ruta: ref Text) -> Bool effects { alloc } {
     ajenos.contains(fin.to_upper())
 }
 
-/// Los ficheros de la carpeta que no están entre los apuntados.
+/// ¿Está en una lista ordenada?
+fn esta(l: ref List[Text], t: ref Text) -> Bool {
+    let mut de: U64 = 0;
+    let mut a = l.len();
+    while de < a {
+        let m = (de + a) / 2;
+        if l[m] < t { de = m + 1; } else { a = m; }
+    }
+    de < l.len() and l[de] == t
+}
+
+/// Los ficheros de la carpeta que no están entre los mirados, que van en orden.
 pub fn nuevas(leer: ref Key[FsRead], sabidas: ref List[Text]) -> List[Text] effects { alloc, fs.read } {
     let mut l: List[Text] = [];
-    for r in recorre(ref leer) { if not sabidas.contains(r) and not r.starts_with("coleccion.db") and not es_ajeno(ref r) { l.push(r.copy()); } }
+    for r in recorre(ref leer) { if not esta(ref sabidas, ref r) and not r.starts_with("coleccion.db") and not es_ajeno(ref r) { l.push(r.copy()); } }
     l
 }
 
