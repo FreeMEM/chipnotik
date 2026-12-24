@@ -1,0 +1,502 @@
+module musica.ems6 level 1
+
+use comun.bytes
+use comun.mates
+use maquinas.paula
+
+// EMS 6, de Sean Connolly (Amiga). Nada que ver por dentro con el EMS 1.24: son hasta 32 pistas mezcladas a mano, las pares a la
+// izquierda y las impares a la derecha. Cada pista tiene su propia lista de trozos, con vueltas y cambios de nota, y cada trozo es una
+// tira de notas y órdenes. Un instrumento puede ser una muestra, un fichero IFF con su vuelta, o una tira de ondas que se recorre.
+//
+// Las canciones con instrumentos de sintetizador ("EINS") no se abren: falta saber cómo se hacían sus sonidos.
+//
+// Las reglas salen de nuade (licencia MIT), leído como documentación.
+
+pub type Pista {
+    chip: paula.Voz,
+    periodo: I32,
+    lento: U32,
+    cuenta: U32,
+    en: U64,
+    lista: U64,
+    lista_en: U64,
+    repite: U32,
+    sube: U32,
+    nota: U32,
+    base: U32,
+    sube_ficha: U32,
+    ficha: U32,
+    va_a: U32,
+    va_pasos: U32,
+    va_entre: I32,
+    va_espera: U32,
+    trio: Bool,
+    trio_cual: U64,
+    trio_en: U64,
+    tiembla_fase: I32,
+    tiembla: I32,
+    tiembla_entre: I32,
+    tiembla_espera: U32,
+    pide_tiembla: I32,
+    pide_entre: I32,
+    pide_espera: U32,
+    volumen: I32,
+    meta: I32,
+    cada: U32,
+    cada_va: U32,
+    salto: I32,
+    dura: U32,
+    suelta: I32,
+    corta: U32,
+    repetidas: U32,
+    otra_va: U32,
+    otra_cada: U32,
+    otra_veces: U32,
+    vuelta: Bool,
+    acabada: Bool,
+    ondas: Bool,
+    onda_baja: Bool,
+    onda_mide: U64,
+    onda_en: I32,
+    onda_salto: I32,
+    onda_min: I32,
+    onda_max: I32,
+    onda_empieza: I32,
+    con_muestra: Bool,
+    fino: U64,
+}
+
+pub type Ems6 {
+    d: List[U8],
+    trios: U64,
+    trozos: U64,
+    fichas: U64,
+    tonos: List[I32],
+    voces: List[Pista],
+    canales: F64,
+    fuerza: U32,
+    fuerza_va: I32,
+    fuerza_cada: U32,
+    fuerza_tic: U32,
+    lento: U32,
+    cuenta: U32,
+    pulso: F64,
+    salida: F64,
+    falta: F64,
+    acabada: Bool,
+}
+
+fn uno(d: ref List[U8], p: U64) -> U32 { let n: U32 = bytes.u8(ref d, p); n }
+fn dos(d: ref List[U8], p: U64) -> U64 { let n: U64 = bytes.u16b(ref d, p); n }
+fn cuatro(d: ref List[U8], p: U64) -> U64 { let n: U64 = bytes.u32b(ref d, p); n }
+fn c8(n: I32) -> I32 { let k = n & 255; if k > 127 { k - 256 } else { k } }
+
+/// ¿Es una canción de EMS 6?
+pub fn es(d: ref List[U8]) -> Bool effects { alloc } {
+    if d.len() < 200 or d.len() > 8000000 or not bytes.pone(ref d, 0, ref "E.M.S. V6.") { return false; }
+    let canciones = 34 + cuatro(ref d, 14);
+    let fichas = canciones + cuatro(ref d, 18) + cuatro(ref d, 22);
+    if canciones + 132 > d.len() or fichas + 4 > d.len() { return false; }
+    // Algunas no llevan muestras, sino recetas "EINS" de un sintetizador que no se conoce: tocadas como muestras son ruido.
+    not bytes.pone(ref d, fichas + cuatro(ref d, fichas) + 2, ref "EINS")
+}
+
+/// Los tonos de cada afinación: 97 notas en 16 tablas seguidas, desde un semitono antes de la primera.
+fn tonos() -> List[I32] effects { alloc } {
+    let mut l: List[I32] = [14496];
+    for f in 0..16 {
+        let fino: F64 = if f < 8 { 0.0 - f.to_f64() } else { 16.0 - f.to_f64() };
+        for n in 0..96 { l.push(mates.redondea(13696.0 * mates.dos_a((fino / 8.0 - n.to_f64()) / 12.0))); }
+        l.push(14400);
+    }
+    l
+}
+
+/// Prepara la canción para sonar a `salida` instantes por segundo.
+pub fn monta(d: ref List[U8], salida: U32) -> Option[Ems6] effects { alloc } {
+    if not es(ref d) { return None; }
+    let cabeza = 34 + cuatro(ref d, 14);
+    let trozos = cabeza + cuatro(ref d, 18);
+    let mut voces: List[Pista] = [];
+    let mut usa: U64 = 1;
+    for i in 0..32 { if dos(ref d, cabeza + cuatro(ref d, cabeza + 4 + i * 4)) != 65534 { usa = i + 1; } }
+    for i in 0..usa {
+        voces.push(Pista {
+            chip: paula.nueva(), periodo: 0, lento: 1, cuenta: 1, en: 0, lista: cabeza + cuatro(ref d, cabeza + 4 + i * 4), lista_en: 0, repite: 0,
+            sube: 0, nota: 0, base: 0, sube_ficha: 0, ficha: 0, va_a: 0, va_pasos: 0, va_entre: 1, va_espera: 0, trio: false, trio_cual: 0,
+            trio_en: 0, tiembla_fase: 0, tiembla: 0, tiembla_entre: 1, tiembla_espera: 0, pide_tiembla: 0, pide_entre: 1, pide_espera: 0,
+            volumen: 0, meta: 0, cada: 0, cada_va: 0, salto: 0, dura: 0, suelta: 0, corta: 0, repetidas: 0, otra_va: 0, otra_cada: 0,
+            otra_veces: 0, vuelta: false, acabada: false, ondas: false, onda_baja: false, onda_mide: 0, onda_en: 0, onda_salto: 0, onda_min: 0,
+            onda_max: 0, onda_empieza: 0, con_muestra: true, fino: 0,
+        });
+    }
+    let canales = dos(ref d, cabeza);
+    Some(Ems6 {
+        d: d.copy(), trios: 34, trozos: trozos, fichas: trozos + cuatro(ref d, 22), tonos: tonos(), voces: voces,
+        canales: if canales < 1 or canales > 32 { 16.0 } else { canales.to_f64() }, fuerza: 64, fuerza_va: 64, fuerza_cada: 0, fuerza_tic: 0,
+        lento: 6, cuenta: 1, pulso: 0.02, salida: salida.to_f64(), falta: 0.0, acabada: false,
+    })
+}
+
+fn tono(x: ref Ems6, fino: U64, nota: U64) -> I32 {
+    let k = fino * 97 + nota + 1;
+    if k < x.tonos.len() { x.tonos[k] } else { 0 }
+}
+
+fn saca_trio(x: ref Ems6, cual: U64, en: U64) -> U32 { uno(ref x.d, x.trios + cuatro(ref x.d, x.trios + cual * 4) + en) }
+
+/// Pone a sonar el instrumento de la pista.
+fn empieza(x: mut Ems6, i: U64) requires i < x.voces.len() "la pista existe" {
+    if x.voces[i].con_muestra {
+        let cual: U64 = x.voces[i].ficha;
+        let en = x.fichas + cuatro(ref x.d, x.fichas + cual * 4);
+        let fin = x.fichas + cuatro(ref x.d, x.fichas + cual * 4 + 4);
+        let mut datos = en;
+        let mut ondas = false;
+        let mut largo: U64 = 0;
+        let mut vuelve: U64 = 0;
+        let mut vuelta: U64 = 0;
+        if cuatro(ref x.d, en + 8) == 944985688 {
+            datos = en + 104;
+            vuelta = cuatro(ref x.d, en + 24);
+            if vuelta != 0 { vuelve = cuatro(ref x.d, en + 20); largo = vuelve + vuelta; }
+        } else {
+            let mide: U64 = uno(ref x.d, en + 3);
+            if cuatro(ref x.d, en) >> 8 == 5462350 and (mide == 32 or mide == 64 or mide == 128) {
+                ondas = true;
+                datos = en + 6;
+                largo = mide;
+                vuelta = mide;
+            }
+        }
+        if vuelta == 0 { largo = if fin > datos + 2 { fin - datos - 2 } else { 0 }; }
+        x.voces[i].ondas = ondas;
+        x.voces[i].chip.luego = datos;
+        x.voces[i].chip.luego_largo = largo;
+        paula.enciende(mut x.voces[i].chip);
+        x.voces[i].chip.suena = largo > 1 and datos < x.d.len();
+        x.voces[i].chip.luego = datos + vuelve;
+        x.voces[i].chip.luego_largo = vuelta;
+        if ondas {
+            x.voces[i].onda_mide = vuelta;
+            x.voces[i].onda_baja = false;
+            x.voces[i].onda_en = x.voces[i].onda_empieza;
+        }
+    }
+    sigue(mut x, i);
+}
+
+/// Recorre la tira de ondas de un lado a otro.
+fn barre(x: mut Ems6, i: U64) requires i < x.voces.len() "la pista existe" {
+    let cual: U64 = x.voces[i].ficha;
+    let va: U64 = x.voces[i].onda_en;
+    x.voces[i].chip.luego = x.fichas + cuatro(ref x.d, x.fichas + cual * 4) + 6 + va * x.voces[i].onda_mide;
+    if not x.voces[i].onda_baja {
+        let p = x.voces[i].onda_en + x.voces[i].onda_salto;
+        x.voces[i].onda_en = p & 255;
+        if p >= x.voces[i].onda_max { x.voces[i].onda_baja = true; x.voces[i].onda_en = p - x.voces[i].onda_salto; }
+        return ();
+    }
+    let p = x.voces[i].onda_en - x.voces[i].onda_salto;
+    if p < 0 { x.voces[i].onda_baja = false; return (); }
+    x.voces[i].onda_en = p;
+    if p <= x.voces[i].onda_min { x.voces[i].onda_baja = false; x.voces[i].onda_en = p + x.voces[i].onda_salto & 255; }
+}
+
+/// Desliza el tono hasta otra nota.
+fn desliza(x: mut Ems6, i: U64) requires i < x.voces.len() "la pista existe" {
+    let de = tono(ref x, x.voces[i].fino, x.voces[i].base);
+    let a = tono(ref x, x.voces[i].fino, x.voces[i].va_a);
+    if de != a {
+        let salto = (if de > a { de - a } else { a - de }) / x.voces[i].va_entre;
+        x.voces[i].periodo = (if de > a { x.voces[i].periodo - salto } else { x.voces[i].periodo + salto }) & 65535;
+        if x.voces[i].va_pasos > 0 { x.voces[i].va_pasos -= 1; }
+        if x.voces[i].va_pasos != 0 { return (); }
+    }
+    x.voces[i].nota = x.voces[i].va_a;
+    x.voces[i].periodo = a;
+    x.voces[i].va_pasos = 0;
+}
+
+/// Da falso si el arpegio ha acabado: entonces manda el temblor.
+fn arpegio(x: mut Ems6, i: U64) -> Bool requires i < x.voces.len() "la pista existe" {
+    let mut en = x.voces[i].trio_en;
+    let mut mas = saca_trio(ref x, x.voces[i].trio_cual, en);
+    if mas == 255 {
+        en = saca_trio(ref x, x.voces[i].trio_cual, en + 1);
+        mas = saca_trio(ref x, x.voces[i].trio_cual, en);
+    }
+    if mas == 254 { return false; }
+    x.voces[i].periodo = tono(ref x, x.voces[i].fino, mas + x.voces[i].nota & 255);
+    x.voces[i].trio_en = en + 1 & 255;
+    true
+}
+
+fn tiembla(x: mut Ems6, i: U64) requires i < x.voces.len() "la pista existe" {
+    if x.voces[i].tiembla == 0 { return (); }
+    if x.voces[i].tiembla_espera != 0 { x.voces[i].tiembla_espera -= 1; return (); }
+    let nota: U64 = x.voces[i].nota & 127;
+    let aqui = tono(ref x, x.voces[i].fino, nota);
+    let k = x.voces[i].fino * 97 + nota;
+    let antes = if k < x.tonos.len() { x.tonos[k] } else { 0 };
+    let salto = (antes - aqui & 65535) / x.voces[i].tiembla_entre;
+    let hondo = x.voces[i].tiembla;
+    let fase = x.voces[i].tiembla_fase;
+    let mut p = x.voces[i].periodo;
+    if hondo > fase { p += salto; } else {
+        if c8(hondo * 2) > fase { p -= salto * 2; } else {
+            if c8(hondo * 3) > fase { p += salto; } else {
+                x.voces[i].tiembla_fase = 0;
+                x.voces[i].periodo = aqui;
+                return ();
+            }
+        }
+    }
+    x.voces[i].periodo = p & 65535;
+    x.voces[i].tiembla_fase = c8(fase + 1);
+}
+
+fn envuelve(v: mut Pista) {
+    if v.cada_va != 0 { v.cada_va -= 1; return (); }
+    v.cada_va = v.cada;
+    if v.meta == v.volumen { return (); }
+    if v.meta < v.volumen {
+        let n = c8(v.volumen - v.salto);
+        if n >= 0 and c8(v.meta) < n { v.volumen = n; return (); }
+    } else {
+        let n = v.volumen + v.salto & 255;
+        if c8(n) < c8(v.meta) { v.volumen = n; return (); }
+    }
+    v.volumen = v.meta;
+}
+
+/// Lo que hace una pista en cada tiempo.
+fn sigue(x: mut Ems6, i: U64) requires i < x.voces.len() "la pista existe" {
+    if x.voces[i].ondas { barre(mut x, i); }
+    if x.voces[i].va_pasos != 0 {
+        if x.voces[i].va_espera != 0 { x.voces[i].va_espera -= 1; } else { desliza(mut x, i); }
+    } else {
+        let mut manda = false;
+        if x.voces[i].trio { manda = arpegio(mut x, i); }
+        if not manda { tiembla(mut x, i); }
+    }
+    envuelve(mut x.voces[i]);
+    // La muestra vuelve a empezar varias veces dentro de la misma nota.
+    if x.voces[i].otra_veces != 0 {
+        if x.voces[i].otra_va != 0 { x.voces[i].otra_va -= 1; } else {
+            x.voces[i].otra_va = x.voces[i].otra_cada;
+            x.voces[i].otra_veces -= 1;
+            empieza(mut x, i);
+        }
+    }
+    if x.voces[i].dura != 0 {
+        x.voces[i].dura -= 1;
+        x.voces[i].chip.volumen = x.voces[i].volumen;
+        return ();
+    }
+    let n = c8(x.voces[i].chip.volumen - x.voces[i].suelta);
+    x.voces[i].chip.volumen = if n < 0 { 0 } else { n };
+}
+
+fn mide(x: ref Ems6, v: ref Pista) -> U32 {
+    let n = (if v.lento == 0 { 256 } else { v.lento }) * x.lento & 65535;
+    let k = if n > v.corta { n - v.corta } else { 0 };
+    if k > 32767 { 0 } else { k }
+}
+
+fn toca(x: mut Ems6, i: U64, escrita: U32, en: U64, con_muestra: Bool) requires i < x.voces.len() "la pista existe" {
+    x.voces[i].cuenta = x.voces[i].lento;
+    if x.voces[i].repetidas != 0 { x.voces[i].repetidas -= 1; x.voces[i].en = en; } else { x.voces[i].en = en + 1; }
+    let nota = escrita + x.voces[i].sube & 255;
+    x.voces[i].base = nota;
+    x.voces[i].nota = nota;
+    x.voces[i].periodo = tono(ref x, x.voces[i].fino, nota & 127);
+    x.voces[i].chip.volumen = x.voces[i].volumen;
+    x.voces[i].dura = mide(ref x, ref x.voces[i]);
+    x.voces[i].tiembla = x.voces[i].pide_tiembla;
+    x.voces[i].tiembla_entre = x.voces[i].pide_entre;
+    x.voces[i].tiembla_espera = x.voces[i].pide_espera;
+    x.voces[i].tiembla_fase = 0;
+    x.voces[i].trio_en = 0;
+    if con_muestra { empieza(mut x, i); } else { sigue(mut x, i); }
+}
+
+fn al_menos_uno(n: U32) -> I32 { if n == 0 { 1 } else { n } }
+
+/// Lee órdenes de un trozo hasta la nota siguiente. Da falso si el trozo se acaba.
+fn lee_trozo(x: mut Ems6, i: U64, trozo: U64, quedan: mut U64) -> Bool requires i < x.voces.len() "la pista existe" {
+    let mut p = x.voces[i].en;
+    while quedan > 0 {
+        quedan -= 1;
+        let que = uno(ref x.d, trozo + p);
+        let a = uno(ref x.d, trozo + p + 1);
+        let b = uno(ref x.d, trozo + p + 2);
+        let c = uno(ref x.d, trozo + p + 3);
+        let e = uno(ref x.d, trozo + p + 4);
+        if que < 239 { toca(mut x, i, que, p, true); return true; }
+        if que == 239 { x.voces[i].fino = a & 15; p += 2; }
+        if que == 240 or que == 241 { x.voces[i].con_muestra = que == 241; p += 1; }
+        if que == 242 {
+            x.voces[i].onda_min = a;
+            x.voces[i].onda_max = b;
+            x.voces[i].onda_empieza = c;
+            x.voces[i].onda_salto = e;
+            p += 5;
+        }
+        if que == 243 { x.voces[i].otra_va = a; x.voces[i].otra_cada = a; x.voces[i].otra_veces = b + 255 & 255; p += 3; }
+        if que == 244 { x.voces[i].repetidas = a + 255 & 255; p += 2; }
+        if que == 245 { x.voces[i].corta = a; x.voces[i].suelta = b; p += 3; }
+        if que == 246 {
+            x.voces[i].cuenta = x.voces[i].lento;
+            x.voces[i].en = p + 1;
+            x.voces[i].dura = mide(ref x, ref x.voces[i]);
+            sigue(mut x, i);
+            return true;
+        }
+        if que == 247 {
+            x.voces[i].volumen = a;
+            x.voces[i].meta = b;
+            x.voces[i].salto = c;
+            x.voces[i].cada = e;
+            x.voces[i].cada_va = e;
+            p += 5;
+        }
+        if que == 248 {
+            x.voces[i].pide_entre = al_menos_uno(a);
+            x.voces[i].pide_tiembla = c8(b);
+            x.voces[i].pide_espera = c;
+            x.voces[i].trio = false;
+            p += 4;
+        }
+        if que == 249 { x.voces[i].trio_cual = a; x.voces[i].trio = true; p += 2; }
+        if que == 250 or que == 251 {
+            x.voces[i].va_entre = al_menos_uno(b);
+            x.voces[i].va_pasos = b;
+            x.voces[i].va_espera = c;
+            x.voces[i].va_a = e + x.voces[i].sube & 255;
+            toca(mut x, i, a, p + 4, que == 251);
+            return true;
+        }
+        if que == 252 {
+            if a < 32 { x.lento = a; x.cuenta = a; } else { x.pulso = 2.5 / a.to_f64(); }
+            p += 2;
+        }
+        if que == 253 { x.voces[i].lento = a; p += 2; }
+        if que == 254 { x.voces[i].ficha = a + x.voces[i].sube_ficha & 63; p += 2; }
+        if que == 255 {
+            x.voces[i].en = 0;
+            if x.voces[i].repite == 0 { x.voces[i].lista_en = x.voces[i].lista_en + 2 & 65535; } else { x.voces[i].repite -= 1; }
+            return false;
+        }
+    }
+    false
+}
+
+/// Lo siguiente de una pista: las órdenes de su lista, y luego las de su trozo.
+fn lee(x: mut Ems6, i: U64) requires i < x.voces.len() "la pista existe" {
+    let mut quedan: U64 = 4096;
+    while quedan > 0 {
+        let mut p = x.voces[i].lista_en;
+        let l = x.voces[i].lista;
+        let mut n = dos(ref x.d, l + p);
+        let mut manda = n > 32767;
+        while manda and quedan > 0 {
+            quedan -= 1;
+            let dato: U32 = n & 255;
+            let que = n >> 8;
+            if n == 65534 {
+                x.voces[i].acabada = true;
+                x.voces[i].chip.volumen = 0;
+                paula.apaga(mut x.voces[i].chip);
+                return ();
+            }
+            if n == 65535 {
+                x.voces[i].vuelta = true;
+                p = dos(ref x.d, l + p + 2) * 2 & 65535;
+            } else {
+                if que == 253 { x.voces[i].sube = dato; p += 2; }
+                if que == 252 { x.voces[i].sube_ficha = dato; p += 2; }
+                if que == 251 { x.voces[i].repite = dato + 255 & 255; p += 2; }
+                if que == 250 {
+                    let otro: U32 = dos(ref x.d, l + p + 2);
+                    x.fuerza = dato;
+                    x.fuerza_va = otro >> 8;
+                    x.fuerza_cada = otro & 255;
+                    x.fuerza_tic = otro & 255;
+                    p += 4;
+                }
+            }
+            if que < 250 or que == 254 { manda = false; } else {
+                n = dos(ref x.d, l + p);
+                manda = n > 32767;
+            }
+        }
+        if quedan > 0 {
+            x.voces[i].lista_en = p;
+            x.voces[i].va_pasos = 0;
+            x.voces[i].otra_veces = 0;
+            x.voces[i].otra_cada = 0;
+            x.voces[i].otra_va = 0;
+            if lee_trozo(mut x, i, x.trozos + cuatro(ref x.d, x.trozos + n * 4), mut quedan) { return (); }
+        }
+    }
+    // Una pista sin notas no acabaría nunca.
+    x.voces[i].acabada = true;
+    paula.apaga(mut x.voces[i].chip);
+}
+
+fn paso(x: mut Ems6) {
+    x.falta += x.salida * x.pulso;
+    let f: I32 = x.fuerza;
+    if f != x.fuerza_va {
+        if x.fuerza_tic != 0 { x.fuerza_tic -= 1; } else {
+            x.fuerza_tic = x.fuerza_cada;
+            x.fuerza = if c8(f) < c8(x.fuerza_va) { f + 1 & 255 } else { f + 255 & 255 };
+        }
+    }
+    x.cuenta = x.cuenta + 255 & 255;
+    if x.cuenta != 0 { for i in 0..x.voces.len() { sigue(mut x, i); } return (); }
+    x.cuenta = x.lento;
+    let mut fin = true;
+    for i in 0..x.voces.len() {
+        if not x.voces[i].acabada {
+            x.voces[i].cuenta = x.voces[i].cuenta + 255 & 255;
+            if x.voces[i].cuenta == 0 { lee(mut x, i); } else { sigue(mut x, i); }
+        }
+        if not x.voces[i].vuelta and not x.voces[i].acabada { fin = false; }
+    }
+    if fin { x.acabada = true; }
+}
+
+/// Suma `n` instantes de música a `sale`.
+pub fn rellena(x: mut Ems6, sale: mut List[F32], n: U64) requires sale.len() >= n * 2 "dos números por instante" {
+    let mut hecho: U64 = 0;
+    // El programa reparte la fuerza entre los canales que dice la canción.
+    let parte = 4.0 / x.canales;
+    while hecho < n {
+        while x.falta < 1.0 { paso(mut x); }
+        let mut k: U64 = x.falta.to_i64();
+        if k > n - hecho { k = n - hecho; }
+        x.falta -= k.to_f64();
+        for i in 0..x.voces.len() {
+            let volumen = x.voces[i].chip.volumen;
+            let v = volumen * x.fuerza >> 6;
+            if x.voces[i].periodo > 0 {
+                let fuerte = (if v > 64 { 0.0 } else { parte }).to_f32();
+                let flojo = fuerte * 0.4;
+                let va = 14317056.0 / x.voces[i].periodo.to_f64() / x.salida;
+                x.voces[i].chip.volumen = v;
+                paula.mezcla_a(mut x.voces[i].chip, ref x.d, mut sale, hecho, k, if i % 2 == 0 { fuerte } else { flojo }, if i % 2 == 0 { flojo } else { fuerte }, va);
+                x.voces[i].chip.volumen = volumen;
+            }
+        }
+        hecho += k;
+    }
+}
+
+/// Los instantes que dura, o `tope` si no acaba antes. La deja en su final.
+pub fn dura(x: mut Ems6, tope: U64) -> U64 {
+    let mut n = 0.0;
+    while not x.acabada and n < tope.to_f64() { x.falta = 0.0; paso(mut x); n += x.falta; }
+    n.to_i64()
+}
