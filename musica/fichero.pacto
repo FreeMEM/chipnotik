@@ -6,6 +6,7 @@ use musica.dream
 use musica.eup
 use musica.fmp
 use musica.goat
+use musica.sidplayer
 use musica.hipc
 use musica.hipst
 use musica.infogrames
@@ -457,6 +458,17 @@ pub fn lee(leer: ref Key[FsRead], ruta: ref Text) -> Result[List[U8], Text] effe
             if pierre.es_partitura(ref d) {
                 let una = suyo(ref leer, ref ruta, "smp.set".bytes());
                 return if una.len() == 0 { Err("faltan sus muestras, smp.set") } else { Ok(pierre.junta(ref d, ref una)) };
+            }
+            if sidplayer.es_partitura(ref d) {
+                // En estéreo, las tres voces del segundo chip van en otro fichero, que solo no es una canción.
+                let sola = ultimo(ref ruta);
+                let baja = minusculas(ref sola);
+                if acaba(ref baja, ref ".str") {
+                    let primera = suyo(ref leer, ref ruta, con_final(ref sola, ref ".mus"));
+                    return if sidplayer.es_partitura(ref primera) { Err("es la segunda parte de una canción en estéreo: abre la que acaba en .mus") } else { Ok(d) };
+                }
+                let otra = suyo(ref leer, ref ruta, con_final(ref sola, ref ".str"));
+                return if sidplayer.es_partitura(ref otra) { Ok(sidplayer.junta(ref d, ref otra)) } else { Ok(d) };
             }
             if goat.es(ref d) { return Ok(goat.con_nombre(ref d, ref ruta)); }
             if mbm.es_partitura(ref d) {

@@ -48,7 +48,7 @@ It also answers to the media keys of your desktop.
 
 - **Amiga:** MOD, OctaMED, TFMX, AHX, Future Composer, SoundMon, Oktalyzer, Digi Booster, SidMon, Delta Music, Aegis Sonix, SoundPlayer, MusicMaker V8, Art of Noise,
   Jason Page, Dave Lowe, ZoundMonitor, AProSys, Maximum Effect, Paul Robotham, Synth Dream, Synth Pack, GlueMon, The Musical Enlightenment, Speedy System, EMS (1.24 and 6), Fashion Tracker, Silmarils, Paul Shields, Peter Verswyvelen, NovoTrade and FuchsTracker packed MODs, OctaMED MMDC, Startrekker AM and Audio Sculpture, Digital Sonix & Chrome, SCUMM (the Lucasfilm adventures), Quadra Composer, Symphonie, and many game songs that carry their own player inside.
-- **Commodore 64 and VIC-20:** SID, GoatTracker (1 and 2), CyberTracker, VIC-Tracker.
+- **Commodore 64 and VIC-20:** SID, GoatTracker (1 and 2), Sidplayer (the thousands of `.mus` songs of COMPUTE!, also in stereo for two chips), CyberTracker, VIC-Tracker.
 - **Spectrum, CPC and SAM Coupé:** AY, VTX, PT1 to PT3, STC, ASC, SQT, Beepola, TurboFM, Starkos, Arkos Tracker 2 and 3.
 - **Atari:** SNDH, SC68, YM, MusicMon 2, SidSound Designer, Magic Synth, SAP.
 - **MSX and Japanese computers:** KSS, MGSDRV, MPK, MoonBlaster, MuSICA, FAC SoundTracker, MDX, S98, PMD, FMP, EUP.
