@@ -1,6 +1,6 @@
-module medios.maquinas.vic level 1
+module maquinas.vic level 1
 
-use medios.mates
+use comun.mates
 
 // El sonido del chip VIC (MOS 6560 y 6561) del Commodore VIC-20: tres voces de onda cuadrada, cada una una octava más
 // aguda que la anterior, una de ruido y un volumen para todas.

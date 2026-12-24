@@ -1,7 +1,7 @@
-module medios.musica.rad level 1
+module musica.rad level 1
 
-use medios.bytes
-use medios.maquinas.opl
+use comun.bytes
+use maquinas.opl
 
 // Los RAD de Reality Adlib Tracker 1: nueve canales sobre el chip AdLib, con las filas y los efectos de un MOD.
 

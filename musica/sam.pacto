@@ -1,10 +1,10 @@
-module medios.musica.sam level 1
+module musica.sam level 1
 
-use medios.bytes
-use medios.maquinas.saa
-use medios.maquinas.z80
-use medios.maquinas.z80.{Bus, Cpu}
-use medios.musica.resumen
+use comun.bytes
+use maquinas.saa
+use maquinas.z80
+use maquinas.z80.{Bus, Cpu}
+use musica.resumen
 
 // La música del SAM Coupé, un ordenador británico de 8 bits: los COP y SNG. Cada fichero trae su propio programa para el
 // Z80, que va en la dirección 8000 y se llama 50 veces por segundo. Hay de tres programas: E-Tracker, SAM Protracker y uno

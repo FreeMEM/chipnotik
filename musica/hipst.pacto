@@ -1,10 +1,10 @@
-module medios.musica.hipst level 1
+module musica.hipst level 1
 
-use medios.bytes
-use medios.mates
-use medios.maquinas.ay
-use medios.maquinas.ay.{Ay}
-use medios.musica.hipc
+use comun.bytes
+use comun.mates
+use maquinas.ay
+use maquinas.ay.{Ay}
+use musica.hipc
 
 // Las canciones de Atari ST de Jochen Hippel que van sin su programa: comprimidas (COSO) o sueltas, para el chip YM2149.
 // Sale de leer su programa, que está dentro de sus canciones SNDH. Hubo dos: los datos que llevan MMME hacen el vibrato y

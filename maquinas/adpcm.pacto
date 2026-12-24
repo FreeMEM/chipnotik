@@ -1,4 +1,4 @@
-module medios.maquinas.adpcm level 1
+module maquinas.adpcm level 1
 
 // La parte del chip MSX-AUDIO (Y8950) que toca muestras: 256 KB de memoria propia con el sonido apretado a medio byte
 // por instante. La misma va en el YM2608 de los PC-98.

@@ -1,8 +1,8 @@
-module medios.musica.ult level 1
+module musica.ult level 1
 
-use medios.bytes
-use medios.musica.modulo
-use medios.musica.modulo.{Modulo}
+use comun.bytes
+use musica.modulo
+use musica.modulo.{Modulo}
 
 // Lee los ULT de UltraTracker, un rastreador de PC para la Gravis Ultrasound con dos efectos por celda.
 

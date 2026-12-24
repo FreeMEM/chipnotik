@@ -1,9 +1,9 @@
-module medios.pruebas.volumenes level 1
+module pruebas.volumenes level 1
 
 use bibliotecas.sdl
-use medios.musica.fichero
-use medios.musica.sonoridad
-use medios.musica.tocador
+use musica.fichero
+use musica.sonoridad
+use musica.tocador
 
 // Mide lo fuerte que suena cada canción. Cada línea es una ruta; escribe la energía en cien millonésimas, lo que ha tardado en
 // milisegundos y la ruta.

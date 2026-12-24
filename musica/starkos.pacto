@@ -1,9 +1,9 @@
-module medios.musica.starkos level 1
+module musica.starkos level 1
 
-use medios.bytes
-use medios.mates
-use medios.maquinas.ay
-use medios.maquinas.ay.{Ay}
+use comun.bytes
+use comun.mates
+use maquinas.ay
+use maquinas.ay.{Ay}
 
 // Las canciones de Starkos (SKS), el programa de música del Amstrad CPC de Julien Névo.
 //

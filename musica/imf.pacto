@@ -1,11 +1,11 @@
-module medios.musica.imf level 1
+module musica.imf level 1
 
-use medios.bytes
-use medios.musica.dmf
-use medios.musica.mdl
-use medios.musica.modulo
-use medios.musica.modulo.{Modulo, Envolvente}
-use medios.musica.voces
+use comun.bytes
+use musica.dmf
+use musica.mdl
+use musica.modulo
+use musica.modulo.{Modulo, Envolvente}
+use musica.voces
 
 // Lee los IMF de Imago Orpheus, de PC.
 //

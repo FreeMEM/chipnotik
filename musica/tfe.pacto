@@ -1,7 +1,7 @@
-module medios.musica.tfe level 1
+module musica.tfe level 1
 
-use medios.bytes
-use medios.maquinas.opn
+use comun.bytes
+use maquinas.opn
 
 // TFM Music Maker, de Alone Coder y Shiru: música para el TurboFM de Spectrum, que son dos YM2203. Se usan sus seis voces de
 // cuatro ondas, y el fichero es una copia comprimida de la memoria del programa. Sale de leer cómo lo cuenta ZXTune, salvo que allí

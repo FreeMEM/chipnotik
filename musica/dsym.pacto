@@ -1,9 +1,9 @@
-module medios.musica.dsym level 1
+module musica.dsym level 1
 
-use medios.bytes
-use medios.musica.dmf
-use medios.musica.modulo
-use medios.musica.modulo.{Modulo}
+use comun.bytes
+use musica.dmf
+use musica.modulo
+use musica.modulo.{Modulo}
 
 // Lee los módulos de Digital Symphony, del Acorn Archimedes: de uno a ocho canales, efectos con doce bits de valor y las muestras
 // comprimidas de varias maneras. Las reglas son las que describe OpenMPT.

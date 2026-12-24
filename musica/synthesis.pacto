@@ -1,7 +1,7 @@
-module medios.musica.synthesis level 1
+module musica.synthesis level 1
 
-use medios.bytes
-use medios.maquinas.paula
+use comun.bytes
+use maquinas.paula
 
 // Synthesis, de Carsten Herbst y Branko Mikic para el Amiga: cuatro voces con muestras y con ondas de hasta 256 octetos, que dieciséis efectos van
 // deformando mientras suenan. Las reglas son las del programa que algunas canciones llevan dentro delante de los datos.

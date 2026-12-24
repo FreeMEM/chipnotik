@@ -1,7 +1,7 @@
-module medios.musica.jam level 1
+module musica.jam level 1
 
-use medios.bytes
-use medios.maquinas.paula
+use comun.bytes
+use maquinas.paula
 
 // JamCracker, del Amiga: cuatro voces con muestras y con ondas de 64 octetos que cada voz mezcla consigo misma, corrida un poco
 // más en cada tic. Hay arpegio, vibrato y deslizamientos, que siguen solos hasta que se les dice que paren.

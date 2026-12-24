@@ -1,7 +1,7 @@
-module medios.musica.follin level 1
+module musica.follin level 1
 
-use medios.bytes
-use medios.maquinas.paula
+use comun.bytes
+use maquinas.paula
 
 // Follin Player II, de Tim Follin y Mike D. para el Amiga: Ghouls'n Ghosts, Sly Spy, Puzznic. Es un trozo de la memoria del
 // juego, con las direcciones que tenía allí. Cada voz lee sus órdenes una detrás de otra, con saltos, vueltas y trozos que

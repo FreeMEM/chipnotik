@@ -1,8 +1,8 @@
-module medios.musica.gtr level 1
+module musica.gtr level 1
 
-use medios.bytes
-use medios.maquinas.ay
-use medios.maquinas.ay.{Ay}
+use comun.bytes
+use maquinas.ay
+use maquinas.ay.{Ay}
 
 // Las canciones de Global Tracker (GTR), otro programa de música del Spectrum 128.
 //

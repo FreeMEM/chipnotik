@@ -1,0 +1,76 @@
+# Chipnotik
+
+**Un reproductor para la música de los ordenadores de 8 y 16 bits.**
+
+*[Read it in English](README.md)*
+
+![Chipnotik con un módulo de Amiga](docs/ventana.png)
+
+Amiga, Commodore 64, ZX Spectrum, Atari ST, MSX, Amstrad CPC, PC-98, Sharp X68000, VIC-20, SAM Coupé, Archimedes, Apple IIGS
+y los PC de entonces. Solo ordenadores, sin consolas.
+
+Los formatos los lee y los toca código escrito en [Pacto](https://github.com/FreeMEM/pacto), un lenguaje que escribe una IA y
+revisa una persona. También están imitados en Pacto los chips de sonido y los procesadores: SID, Paula, AY, POKEY, VIC, OPL2,
+OPLL, YM2151, YM2203, YM2608, SCC, SAA1099, Ensoniq 5503, 6502, Z80 y 68000.
+
+## Instalar
+
+Baja el paquete de [Releases](https://github.com/FreeMEM/chipnotik/releases):
+
+- **Arch, CachyOS, Manjaro:** `sudo pacman -U ./chipnotik-*.pkg.tar.zst`
+- **Debian 13, Ubuntu 25.04 o posteriores:** `sudo apt install ./chipnotik_*.deb`
+
+De momento, solo Linux en x86-64.
+
+## Usarlo
+
+`chipnotik CARPETA` lo abre con una carpeta de canciones y se acuerda de ella. Sin carpeta usa la última o, la primera vez,
+`Chipnotik` dentro de tu carpeta de música. Viene sin canciones: hay miles en [Modland](https://modland.com) y en
+[Aminet](https://aminet.net).
+
+Lee los ficheros de esa carpeta y escribe uno, `coleccion.db`, con tus favoritas y tus listas.
+
+| Tecla | Qué hace |
+| --- | --- |
+| escribir | busca |
+| Intro, Espacio | toca la elegida; para y sigue |
+| Izquierda, Derecha | 10 segundos atrás o adelante |
+| Mayús + Izquierda, Derecha | otra canción del mismo fichero |
+| Control + flechas | otro fichero; volumen |
+| Control + F | favorita |
+| Control + L | tus listas |
+| Control + S, R, G | al azar, repetir, todas igual de fuerte |
+| F11, Control + Q | pantalla completa, salir |
+
+También obedece a las teclas multimedia del escritorio.
+
+## Formatos
+
+- **Amiga:** MOD, OctaMED, TFMX, AHX, Future Composer, SoundMon, Oktalyzer, Digi Booster, SidMon, Delta Music, Art of Noise,
+  Quadra Composer, Symphonie, y muchas músicas de juegos que llevan su programa dentro.
+- **Commodore 64 y VIC-20:** SID, CyberTracker, VIC-Tracker.
+- **Spectrum, CPC y SAM Coupé:** AY, VTX, de PT1 a PT3, STC, ASC, SQT, Beepola, TurboFM, Starkos, Arkos Tracker 2 y 3.
+- **Atari:** SNDH, SC68, YM, MusicMon 2, SidSound Designer, Magic Synth, SAP.
+- **MSX y ordenadores japoneses:** KSS, MGSDRV, MPK, MoonBlaster, MuSICA, FAC SoundTracker, MDX, S98, PMD, FMP, EUP.
+- **PC:** S3M, XM, IT, STM, MTM, 669, FAR, ULT, D00, RAD, HSC, CMF y más, y MIDI con FluidSynth.
+
+Los motores están en `musica/`, uno por formato, y los chips en `maquinas/`. La mayoría se ha comparado con grabaciones, con la
+rutina original corriendo en la máquina imitada o con otros reproductores; algunos no se han podido comparar con nada y puede
+que no suenen exactamente como el original.
+
+## Construirlo
+
+Hacen falta el compilador de [Pacto](https://github.com/FreeMEM/pacto), `clang` y estas bibliotecas:
+
+```
+sudo apt install clang pkg-config libsdl3-dev libfluidsynth-dev libsqlite3-dev libfreetype-dev libfontconfig-dev libsystemd-dev   # Debian 13
+sudo pacman -S clang pkgconf sdl3 fluidsynth sqlite freetype2 fontconfig   # Arch
+PACTO=/ruta/de/pacto ./construir.sh
+```
+
+El commit exacto de Pacto con el que se construye está en `.github/workflows/release.yml`. `./comprobar.sh` pasa el
+comprobador de Pacto por todos los ficheros.
+
+## Licencia
+
+[MIT](LICENSE-MIT) o [Apache 2.0](LICENSE-APACHE), a elegir.

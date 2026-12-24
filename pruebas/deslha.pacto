@@ -1,6 +1,6 @@
-module medios.pruebas.deslha level 1
+module pruebas.deslha level 1
 
-use medios.lha
+use comun.lha
 
 // Saca el primer fichero de un LHA, para compararlo con el programa lha. Pide el comprimido y el nombre de salida.
 

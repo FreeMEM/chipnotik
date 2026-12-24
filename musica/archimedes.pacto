@@ -1,6 +1,6 @@
-module medios.musica.archimedes level 1
+module musica.archimedes level 1
 
-use medios.bytes
+use comun.bytes
 
 // Archimedes Tracker y Coconizer, de Acorn Archimedes: de una a ocho voces, con las muestras y el volumen en la escala logarítmica del chip
 // de sonido de ese ordenador, el VIDC. La canción del primero va en trozos con nombre, como los RIFF. Las reglas son las que

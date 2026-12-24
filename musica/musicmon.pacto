@@ -1,8 +1,8 @@
-module medios.musica.musicmon level 1
+module musica.musicmon level 1
 
-use medios.bytes
-use medios.maquinas.ay
-use medios.maquinas.ay.{Ay}
+use comun.bytes
+use maquinas.ay
+use maquinas.ay.{Ay}
 
 // MusicMon 2, de Atari ST. Tres voces del chip de sonido, con arpegios, vibraciones, trémolos, deslizamientos y la
 // envolvente del chip usada como nota; la primera voz puede tocar muestras.

@@ -1,0 +1,76 @@
+# Chipnotik
+
+**A player for the music of 8 and 16-bit computers.**
+
+*[Léelo en español](LEEME.md)*
+
+![Chipnotik playing an Amiga module](docs/ventana.png)
+
+Amiga, Commodore 64, ZX Spectrum, Atari ST, MSX, Amstrad CPC, PC-98, Sharp X68000, VIC-20, SAM Coupé, Archimedes, Apple IIGS
+and the PCs of the time. Computers only, no consoles.
+
+The formats are read and played by code written in [Pacto](https://github.com/FreeMEM/pacto), a language written by an AI and
+reviewed by a person. The sound chips and the processors are emulated in Pacto too: SID, Paula, AY, POKEY, VIC, OPL2, OPLL,
+YM2151, YM2203, YM2608, SCC, SAA1099, Ensoniq 5503, 6502, Z80 and 68000.
+
+## Install
+
+Download the package from [Releases](https://github.com/FreeMEM/chipnotik/releases):
+
+- **Arch, CachyOS, Manjaro:** `sudo pacman -U ./chipnotik-*.pkg.tar.zst`
+- **Debian 13, Ubuntu 25.04 or later:** `sudo apt install ./chipnotik_*.deb`
+
+Only Linux on x86-64 for now.
+
+## Use
+
+`chipnotik FOLDER` opens it with a folder of songs and remembers it. Without a folder it uses the last one or, the first time,
+`Chipnotik` inside your music folder. It comes without songs: there are thousands on [Modland](https://modland.com) and
+[Aminet](https://aminet.net).
+
+It reads the files of that folder and writes one, `coleccion.db`, with your favorites and lists. The window is in Spanish.
+
+| Key | What it does |
+| --- | --- |
+| type | search |
+| Enter, Space | play the chosen one; pause |
+| Left, Right | 10 seconds back or forward |
+| Shift + Left, Right | another song inside the same file |
+| Control + arrows | another file; volume |
+| Control + F | favorite |
+| Control + L | your lists |
+| Control + S, R, G | shuffle, repeat, same loudness for all |
+| F11, Control + Q | full screen, quit |
+
+It also answers to the media keys of your desktop.
+
+## Formats
+
+- **Amiga:** MOD, OctaMED, TFMX, AHX, Future Composer, SoundMon, Oktalyzer, Digi Booster, SidMon, Delta Music, Art of Noise,
+  Quadra Composer, Symphonie, and many game songs that carry their own player inside.
+- **Commodore 64 and VIC-20:** SID, CyberTracker, VIC-Tracker.
+- **Spectrum, CPC and SAM Coupé:** AY, VTX, PT1 to PT3, STC, ASC, SQT, Beepola, TurboFM, Starkos, Arkos Tracker 2 and 3.
+- **Atari:** SNDH, SC68, YM, MusicMon 2, SidSound Designer, Magic Synth, SAP.
+- **MSX and Japanese computers:** KSS, MGSDRV, MPK, MoonBlaster, MuSICA, FAC SoundTracker, MDX, S98, PMD, FMP, EUP.
+- **PC:** S3M, XM, IT, STM, MTM, 669, FAR, ULT, D00, RAD, HSC, CMF and more, and MIDI with FluidSynth.
+
+The engines are in `musica/`, one per format, and the chips in `maquinas/`. Most have been compared with recordings, with the
+original routine running on the emulated machine or with other players; some could not be compared with anything, and may not
+sound exactly like the original.
+
+## Build it
+
+You need the [Pacto](https://github.com/FreeMEM/pacto) compiler, `clang` and these libraries:
+
+```
+sudo apt install clang pkg-config libsdl3-dev libfluidsynth-dev libsqlite3-dev libfreetype-dev libfontconfig-dev libsystemd-dev   # Debian 13
+sudo pacman -S clang pkgconf sdl3 fluidsynth sqlite freetype2 fontconfig   # Arch
+PACTO=/path/to/pacto ./construir.sh
+```
+
+The exact Pacto commit it is built with is in `.github/workflows/release.yml`. `./comprobar.sh` runs the Pacto checker over
+every file.
+
+## License
+
+[MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE), at your option.

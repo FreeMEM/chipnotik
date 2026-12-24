@@ -1,8 +1,8 @@
-module medios.pruebas.m68000 level 1
+module pruebas.m68000 level 1
 
-use medios.bytes
-use medios.maquinas.m68000
-use medios.maquinas.bus_st
+use comun.bytes
+use maquinas.m68000
+use maquinas.bus_st
 
 // Pasa al 68000 las pruebas de SingleStepTests (github.com/SingleStepTests/m68000): cada una dice cómo están los registros
 // y la memoria antes y después de una sola orden. Lee por teclado los nombres de los ficheros.

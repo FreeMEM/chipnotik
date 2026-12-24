@@ -1,8 +1,8 @@
-module medios.musica.parientes level 1
+module musica.parientes level 1
 
-use medios.bytes
-use medios.musica.mod
-use medios.musica.modulo.{Modulo}
+use comun.bytes
+use musica.mod
+use musica.modulo.{Modulo}
 
 // Parientes cercanos del MOD de ProTracker: la misma música con otro envoltorio. Se recolocan sus bytes como un MOD de siempre y los
 // lee `mod.pacto`. Son Chiptracker e Images Music System, de Amiga; los MOD metidos en un IFF de ProTracker 3.6; y los de Digital

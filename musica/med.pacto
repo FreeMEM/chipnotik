@@ -1,10 +1,10 @@
-module medios.musica.med level 1
+module musica.med level 1
 
-use medios.bytes
-use medios.mates
-use medios.musica.modulo
-use medios.musica.modulo.{Modulo}
-use medios.musica.voces
+use comun.bytes
+use comun.mates
+use musica.modulo
+use musica.modulo.{Modulo}
+use musica.voces
 
 // Lee los módulos de MED y OctaMED del Amiga (MMD0, MMD1, MMD2 y MMD3). Los sonidos hechos con su sintetizador, no.
 

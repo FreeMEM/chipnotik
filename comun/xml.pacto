@@ -1,6 +1,6 @@
-module medios.xml level 1
+module comun.xml level 1
 
-use medios.bytes
+use comun.bytes
 
 // Lee XML: lo justo para ficheros de datos. Se salta los comentarios, las cabeceras y los atributos.
 //

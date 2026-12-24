@@ -1,7 +1,7 @@
-module medios.maquinas.opll level 1
+module maquinas.opll level 1
 
-use medios.maquinas.opl
-use medios.maquinas.opl.{Opl}
+use maquinas.opl
+use maquinas.opl.{Opl}
 
 // El chip OPLL (YM2413) del FM-PAC de los MSX: un OPL recortado, con quince instrumentos grabados dentro y uno que se
 // puede dibujar. Aquí es una traducción de sus registros a los del OPL.

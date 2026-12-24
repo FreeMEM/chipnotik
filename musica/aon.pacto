@@ -1,8 +1,8 @@
-module medios.musica.aon level 1
+module musica.aon level 1
 
-use medios.bytes
-use medios.maquinas.paula
-use medios.musica.motor_xm
+use comun.bytes
+use maquinas.paula
+use musica.motor_xm
 
 // Art of Noise, del Amiga, de cuatro y de ocho voces. Como un ProTracker con sonidos propios: además de muestras, ondas cortas que
 // se van turnando, con su curva de volumen y su vibrato, y arpegios de hasta siete notas.

@@ -1,8 +1,8 @@
-module medios.musica.ftc level 1
+module musica.ftc level 1
 
-use medios.bytes
-use medios.maquinas.ay
-use medios.maquinas.ay.{Ay}
+use comun.bytes
+use maquinas.ay
+use maquinas.ay.{Ay}
 
 // Las canciones de Fast Tracker (FTC) del Spectrum 128, que no tiene que ver con el FastTracker del PC.
 //

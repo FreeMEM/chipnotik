@@ -1,7 +1,7 @@
-module medios.musica.infogrames level 1
+module musica.infogrames level 1
 
-use medios.bytes
-use medios.maquinas.paula
+use comun.bytes
+use maquinas.paula
 
 // La música de los juegos de Infogrames y Coktel Vision en Amiga: "North & South", "Hostages", "Gobliiins", "Ween",
 // "Captain Blood"… Son dos ficheros: la partitura (`.dum`) y los instrumentos (`.ins`), que pueden ser los de varias.

@@ -1,0 +1,21 @@
+#!/bin/sh
+# chipnotik [CARPETA]: abre Chipnotik con la carpeta de la música, y se acuerda de ella para la próxima vez.
+# Sin carpeta, la última; y la primera vez, "Chipnotik" dentro de tu carpeta de música.
+guarda="${XDG_CONFIG_HOME:-$HOME/.config}/chipnotik/carpeta"
+if [ "$1" = "-h" ] || [ "$1" = "--help" ]; then
+    echo "uso: chipnotik [CARPETA]"
+    exit 0
+fi
+if [ -n "$1" ]; then
+    carpeta=$(cd "$1" 2>/dev/null && pwd) || { echo "chipnotik: no existe la carpeta $1" >&2; exit 1; }
+    mkdir -p "$(dirname "$guarda")" && printf '%s\n' "$carpeta" > "$guarda"
+elif [ -f "$guarda" ] && carpeta=$(cat "$guarda") && [ -d "$carpeta" ]; then
+    :
+else
+    dirs="${XDG_CONFIG_HOME:-$HOME/.config}/user-dirs.dirs"
+    [ -f "$dirs" ] && . "$dirs"
+    carpeta="${XDG_MUSIC_DIR:-$HOME/Música}/Chipnotik"
+    mkdir -p "$carpeta" || exit 1
+fi
+aqui=$(dirname "$(readlink -f "$0")")
+exec "$aqui/../lib/chipnotik/chipnotik" --root "$carpeta"

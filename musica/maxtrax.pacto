@@ -1,8 +1,8 @@
-module medios.musica.maxtrax level 1
+module musica.maxtrax level 1
 
-use medios.bytes
-use medios.maquinas.paula
-use medios.mates
+use comun.bytes
+use maquinas.paula
+use comun.mates
 
 // MaxTrax, de Talin y Joe Pearce: la música de Dune II, Kyrandia, Dark Seed, SimAnt o Might and Magic III en Amiga. Por
 // dentro es casi un MIDI: dieciséis canales con sucesos sueltos en milésimas, que se reparten las cuatro voces, e

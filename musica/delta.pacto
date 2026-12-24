@@ -1,7 +1,7 @@
-module medios.musica.delta level 1
+module musica.delta level 1
 
-use medios.bytes
-use medios.maquinas.paula
+use comun.bytes
+use maquinas.paula
 
 // Delta Music, de Amiga, la primera versión: veinte instrumentos, de muestra o de ondas de 32 octetos que se van cambiando
 // con una lista. Los efectos cambian el propio instrumento, y así se queda. El fichero se lee como lo describe

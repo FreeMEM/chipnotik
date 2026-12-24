@@ -1,7 +1,7 @@
-module medios.musica.quartet level 1
+module musica.quartet level 1
 
-use medios.bytes
-use medios.maquinas.paula
+use comun.bytes
+use maquinas.paula
 
 // Quartet, de Atari ST: cuatro voces de muestras que mezclaba el procesador. La partitura (`.4v`) va en un fichero y las
 // muestras (`.set`) en otro, que a veces comparten varias canciones. Aquí se juntan como hacen los `.4q`: la marca QUARTET, lo

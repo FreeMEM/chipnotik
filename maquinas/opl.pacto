@@ -1,6 +1,6 @@
-module medios.maquinas.opl level 1
+module maquinas.opl level 1
 
-use medios.mates
+use comun.mates
 
 // El chip OPL2 (YM3812) de las tarjetas AdLib y Sound Blaster: nueve voces, cada una con dos ondas en las que la primera
 // tuerce a la segunda. Trabaja en logaritmos, como el de verdad, para no tener que multiplicar.

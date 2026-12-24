@@ -1,8 +1,8 @@
-module medios.musica.pmd level 1
+module musica.pmd level 1
 
-use medios.bytes
-use medios.maquinas.opn
-use medios.musica.japones
+use comun.bytes
+use maquinas.opn
+use musica.japones
 
 // PMD: el programa de M. Kajihara con el que se hizo mucha de la música de los PC-98. Cada canción lleva sus voces, una
 // partitura por parte (seis de cuatro ondas, tres de tonos sencillos y una de ritmo) y los dibujos de ritmo.

@@ -1,7 +1,7 @@
-module medios.musica.hsc level 1
+module musica.hsc level 1
 
-use medios.bytes
-use medios.maquinas.opl
+use comun.bytes
+use maquinas.opl
 
 // Los HSC de HSC AdLib Composer, muy usados en las presentaciones y los juegos de PC: nueve canales sobre el chip AdLib.
 //

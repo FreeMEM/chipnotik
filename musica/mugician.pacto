@@ -1,7 +1,7 @@
-module medios.musica.mugician level 1
+module musica.mugician level 1
 
-use medios.bytes
-use medios.maquinas.paula
+use comun.bytes
+use maquinas.paula
 
 // Digital Mugician, del Amiga. Los sonidos son ondas de 128 octetos que el programa va cambiando mientras suenan (las mezcla,
 // las gira, las alisa...) o muestras grabadas, y el volumen y el vibrato también se dibujan con ondas. La segunda versión tiene

@@ -1,7 +1,7 @@
-module medios.pruebas.puertos level 1
+module pruebas.puertos level 1
 
-use medios.musica.zx
-use medios.maquinas.z80
+use musica.zx
+use maquinas.z80
 
 // Enseña lo que un fichero AY escribe en sus puertos: para averiguar por qué una canción suena mal.
 

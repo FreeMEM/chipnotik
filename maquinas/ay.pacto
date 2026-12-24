@@ -1,4 +1,4 @@
-module medios.maquinas.ay level 1
+module maquinas.ay level 1
 
 // El chip de sonido AY-3-8910 y su gemelo YM2149: Spectrum 128, Amstrad CPC, MSX y Atari ST.
 //

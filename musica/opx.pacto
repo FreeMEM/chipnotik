@@ -1,10 +1,10 @@
-module medios.musica.opx level 1
+module musica.opx level 1
 
-use medios.bytes
-use medios.maquinas.ay
-use medios.maquinas.opl
-use medios.maquinas.opll
-use medios.musica.japones
+use comun.bytes
+use maquinas.ay
+use maquinas.opl
+use maquinas.opll
+use musica.japones
 
 // OPX: las canciones de OPLLdriver, de Ring, para el FM-PAC y el PSG de los MSX japoneses: nueve voces de FM, o seis y
 // los tambores, y tres del PSG.

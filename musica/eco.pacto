@@ -1,4 +1,4 @@
-module medios.musica.eco level 1
+module musica.eco level 1
 
 // El eco de Digi Booster Pro: lo que entra vuelve al cabo de un rato, más flojo, y puede cambiar de lado en cada vuelta.
 

@@ -1,7 +1,7 @@
-module medios.pruebas.zex level 1
+module pruebas.zex level 1
 
-use medios.maquinas.z80
-use medios.bytes
+use maquinas.z80
+use comun.bytes
 
 // Pasa un programa de CP/M por el Z80: sirve para ZEXDOC y ZEXALL, los exámenes del procesador. Pide el fichero.
 

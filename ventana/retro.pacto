@@ -1,23 +1,23 @@
-module medios.ventana.retro level 1
+module ventana.retro level 1
 
 use bibliotecas.sdl
 use bibliotecas.mando.{Orden, Pieza, Estado}
 use bibliotecas.sdl.{Evento, Tecla, Sonido}
 use bibliotecas.sqlite
 use bibliotecas.sqlite.{Db, Dato, Fallo}
-use medios.ventana.lienzo
-use medios.ventana.lienzo.{Lienzo}
-use medios.ventana.estilo
-use medios.ventana.estilo.{Letras, fondo, panel, claro, medio, tenue, realce, ambar, blanco, mayor, menor, cerca, reloj}
-use medios.musica.coleccion
-use medios.musica.coleccion.{Ficha}
-use medios.musica.fichero
-use medios.musica.sonoridad
-use medios.musica.sonoridad.{Medidor}
-use medios.musica.tocador
-use medios.musica.tocador.{Tocador}
-use medios.musica.vueltas
-use medios.musica.vueltas.{Buscador}
+use ventana.lienzo
+use ventana.lienzo.{Lienzo}
+use ventana.estilo
+use ventana.estilo.{Letras, fondo, panel, claro, medio, tenue, realce, ambar, blanco, mayor, menor, cerca, reloj}
+use musica.coleccion
+use musica.coleccion.{Ficha}
+use musica.fichero
+use musica.sonoridad
+use musica.sonoridad.{Medidor}
+use musica.tocador
+use musica.tocador.{Tocador}
+use musica.vueltas
+use musica.vueltas.{Buscador}
 
 // El reproductor de música de ordenadores de 8 y 16 bits. Se lanza con la carpeta de la música: --root ~/Música/retro
 //
@@ -587,8 +587,9 @@ pub fn pinta(l: mut Lienzo, t: mut Letras, a: ref App, pendientes: U64) effects 
         }
         pinta_ondas(mut l, ref a.sonando[0], pendientes / 8, color, x, alto_cabeza(), an, l.al - alto_cabeza() - alto_pie() - 14);
     } else {
-        let _n = lienzo.escribe(mut l, mut t.grande, x, 48, an, ref "Música retro", blanco());
-        let dice = if a.aviso == "" { "Elige una canción y pulsa Intro" } else { a.aviso.copy() };
+        let _n = lienzo.escribe(mut l, mut t.grande, x, 48, an, ref "Chipnotik", blanco());
+        let vacia = a.fichas.len() == 0 and a.faltan.len() == 0 and a.busca == "";
+        let dice = if a.aviso != "" { a.aviso.copy() } else { if vacia { "Aún no hay canciones: ponlas en la carpeta de la música y vuelve a abrirme" } else { "Elige una canción y pulsa Intro" } };
         let _m = lienzo.escribe(mut l, mut t.normal, x, 74, an, ref dice, medio());
     }
     pinta_pie(mut l, mut t, ref a, pendientes);

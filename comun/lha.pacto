@@ -1,6 +1,6 @@
-module medios.lha level 1
+module comun.lha level 1
 
-use medios.bytes
+use comun.bytes
 
 // Descomprime LHA (métodos lh4, lh5, lh6 y lh7), el compresor del Atari ST y del Amiga.
 

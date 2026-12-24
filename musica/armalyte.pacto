@@ -1,8 +1,8 @@
-module medios.musica.armalyte level 1
+module musica.armalyte level 1
 
-use medios.bytes
-use medios.maquinas.ay
-use medios.maquinas.ay.{Ay}
+use comun.bytes
+use maquinas.ay
+use maquinas.ay.{Ay}
 
 // La música de "Armalyte" de Atari ST (Justin Scharvona).
 //

@@ -1,8 +1,8 @@
-module medios.musica.magicsynth25 level 1
+module musica.magicsynth25 level 1
 
-use medios.bytes
-use medios.maquinas.ay
-use medios.maquinas.ay.{Ay}
+use comun.bytes
+use maquinas.ay
+use maquinas.ay.{Ay}
 
 // Magic Synth 2.5 (1998), la siguiente versión del editor de Tao. Cada paso de un instrumento dice cómo suena: a secas, con
 // ruido, con un reloj que le sube y baja el volumen, con la onda de ocho escalones o con la envolvente vuelta a empezar.

@@ -1,7 +1,7 @@
-module medios.musica.joseph level 1
+module musica.joseph level 1
 
-use medios.bytes
-use medios.maquinas.paula
+use comun.bytes
+use maquinas.paula
 
 // Richard Joseph Player, de Richard Joseph para el Amiga: The Chaos Engine, Cannon Fodder, Sensible World of Soccer… La
 // partitura y las muestras van en dos ficheros; aquí llegan juntos. Cuatro voces, cada una con su lista de pistas, y cada

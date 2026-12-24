@@ -1,13 +1,13 @@
-module medios.musica.deli level 1
+module musica.deli level 1
 
-use medios.bytes
-use medios.maquinas.amiga
-use medios.maquinas.amigaos
-use medios.maquinas.amigaos.{Fichero}
-use medios.maquinas.bus_st
-use medios.maquinas.m68000
-use medios.musica.juegos_amiga
-use medios.musica.juegos_amiga.{Maquina}
+use comun.bytes
+use maquinas.amiga
+use maquinas.amigaos
+use maquinas.amigaos.{Fichero}
+use maquinas.bus_st
+use maquinas.m68000
+use musica.juegos_amiga
+use musica.juegos_amiga.{Maquina}
 
 // Las músicas de juegos de Amiga preparadas para DeliTracker, un reproductor de la época: un programa del sistema con una
 // lista de etiquetas que dice por dónde se entra. Cada una es distinta por dentro; lo que comparten es la ficha.

@@ -1,8 +1,8 @@
-module medios.musica.symphonie level 1
+module musica.symphonie level 1
 
-use medios.bytes
-use medios.mates
-use medios.musica.symmod
+use comun.bytes
+use comun.mates
+use musica.symmod
 
 // Symphonie, de Patrick Meng (1993-2000): hasta 256 voces mezcladas por el procesador del Amiga, la mitad por cada
 // lado, con eco. Los efectos hacen lo que hacía el programa del Amiga según la fuente que publicó su autor; donde el

@@ -1,6 +1,6 @@
-module medios.musica.magicsynth30 level 1
+module musica.magicsynth30 level 1
 
-use medios.bytes
+use comun.bytes
 
 // Magic Synth 3.0 (2000), el último editor de Tao: ya no usa el chip del Atari, sino que imita un SID mezclando tres voces
 // por programa y las saca por el sonido digital del STE, a 50066 muestras por segundo. Cada voz tiene su onda (triángulo,

@@ -1,8 +1,8 @@
-module medios.musica.amcomp level 1
+module musica.amcomp level 1
 
-use medios.bytes
-use medios.maquinas.paula
-use medios.maquinas.paula.{Voz}
+use comun.bytes
+use maquinas.paula
+use maquinas.paula.{Voz}
 
 // AM Composer 1.2, de Marc Hawlitzeck, para Amiga: la música de Krymini y Magic Jumper. Cada voz lleva dos listas, una de notas y
 // otra de efectos, y cada cosa dice en qué paso va.

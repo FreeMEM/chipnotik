@@ -1,7 +1,7 @@
-module medios.musica.dss level 1
+module musica.dss level 1
 
-use medios.bytes
-use medios.maquinas.paula
+use comun.bytes
+use maquinas.paula
 
 // Digital Sound Studio, de GVP para el Amiga: cuatro voces de muestras, como un MOD, con treinta efectos propios, un volumen
 // general y dieciséis afinaciones. Las cuentas son las del programa que las tocaba, tal como lo desmontó Wanted Team.

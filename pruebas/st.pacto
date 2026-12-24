@@ -1,6 +1,6 @@
-module medios.pruebas.st level 1
+module pruebas.st level 1
 
-use medios.musica.sndh
+use musica.sndh
 
 // Enseña cómo queda por dentro un SNDH a cada segundo: para buscar por qué no suena. Lee por teclado el fichero y la canción.
 

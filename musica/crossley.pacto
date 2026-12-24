@@ -1,8 +1,8 @@
-module medios.musica.crossley level 1
+module musica.crossley level 1
 
-use medios.bytes
-use medios.maquinas.ay
-use medios.maquinas.ay.{Ay}
+use comun.bytes
+use maquinas.ay
+use maquinas.ay.{Ay}
 
 // La música de "Hunt for Red October" (Neil Crossley) y "Space Gun" (4-Mat) de Atari ST.
 //

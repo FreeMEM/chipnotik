@@ -1,8 +1,8 @@
-module medios.musica.fplayer level 1
+module musica.fplayer level 1
 
-use medios.bytes
-use medios.maquinas.paula
-use medios.maquinas.paula.{Voz}
+use comun.bytes
+use maquinas.paula
+use maquinas.paula.{Voz}
 
 // Future Player, de Paul van der Valk: la música de Hybris, The Imploder y Third Wave Copier en Amiga. El fichero es un programa
 // con direcciones por todas partes, y el que toca no siempre va dentro: se lee aquí, sin ejecutarlo. Cada voz sigue su lista de

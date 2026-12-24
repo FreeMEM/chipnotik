@@ -1,8 +1,8 @@
-module medios.musica.pecera level 1
+module musica.pecera level 1
 
-use medios.bytes
-use medios.musica.modulo
-use medios.musica.modulo.{Modulo}
+use comun.bytes
+use musica.modulo
+use musica.modulo.{Modulo}
 
 // Los programas de música del PC que salieron detrás de Scream Tracker 3 y guardan casi lo mismo que él: PolyTracker (PTM), la
 // biblioteca General DigiMusic (GDM), Digital Sound Interface Kit (DSM) y la biblioteca DSMI (AMF). Sus efectos son los de un MOD con alguno más: aquí

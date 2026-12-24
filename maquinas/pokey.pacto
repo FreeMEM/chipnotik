@@ -1,4 +1,4 @@
-module medios.maquinas.pokey level 1
+module maquinas.pokey level 1
 
 // El chip POKEY de los Atari de 8 bits: cuatro canales que cuentan hacia atrás y, al llegar a cero, cambian de nivel o
 // copian el bit de turno de una secuencia de ruido.

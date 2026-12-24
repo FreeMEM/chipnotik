@@ -1,4 +1,4 @@
-module medios.musica.japones level 1
+module musica.japones level 1
 
 // Los títulos de los ordenadores japoneses de entonces, en Shift-JIS, pasados a UTF-8.
 

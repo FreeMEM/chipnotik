@@ -1,9 +1,9 @@
-module medios.maquinas.bus65 level 1
+module maquinas.bus65 level 1
 
-use medios.maquinas.sid
-use medios.maquinas.sid.{Sid}
-use medios.maquinas.pokey
-use medios.maquinas.pokey.{Pokey}
+use maquinas.sid
+use maquinas.sid.{Sid}
+use maquinas.pokey
+use maquinas.pokey.{Pokey}
 
 // Lo que hay al otro lado del procesador 6502 en un Commodore 64: memoria, bancos, relojes, vídeo y sonido. Si lleva
 // chips POKEY, es un Atari de 8 bits: toda la memoria a la vista y sus registros en D000-D7FF.

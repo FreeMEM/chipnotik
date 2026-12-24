@@ -1,11 +1,11 @@
-module medios.musica.mod level 1
+module musica.mod level 1
 
-use medios.bytes
-use medios.mates
-use medios.musica.modulo
-use medios.musica.modulo.{Modulo, Patron, Instrumento}
-use medios.musica.voces
-use medios.musica.voces.{Muestra}
+use comun.bytes
+use comun.mates
+use musica.modulo
+use musica.modulo.{Modulo, Patron, Instrumento}
+use musica.voces
+use musica.voces.{Muestra}
 
 // Lee los MOD del Amiga (ProTracker y sus parientes, con 15 o 31 muestras y de 1 a 99 canales).
 

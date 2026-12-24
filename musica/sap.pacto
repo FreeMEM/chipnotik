@@ -1,12 +1,12 @@
-module medios.musica.sap level 1
+module musica.sap level 1
 
-use medios.bytes
-use medios.maquinas.bus65
-use medios.maquinas.bus65.{Bus}
-use medios.maquinas.mos6502
-use medios.maquinas.mos6502.{Cpu}
-use medios.maquinas.pokey
-use medios.musica.resumen
+use comun.bytes
+use maquinas.bus65
+use maquinas.bus65.{Bus}
+use maquinas.mos6502
+use maquinas.mos6502.{Cpu}
+use maquinas.pokey
+use musica.resumen
 
 // Los ficheros SAP de los Atari de 8 bits: unas líneas de texto con cómo se llama a la música y, detrás, el programa
 // original del juego, que se ejecuta en un 6502 con sus chips POKEY.

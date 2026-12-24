@@ -1,10 +1,10 @@
-module medios.musica.it level 1
+module musica.it level 1
 
-use medios.bytes
-use medios.musica.modulo
-use medios.musica.modulo.{Modulo, Patron, Instrumento, Envolvente}
-use medios.musica.voces
-use medios.musica.voces.{Muestra}
+use comun.bytes
+use musica.modulo
+use musica.modulo.{Modulo, Patron, Instrumento, Envolvente}
+use musica.voces
+use musica.voces.{Muestra}
 
 // Lee los IT de Impulse Tracker. Las celdas son como las de S3M (véase `s3m`).
 

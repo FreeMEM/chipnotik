@@ -1,7 +1,7 @@
-module medios.musica.tfmx level 1
+module musica.tfmx level 1
 
-use medios.bytes
-use medios.maquinas.paula
+use comun.bytes
+use maquinas.paula
 
 // TFMX, el formato de Chris Huelsbeck para el Amiga (Turrican, Apidya, Jim Power…). La partitura, `mdat`, y las muestras,
 // `smpl`, van en dos ficheros; aquí llegan juntos en un TFHD. Tres programas dentro de otro: la lista de pistas elige los

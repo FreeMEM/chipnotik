@@ -1,10 +1,10 @@
-module medios.musica.bgm level 1
+module musica.bgm level 1
 
-use medios.bytes
-use medios.maquinas.ay
-use medios.maquinas.opl
-use medios.maquinas.opll
-use medios.maquinas.scc
+use comun.bytes
+use maquinas.ay
+use maquinas.opl
+use maquinas.opll
+use maquinas.scc
 
 // BGM: las canciones de MuSICA, el programa de música que repartió la revista MSX Magazine en 1990. Diecisiete
 // partituras: nueve para el FM-PAC, o seis y sus tambores, tres para el PSG y cinco para el SCC.

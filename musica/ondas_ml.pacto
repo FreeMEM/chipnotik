@@ -1,6 +1,6 @@
-module medios.musica.ondas_ml level 1
+module musica.ondas_ml level 1
 
-use medios.bytes
+use comun.bytes
 
 // Lo que Musicline Editor le hace a una onda en cada tic: la acerca a otra, la ensancha, la suma con otra, la hace resonar y
 // la filtra. Todas leen y escriben en la misma memoria, `d`, en ondas de 16 a 256 octetos.

@@ -1,12 +1,12 @@
-module medios.musica.sndh level 1
+module musica.sndh level 1
 
-use medios.bytes
-use medios.maquinas.bus_st
-use medios.maquinas.bus_st.{St}
-use medios.maquinas.m68000
-use medios.maquinas.m68000.{Cpu}
-use medios.musica.ice
-use medios.musica.resumen
+use comun.bytes
+use maquinas.bus_st
+use maquinas.bus_st.{St}
+use maquinas.m68000
+use maquinas.m68000.{Cpu}
+use musica.ice
+use musica.resumen
 
 // La música de los Atari ST: los ficheros SNDH llevan el programa original del juego o de la demo, que se ejecuta en un
 // 68000 con su chip YM2149, sus relojes y el sonido por memoria de los STE.

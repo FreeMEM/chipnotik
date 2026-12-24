@@ -1,7 +1,7 @@
-module medios.musica.hipc level 1
+module musica.hipc level 1
 
-use medios.bytes
-use medios.maquinas.paula
+use comun.bytes
+use maquinas.paula
 
 // Las canciones de Amiga de Jochen Hippel: las comprimidas (COSO) y las de siete voces. Las que llevan su programa las
 // toca juegos_amiga.

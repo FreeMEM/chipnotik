@@ -1,12 +1,12 @@
-module medios.maquinas.amigaos level 1
+module maquinas.amigaos level 1
 
-use medios.maquinas.amiga
-use medios.maquinas.amigasonido
-use medios.maquinas.amigasonido.{Pedidos}
-use medios.maquinas.bus_st
-use medios.maquinas.bus_st.{St}
-use medios.maquinas.m68000
-use medios.maquinas.m68000.{Cpu}
+use maquinas.amiga
+use maquinas.amigasonido
+use maquinas.amigasonido.{Pedidos}
+use maquinas.bus_st
+use maquinas.bus_st.{St}
+use maquinas.m68000
+use maquinas.m68000.{Cpu}
 
 // Lo justo del sistema de un Amiga para los programas que se lo piden: reservar memoria, abrir bibliotecas y atender las
 // interrupciones y los relojes. Las rutinas no están escritas en ningún sitio: cuando el procesador llega a la dirección

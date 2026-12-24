@@ -1,8 +1,8 @@
-module medios.musica.graftgold level 1
+module musica.graftgold level 1
 
-use medios.bytes
-use medios.maquinas.ay
-use medios.maquinas.ay.{Ay}
+use comun.bytes
+use maquinas.ay
+use maquinas.ay.{Ay}
 
 // La música de Jason Page para los juegos de Graftgold en Atari ST ("Rainbow Islands", "Paradroid 90", "Simulcra"…).
 //

@@ -1,6 +1,6 @@
-module medios.musica.suntronic level 1
+module musica.suntronic level 1
 
-use medios.bytes
+use comun.bytes
 
 // SunTronic: música de los cracktros de TSM en Amiga. El fichero es el trozo de memoria con el programa que toca y la canción ya
 // colocada en su sitio, sin decir cuál era. Se averigua comparando dónde cree que están las ondas de los instrumentos con dónde

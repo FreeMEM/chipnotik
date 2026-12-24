@@ -1,9 +1,9 @@
-module medios.maquinas.opn level 1
+module maquinas.opn level 1
 
-use medios.mates
-use medios.maquinas.adpcm
-use medios.maquinas.ay
-use medios.maquinas.fm4
+use comun.mates
+use maquinas.adpcm
+use maquinas.ay
+use maquinas.fm4
 
 // Los chips YM2203 (OPN) y YM2608 (OPNA) de los ordenadores japoneses de NEC, PC-88 y PC-98: tres o seis voces de cuatro
 // ondas (`fm4.pacto`), los tres tonos de un AY y, en el segundo, seis tambores y una voz de muestras. Los tambores del

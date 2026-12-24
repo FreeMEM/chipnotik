@@ -1,9 +1,9 @@
-module medios.musica.ym level 1
+module musica.ym level 1
 
-use medios.bytes
-use medios.lha
-use medios.maquinas.ay
-use medios.maquinas.ay.{Ay}
+use comun.bytes
+use comun.lha
+use maquinas.ay
+use maquinas.ay.{Ay}
 
 // Canciones grabadas como los registros del chip en cada cuadro: YM (Atari ST y Amstrad) y VTX (Spectrum).
 //

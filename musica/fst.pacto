@@ -1,10 +1,10 @@
-module medios.musica.fst level 1
+module musica.fst level 1
 
-use medios.bytes
-use medios.maquinas.adpcm
-use medios.maquinas.opl
-use medios.maquinas.opll
-use medios.musica.mbm
+use comun.bytes
+use maquinas.adpcm
+use maquinas.opl
+use maquinas.opll
+use musica.mbm
 
 // FST: FAC SoundTracker, otro programa de música para los MSX. Es la memoria del programa tal cual: 84 dibujos de
 // dieciséis filas y una página con los instrumentos. Suena en el MSX-AUDIO, con nueve voces y muestras, o en el FM-PAC,

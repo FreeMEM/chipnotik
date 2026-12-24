@@ -1,7 +1,7 @@
-module medios.musica.funk level 1
+module musica.funk level 1
 
-use medios.bytes
-use medios.mates
+use comun.bytes
+use comun.mates
 
 // Funktracker, de Jason Nunn, en PC. Como en el 669, un efecto sigue hasta que otro lo para; pero aquí hay dos a la vez en cada
 // canal, uno para la nota y otro para el volumen, y ninguno estorba al otro. Cada canal lleva además su propio eco. Lo que hace

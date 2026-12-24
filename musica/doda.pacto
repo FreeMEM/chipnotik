@@ -1,8 +1,8 @@
-module medios.musica.doda level 1
+module musica.doda level 1
 
-use medios.bytes
-use medios.musica.sndh
-use medios.musica.sndh.{Maquina}
+use comun.bytes
+use musica.sndh
+use musica.sndh.{Maquina}
 
 // La música de Special FX y Ocean en Atari ST: Jonathan Dunn, Keith Tinman y Matthew Cannon. El fichero es el programa del juego
 // tal cual, sacado de la memoria, y no dice ni dónde vivía ni por dónde se entra. Las dos cosas se averiguan por lo que tienen

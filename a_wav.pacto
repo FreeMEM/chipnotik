@@ -1,7 +1,7 @@
-module medios.a_wav level 1
+module a_wav level 1
 
-use medios.musica.cancion
-use medios.musica.fichero
+use musica.cancion
+use musica.fichero
 
 // Convierte una canción en un WAV. Pide por teclado el fichero, los segundos y el nombre del WAV.
 

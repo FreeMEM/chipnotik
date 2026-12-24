@@ -1,7 +1,7 @@
-module medios.musica.voodoo level 1
+module musica.voodoo level 1
 
-use medios.bytes
-use medios.maquinas.paula
+use comun.bytes
+use maquinas.paula
 
 // Voodoo Supreme Synthesizer, de Amiga: cada voz es una lista de órdenes, con vueltas y llamadas. El sonido son ondas de 32
 // octetos que se suman, se cruzan o se van pareciendo a otra, y muestras que se tocan a trozos para que no duren menos al

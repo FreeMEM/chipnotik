@@ -1,8 +1,8 @@
-module medios.musica.magicsynth level 1
+module musica.magicsynth level 1
 
-use medios.bytes
-use medios.maquinas.ay
-use medios.maquinas.ay.{Ay}
+use comun.bytes
+use maquinas.ay
+use maquinas.ay.{Ay}
 
 // Magic Synth 2: el editor de Atari ST de Tao, de Cream (1996). La voz B y la C pueden llevar un reloj que les sube y
 // baja el volumen, como un pulso de SID, y la C además una onda de ocho escalones.

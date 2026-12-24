@@ -1,12 +1,12 @@
-module medios.musica.mgs level 1
+module musica.mgs level 1
 
-use medios.bytes
-use medios.maquinas.ay
-use medios.maquinas.opl
-use medios.maquinas.opll
-use medios.maquinas.scc
-use medios.mates
-use medios.musica.japones
+use comun.bytes
+use maquinas.ay
+use maquinas.opl
+use maquinas.opll
+use maquinas.scc
+use comun.mates
+use musica.japones
 
 // MGS: las canciones de MGSDRV, de Ain, el programa de música más usado en los MSX japoneses. Hasta diecisiete
 // partituras: tres para el PSG, cinco para el SCC y nueve para el FM-PAC, o seis y sus tambores.

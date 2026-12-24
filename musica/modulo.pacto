@@ -1,9 +1,9 @@
-module medios.musica.modulo level 1
+module musica.modulo level 1
 
-use medios.bytes
-use medios.mates
-use medios.musica.voces
-use medios.musica.voces.{Muestra}
+use comun.bytes
+use comun.mates
+use musica.voces
+use musica.voces.{Muestra}
 
 // Un módulo de tracker ya leído, venga de MOD, XM, S3M o IT.
 

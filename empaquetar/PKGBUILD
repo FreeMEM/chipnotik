@@ -1,0 +1,15 @@
+# El paquete de pacman, con lo ya construido en la carpeta de arriba. Se hace con: cd empaquetar && makepkg -f -d
+pkgname=chipnotik
+pkgver=$(cat ../VERSION)
+pkgrel=1
+pkgdesc="Reproductor de música de ordenadores de 8 y 16 bits"
+arch=('x86_64')
+url="https://github.com/FreeMEM/chipnotik"
+license=('MIT OR Apache-2.0')
+depends=('sdl3' 'fluidsynth' 'sqlite' 'freetype2' 'fontconfig' 'systemd-libs')
+optdepends=('soundfont-fluid: instrumentos para los MIDI')
+options=('!debug')
+
+package() {
+    "$startdir/instalar.sh" "$pkgdir"
+}

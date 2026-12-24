@@ -1,10 +1,10 @@
-module medios.musica.s3m level 1
+module musica.s3m level 1
 
-use medios.bytes
-use medios.musica.modulo
-use medios.musica.modulo.{Modulo, Patron, Instrumento}
-use medios.musica.voces
-use medios.musica.voces.{Muestra}
+use comun.bytes
+use musica.modulo
+use musica.modulo.{Modulo, Patron, Instrumento}
+use musica.voces
+use musica.voces.{Muestra}
 
 // Lee los S3M de Scream Tracker 3.
 //

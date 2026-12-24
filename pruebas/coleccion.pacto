@@ -1,6 +1,6 @@
-module medios.pruebas.coleccion level 1
+module pruebas.coleccion level 1
 
-use medios.musica.coleccion
+use musica.coleccion
 use bibliotecas.sqlite.{Fallo}
 
 // Apunta las canciones de la carpeta en su base de datos y las escribe: qué son y cuánto duran.

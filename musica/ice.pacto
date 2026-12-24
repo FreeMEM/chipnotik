@@ -1,6 +1,6 @@
-module medios.musica.ice level 1
+module musica.ice level 1
 
-use medios.bytes
+use comun.bytes
 
 // Pack-Ice 2, el compresor de los Atari ST. Se descomprime del final hacia el principio.
 

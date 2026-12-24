@@ -1,9 +1,9 @@
-module medios.musica.dmf level 1
+module musica.dmf level 1
 
-use medios.bytes
-use medios.mates
-use medios.musica.modulo
-use medios.musica.modulo.{Modulo}
+use comun.bytes
+use comun.mates
+use musica.modulo
+use musica.modulo.{Modulo}
 
 // Lee los DMF de X-Tracker, de PC.
 //

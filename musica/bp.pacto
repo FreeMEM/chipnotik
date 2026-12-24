@@ -1,7 +1,7 @@
-module medios.musica.bp level 1
+module musica.bp level 1
 
-use medios.bytes
-use medios.maquinas.paula
+use comun.bytes
+use maquinas.paula
 
 // SoundMon 2 y 3, de Brian Postma, del Amiga. Un sonido es una muestra o una onda corta con tres listas que la mueven: una
 // el volumen, otra el tono y otra la propia onda, a la que le va dando la vuelta a un trozo.

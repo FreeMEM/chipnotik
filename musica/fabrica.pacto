@@ -1,7 +1,7 @@
-module medios.musica.fabrica level 1
+module musica.fabrica level 1
 
-use medios.bytes
-use medios.maquinas.paula
+use comun.bytes
+use maquinas.paula
 
 // Soundfactory, del Amiga: cada voz es un pequeño programa de órdenes, y los instrumentos van metidos entre ellas. Mientras
 // suenan, los efectos cambian el propio instrumento. Las cuentas son las del programa que las tocaba, tal como lo desmontó

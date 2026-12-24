@@ -1,9 +1,9 @@
-module medios.musica.rarezas level 1
+module musica.rarezas level 1
 
-use medios.bytes
-use medios.musica.modulo
-use medios.musica.modulo.{Modulo}
-use medios.musica.pecera
+use comun.bytes
+use musica.modulo
+use musica.modulo.{Modulo}
+use musica.pecera
 
 // Formatos de PC que usó muy poca gente: el CBA de Chuck Biscuits, el XMF de Astroidea (el de los juegos Imperium Galactica) y el C67
 // de Composer 670, que junta cuatro voces de muestras con las nueve del chip AdLib. La forma de los ficheros es la que describe

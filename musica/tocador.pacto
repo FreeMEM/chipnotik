@@ -1,8 +1,8 @@
-module medios.musica.tocador level 1
+module musica.tocador level 1
 
-use medios.musica.cancion
-use medios.musica.cancion.{Cancion}
-use medios.musica.vueltas
+use musica.cancion
+use musica.cancion.{Cancion}
+use musica.vueltas
 
 // Toca una canción: lleva la cuenta del tiempo, salta a donde se le pida, no deja que el sonido se pase de fuerte y
 // guarda la onda de cada canal para dibujarla.

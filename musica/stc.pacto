@@ -1,8 +1,8 @@
-module medios.musica.stc level 1
+module musica.stc level 1
 
-use medios.bytes
-use medios.maquinas.ay
-use medios.maquinas.ay.{Ay}
+use comun.bytes
+use maquinas.ay
+use maquinas.ay.{Ay}
 
 // Los primeros programas de música del Spectrum 128: Sound Tracker (STC), Pro Tracker 1 (PT1), ASC Sound Master (ASC)
 // y Pro Sound Creator (PSC).

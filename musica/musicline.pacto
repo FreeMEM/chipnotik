@@ -1,8 +1,8 @@
-module medios.musica.musicline level 1
+module musica.musicline level 1
 
-use medios.bytes
-use medios.maquinas.paula
-use medios.musica.ondas_ml
+use comun.bytes
+use maquinas.paula
+use musica.ondas_ml
 
 // Musicline Editor, de Amiga: cuatro voces, u ocho mezcladas. Cada voz lleva su lista de partes y su velocidad. Los
 // instrumentos son muestras u ondas que se transforman en cada tic, y casi todo tiembla, resbala o va y viene por su cuenta.

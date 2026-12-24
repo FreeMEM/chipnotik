@@ -1,8 +1,8 @@
-module medios.musica.stm level 1
+module musica.stm level 1
 
-use medios.bytes
-use medios.musica.modulo
-use medios.musica.modulo.{Modulo}
+use comun.bytes
+use musica.modulo
+use musica.modulo.{Modulo}
 
 // Lee los STM de Scream Tracker 2, el abuelo de los S3M. Se tocan con el mismo motor.
 

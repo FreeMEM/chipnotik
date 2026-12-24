@@ -1,8 +1,8 @@
-module medios.musica.mtm level 1
+module musica.mtm level 1
 
-use medios.bytes
-use medios.musica.modulo
-use medios.musica.modulo.{Modulo}
+use comun.bytes
+use musica.modulo
+use musica.modulo.{Modulo}
 
 // Lee los MTM de MultiTracker y los 669 de Composer 669, dos rastreadores de los primeros PC con tarjeta de sonido.
 

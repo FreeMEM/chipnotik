@@ -1,7 +1,7 @@
-module medios.maquinas.mos6502 level 1
+module maquinas.mos6502 level 1
 
-use medios.maquinas.bus65
-use medios.maquinas.bus65.{Bus}
+use maquinas.bus65
+use maquinas.bus65.{Bus}
 
 // El procesador 6502 (6510 en el Commodore 64), con las órdenes que el fabricante no documentó.
 

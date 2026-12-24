@@ -1,12 +1,12 @@
-module medios.musica.ams level 1
+module musica.ams level 1
 
-use medios.bytes
-use medios.mates
-use medios.musica.dmf
-use medios.musica.mdl
-use medios.musica.modulo
-use medios.musica.modulo.{Modulo, Envolvente}
-use medios.musica.voces
+use comun.bytes
+use comun.mates
+use musica.dmf
+use musica.mdl
+use musica.modulo
+use musica.modulo.{Modulo, Envolvente}
+use musica.voces
 
 // Lee los AMS de Velvet Studio y de su antecesor, Extreme Tracker, de PC.
 //

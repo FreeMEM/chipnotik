@@ -1,7 +1,7 @@
-module medios.musica.ahx level 1
+module musica.ahx level 1
 
-use medios.bytes
-use medios.mates
+use comun.bytes
+use comun.mates
 
 // AHX (y THX), de Dexter y Pink: música de Amiga sin muestras. Cada instrumento es una onda —triángulo, sierra, cuadrada
 // o ruido— que un pequeño programa va cambiando de forma, de tono y de filtro 50 veces por segundo.

@@ -1,7 +1,7 @@
-module medios.musica.d00 level 1
+module musica.d00 level 1
 
-use medios.bytes
-use medios.maquinas.opl
+use comun.bytes
+use maquinas.opl
 
 // Los D00 de EdLib, de Jens-Christian Huus: nueve voces del chip AdLib, cada una con su propia lista de compases.
 

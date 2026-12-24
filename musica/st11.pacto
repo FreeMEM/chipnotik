@@ -1,6 +1,6 @@
-module medios.musica.st11 level 1
+module musica.st11 level 1
 
-use medios.bytes
+use comun.bytes
 
 // Las canciones de Sound Tracker 1.1 sin compilar (ST11): lo que el programa guardaba mientras se escribía la canción,
 // con cada tabla entera en su sitio. Se pasan a STC, que es lo mismo apretado, y se tocan con `stc`.

@@ -1,4 +1,4 @@
-module medios.maquinas.paula level 1
+module maquinas.paula level 1
 
 // Paula, el chip de sonido del Amiga: cada voz lee un trozo de memoria y, al acabarlo, coge el siguiente que le hayan
 // puesto. Aquí puede haber más de cuatro voces, para los que las mezclaban a mano.

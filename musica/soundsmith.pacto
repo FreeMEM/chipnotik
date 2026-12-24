@@ -1,7 +1,7 @@
-module medios.musica.soundsmith level 1
+module musica.soundsmith level 1
 
-use medios.bytes
-use medios.maquinas.ensoniq
+use comun.bytes
+use maquinas.ensoniq
 
 // SoundSmith, de Apple IIGS: catorce pistas sobre el chip Ensoniq, cada una con una pareja de osciladores. La partitura va en un
 // fichero sin extensión y las muestras en otro, con el mismo nombre y `.W`; aquí se juntan. Las reglas son las que describe el

@@ -1,8 +1,8 @@
-module medios.musica.cmf level 1
+module musica.cmf level 1
 
-use medios.bytes
-use medios.maquinas.opl
-use medios.mates
+use comun.bytes
+use maquinas.opl
+use comun.mates
 
 // Los CMF de Creative, los que traía la primera Sound Blaster: notas como las de un MIDI y sus propios instrumentos para el
 // chip AdLib. Nueve voces, o seis y cinco de percusión.

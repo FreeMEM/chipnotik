@@ -1,6 +1,6 @@
-module medios.maquinas.sid level 1
+module maquinas.sid level 1
 
-use medios.mates
+use comun.mates
 
 // El chip de sonido del Commodore 64, en sus dos versiones: 6581 y 8580. Avanza ciclo a ciclo.
 //

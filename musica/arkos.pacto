@@ -1,10 +1,10 @@
-module medios.musica.arkos level 1
+module musica.arkos level 1
 
-use medios.bytes
-use medios.deflate
-use medios.maquinas.ay
-use medios.mates
-use medios.xml
+use comun.bytes
+use comun.deflate
+use maquinas.ay
+use comun.mates
+use comun.xml
 
 // Arkos Tracker 2 y 3: el programa con el que se sigue haciendo música para Amstrad CPC, MSX, Spectrum y Atari ST, de
 // Julien Névo (Targhan). Es el sucesor de Starkos.

@@ -1,10 +1,10 @@
-module medios.musica.mdl level 1
+module musica.mdl level 1
 
-use medios.bytes
-use medios.musica.dmf
-use medios.musica.modulo
-use medios.musica.modulo.{Modulo, Envolvente}
-use medios.musica.voces.{Muestra}
+use comun.bytes
+use musica.dmf
+use musica.modulo
+use musica.modulo.{Modulo, Envolvente}
+use musica.voces.{Muestra}
 
 // Lee los MDL de Digitrakker, de PC.
 //

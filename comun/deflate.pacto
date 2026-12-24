@@ -1,6 +1,6 @@
-module medios.deflate level 1
+module comun.deflate level 1
 
-use medios.bytes
+use comun.bytes
 
 // Descomprime deflate, lo que llevan dentro los ZIP y los gzip (RFC 1951).
 //

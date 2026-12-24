@@ -1,10 +1,10 @@
-module medios.musica.mbm level 1
+module musica.mbm level 1
 
-use medios.bytes
-use medios.maquinas.adpcm
-use medios.maquinas.ay
-use medios.maquinas.opl
-use medios.maquinas.opll
+use comun.bytes
+use maquinas.adpcm
+use maquinas.ay
+use maquinas.opl
+use maquinas.opll
 
 // MBM: MoonBlaster, el programa de música de Remco Schrijvers para los MSX. Nueve canales que suenan en el FM-PAC, en
 // el MSX-AUDIO o en los dos a la vez, más un canal de muestras y los tambores, que pueden ir también en el chip de sonido

@@ -1,7 +1,7 @@
-module medios.maquinas.opm level 1
+module maquinas.opm level 1
 
-use medios.maquinas.fm4
-use medios.mates
+use maquinas.fm4
+use comun.mates
 
 // El chip YM2151 (OPM) del Sharp X68000 y de muchas recreativas: ocho voces, cada una con cuatro ondas que se tuercen
 // unas a otras de ocho maneras (`fm4.pacto`). Lo que tiene este es la nota ya puesta en semitonos, el ruido y la onda lenta.

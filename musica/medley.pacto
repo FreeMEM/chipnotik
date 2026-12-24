@@ -1,8 +1,8 @@
-module medios.musica.medley level 1
+module musica.medley level 1
 
-use medios.bytes
-use medios.maquinas.paula
-use medios.maquinas.paula.{Voz}
+use comun.bytes
+use maquinas.paula
+use maquinas.paula.{Voz}
 
 // Medley, el sintetizador de Paul van der Valk para Amiga, con la música de The Imploder 4. Casi no usa muestras: cada instrumento
 // lee un trozo corto de una onda, o suma dos lecturas de la misma, y cuatro osciladores le mueven la nota, la fuerza y el sitio de

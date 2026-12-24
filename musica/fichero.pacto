@@ -1,22 +1,22 @@
-module medios.musica.fichero level 1
+module musica.fichero level 1
 
-use medios.musica.deli
-use medios.musica.eup
-use medios.musica.fmp
-use medios.musica.hipc
-use medios.musica.hipst
-use medios.musica.infogrames
-use medios.musica.joseph
-use medios.musica.fst
-use medios.musica.loriciel
-use medios.musica.mbm
-use medios.musica.maxtrax
-use medios.musica.mdx
-use medios.musica.midi
-use medios.musica.pokeynoise
-use medios.musica.quartet
-use medios.musica.soundsmith
-use medios.musica.tfmx
+use musica.deli
+use musica.eup
+use musica.fmp
+use musica.hipc
+use musica.hipst
+use musica.infogrames
+use musica.joseph
+use musica.fst
+use musica.loriciel
+use musica.mbm
+use musica.maxtrax
+use musica.mdx
+use musica.midi
+use musica.pokeynoise
+use musica.quartet
+use musica.soundsmith
+use musica.tfmx
 
 // Lee una canción del disco. Casi todas son un fichero; las TFMX, las de Quartet y las de Richard Joseph son dos, la
 // partitura y sus muestras, y algunas de Amiga con programa traen los instrumentos en una carpeta aparte.

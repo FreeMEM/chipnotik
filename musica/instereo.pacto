@@ -1,7 +1,7 @@
-module medios.musica.instereo level 1
+module musica.instereo level 1
 
-use medios.bytes
-use medios.maquinas.paula
+use comun.bytes
+use maquinas.paula
 
 // InStereo! 2.0, de Amiga: muestras y ondas de hasta 256 octetos, con curva de volumen, tres arpegios y una vuelta que pasa
 // a otra parte de la onda. El fichero se lee como lo describe NostalgicPlayer, de Thomas Neumann; lo que hace cada tic, como

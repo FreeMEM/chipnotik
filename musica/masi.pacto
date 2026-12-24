@@ -1,9 +1,9 @@
-module medios.musica.masi level 1
+module musica.masi level 1
 
-use medios.bytes
-use medios.mates
-use medios.musica.modulo
-use medios.musica.modulo.{Modulo}
+use comun.bytes
+use comun.mates
+use musica.modulo
+use musica.modulo.{Modulo}
 
 // La música de los juegos de PC de Epic MegaGames (Jazz Jackrabbit, One Must Fall, Epic Pinball…), en PSM, el formato de su programa
 // MASI. Hay dos: el primero (el de Silverball) y el que lo sustituyó, hecho de trozos con nombre, que puede llevar muchas canciones con

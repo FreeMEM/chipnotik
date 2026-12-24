@@ -1,7 +1,7 @@
-module medios.musica.ftm level 1
+module musica.ftm level 1
 
-use medios.bytes
-use medios.maquinas.paula
+use comun.bytes
+use maquinas.paula
 
 // Face The Music, del Amiga: ocho voces. Un compás son 96 tics, y cada canal es una lista de sucesos con los huecos que hay entre
 // ellos. Además lleva guiones: programas pequeños que cambian el tono, el volumen o el sonido de una voz mientras suena.

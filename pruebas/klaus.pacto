@@ -1,8 +1,8 @@
-module medios.pruebas.klaus level 1
+module pruebas.klaus level 1
 
-use medios.maquinas.bus65
-use medios.maquinas.mos6502
-use medios.maquinas.sid
+use maquinas.bus65
+use maquinas.mos6502
+use maquinas.sid
 
 // Pasa el 6502 por el examen de Klaus Dormann. Acaba bien si se queda parado en la dirección 3469. Pide el fichero.
 

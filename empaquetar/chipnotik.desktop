@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Chipnotik
+Comment=Reproductor de música de ordenadores de 8 y 16 bits
+Exec=chipnotik
+Icon=chipnotik
+Terminal=false
+Categories=AudioVideo;Audio;Player;
+Keywords=chiptune;tracker;mod;sid;retro;
+StartupWMClass=chipnotik

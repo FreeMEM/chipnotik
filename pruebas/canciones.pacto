@@ -1,7 +1,7 @@
-module medios.pruebas.canciones level 1
+module pruebas.canciones level 1
 
-use medios.musica.cancion
-use medios.musica.fichero
+use musica.cancion
+use musica.fichero
 
 // Dice cuántas canciones trae cada fichero de una lista y cuánto dura cada una: lee nombres (dentro de --root) hasta una línea vacía.
 

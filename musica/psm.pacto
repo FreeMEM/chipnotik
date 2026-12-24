@@ -1,8 +1,8 @@
-module medios.musica.psm level 1
+module musica.psm level 1
 
-use medios.bytes
-use medios.maquinas.ay
-use medios.maquinas.ay.{Ay}
+use comun.bytes
+use maquinas.ay
+use maquinas.ay.{Ay}
 
 // Las canciones de Pro Sound Maker (PSM), otro programa de música del Spectrum 128.
 //

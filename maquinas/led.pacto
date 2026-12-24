@@ -1,4 +1,4 @@
-module medios.maquinas.led level 1
+module maquinas.led level 1
 
 // El filtro del Amiga que se enciende a la vez que su luz: quita lo agudo a partir de unos 3090 hercios, para las cuatro voces
 // a la vez. Los números salen de su circuito: dos resistencias de 10 KΩ y condensadores de 6800 y 3900 pF.

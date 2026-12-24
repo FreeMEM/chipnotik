@@ -1,6 +1,6 @@
-module medios.maquinas.fm4 level 1
+module maquinas.fm4 level 1
 
-use medios.mates
+use comun.mates
 
 // Lo que tienen en común los chips de cuatro ondas por voz de Yamaha (YM2151, YM2203, YM2608): cómo se tuercen unas ondas
 // a otras y cómo cambia el volumen de cada una. Trabajan en logaritmos, para no tener que multiplicar. Cómo se mueven por

@@ -1,6 +1,6 @@
-module medios.musica.pokeynoise level 1
+module musica.pokeynoise level 1
 
-use medios.bytes
+use comun.bytes
 
 // PokeyNoise: músicas de juegos de Atari de 8 bits que en su día se oían en un Amiga que imitaba al Atari. Cada una es un
 // programa de Atari que prepara la música y se apunta en el sistema para que la llame en cada cuadro. Al lado, en el icono

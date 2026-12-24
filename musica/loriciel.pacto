@@ -1,8 +1,8 @@
-module medios.musica.loriciel level 1
+module musica.loriciel level 1
 
-use medios.bytes
-use medios.maquinas.paula
-use medios.maquinas.paula.{Voz}
+use comun.bytes
+use maquinas.paula
+use maquinas.paula.{Voz}
 
 // Los últimos juegos de Loriciel (Entity, Bumpy's Arcade Fantasy, Cartoons), en Amiga y Atari ST: la partitura es un MIDI
 // corriente, pero los instrumentos son muestras suyas, en un banco aparte. Como MIDI a secas sonaría con otros que no son.

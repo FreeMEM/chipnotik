@@ -1,10 +1,10 @@
-module medios.musica.zx level 1
+module musica.zx level 1
 
-use medios.bytes
-use medios.maquinas.ay
-use medios.maquinas.ay.{Ay}
-use medios.maquinas.z80
-use medios.maquinas.z80.{Cpu, Bus}
+use comun.bytes
+use maquinas.ay
+use maquinas.ay.{Ay}
+use maquinas.z80
+use maquinas.z80.{Cpu, Bus}
 
 // Ficheros AY (ZXAYEMUL): el programa de música original de un juego de Spectrum o de Amstrad, que se ejecuta tal cual
 // en un Z80 con su chip de sonido.

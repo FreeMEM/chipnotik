@@ -1,19 +1,19 @@
-module medios.musica.kss level 1
+module musica.kss level 1
 
-use medios.bytes
-use medios.maquinas.ay
-use medios.maquinas.ay.{Ay}
-use medios.maquinas.adpcm
-use medios.maquinas.adpcm.{Adpcm}
-use medios.maquinas.opl
-use medios.maquinas.opl.{Opl}
-use medios.maquinas.opll
-use medios.maquinas.opll.{Opll}
-use medios.maquinas.scc
-use medios.maquinas.scc.{Scc}
-use medios.maquinas.z80
-use medios.maquinas.z80.{Cpu, Bus}
-use medios.musica.resumen
+use comun.bytes
+use maquinas.ay
+use maquinas.ay.{Ay}
+use maquinas.adpcm
+use maquinas.adpcm.{Adpcm}
+use maquinas.opl
+use maquinas.opl.{Opl}
+use maquinas.opll
+use maquinas.opll.{Opll}
+use maquinas.scc
+use maquinas.scc.{Scc}
+use maquinas.z80
+use maquinas.z80.{Cpu, Bus}
+use musica.resumen
 
 // Ficheros KSS: el programa de música original de un juego de MSX, que se ejecuta tal cual en un Z80 con el chip de
 // sonido del ordenador (PSG), el SCC de los cartuchos de Konami y las ampliaciones FM-PAC y MSX-AUDIO.

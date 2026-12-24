@@ -1,12 +1,12 @@
-module medios.musica.s98 level 1
+module musica.s98 level 1
 
-use medios.bytes
-use medios.maquinas.ay
-use medios.maquinas.opl
-use medios.maquinas.opll
-use medios.maquinas.opm
-use medios.maquinas.opn
-use medios.musica.japones
+use comun.bytes
+use maquinas.ay
+use maquinas.opl
+use maquinas.opll
+use maquinas.opm
+use maquinas.opn
+use musica.japones
 
 // S98: la grabación de todo lo que un programa escribía en los chips de sonido, con sus esperas. Así se guarda sobre todo la
 // música de los PC-88 y PC-98 de NEC, y la del X1 de Sharp.

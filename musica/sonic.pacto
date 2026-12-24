@@ -1,7 +1,7 @@
-module medios.musica.sonic level 1
+module musica.sonic level 1
 
-use medios.bytes
-use medios.maquinas.paula
+use comun.bytes
+use maquinas.paula
 
 // Sonic Arranger, del Amiga. Además de muestras toca ondas de hasta 128 octetos que va retorciendo mientras suenan, de diecisiete
 // maneras: las vuelve del revés, las gira, las suaviza, las convierte poco a poco en otra... El fichero puede ser el del editor o el

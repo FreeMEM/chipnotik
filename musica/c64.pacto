@@ -1,12 +1,12 @@
-module medios.musica.c64 level 1
+module musica.c64 level 1
 
-use medios.bytes
-use medios.maquinas.bus65
-use medios.maquinas.bus65.{Bus}
-use medios.maquinas.mos6502
-use medios.maquinas.mos6502.{Cpu}
-use medios.maquinas.sid
-use medios.musica.resumen
+use comun.bytes
+use maquinas.bus65
+use maquinas.bus65.{Bus}
+use maquinas.mos6502
+use maquinas.mos6502.{Cpu}
+use maquinas.sid
+use musica.resumen
 
 // Ficheros SID: el programa de música de un juego o una demo de Commodore 64, que corre en su 6510 con su chip.
 

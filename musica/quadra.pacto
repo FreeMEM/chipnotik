@@ -1,9 +1,9 @@
-module medios.musica.quadra level 1
+module musica.quadra level 1
 
-use medios.bytes
-use medios.maquinas.paula
-use medios.mates
-use medios.musica.motor_xm
+use comun.bytes
+use maquinas.paula
+use comun.mates
+use musica.motor_xm
 
 // Quadra Composer, del Amiga: un MOD con patrones de hasta 256 filas y 255 sonidos de hasta 128 KB. Los efectos se llaman igual,
 // pero no hacen lo mismo en los detalles: aquí se siguen los de la rutina que su autor daba con el programa.

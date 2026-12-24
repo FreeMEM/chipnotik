@@ -1,4 +1,4 @@
-module medios.musica.sonoridad level 1
+module musica.sonoridad level 1
 
 // Lo fuerte que se oye una canción, medido como en la radio (EBU R128, ITU-R BS.1770): se realzan los agudos, se quitan los
 // graves muy bajos, y se hace la media de los trozos que no están casi en silencio. Todo a 48000 muestras por segundo.

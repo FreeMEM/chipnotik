@@ -1,4 +1,4 @@
-module medios.musica.resumen level 1
+module musica.resumen level 1
 
 // Un número que resume lo que suena en un instante, para saber si dos instantes de una canción son iguales.
 

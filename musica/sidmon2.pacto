@@ -1,7 +1,7 @@
-module medios.musica.sidmon2 level 1
+module musica.sidmon2 level 1
 
-use medios.bytes
-use medios.maquinas.paula
+use comun.bytes
+use maquinas.paula
 
 // SidMon II, del Amiga. Cada instrumento lleva una lista de ondas que se van turnando, otra de notas y otra de vibrato, y una
 // curva de volumen de las del SID: sube, baja, aguanta y se apaga. Las ondas, además, se pueden ir volviendo del revés octeto a

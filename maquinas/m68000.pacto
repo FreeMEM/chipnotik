@@ -1,7 +1,7 @@
-module medios.maquinas.m68000 level 1
+module maquinas.m68000 level 1
 
-use medios.maquinas.bus_st
-use medios.maquinas.bus_st.{St}
+use maquinas.bus_st
+use maquinas.bus_st.{St}
 
 // El procesador 68000 de los Atari ST y los Amiga. El tiempo sale casi solo: cada acceso a memoria son cuatro ciclos, y
 // se añade lo que algunas órdenes tardan por dentro.

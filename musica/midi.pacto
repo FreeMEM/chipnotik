@@ -1,6 +1,6 @@
-module medios.musica.midi level 1
+module musica.midi level 1
 
-use medios.bytes
+use comun.bytes
 use bibliotecas.sinte
 use bibliotecas.sinte.{Sinte}
 

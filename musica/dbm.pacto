@@ -1,8 +1,8 @@
-module medios.musica.dbm level 1
+module musica.dbm level 1
 
-use medios.bytes
-use medios.musica.modulo
-use medios.musica.modulo.{Modulo, Instrumento, Envolvente}
+use comun.bytes
+use musica.modulo
+use musica.modulo.{Modulo, Instrumento, Envolvente}
 
 // Lee los DBM de Digi Booster Pro, un rastreador de los últimos Amiga con muchos canales, curvas dos efectos
 // por celda y eco.

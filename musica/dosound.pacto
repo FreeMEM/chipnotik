@@ -1,8 +1,8 @@
-module medios.musica.dosound level 1
+module musica.dosound level 1
 
-use medios.bytes
-use medios.maquinas.ay
-use medios.maquinas.ay.{Ay}
+use comun.bytes
+use maquinas.ay
+use maquinas.ay.{Ay}
 
 // Canciones para "DoSound", la función del sistema del Atari ST que va escribiendo en el chip de sonido lo que le dice una
 // lista: registros con su valor, esperas y rampas. Las hacía, entre otros, el programa Synth Samples IV.

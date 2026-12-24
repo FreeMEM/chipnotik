@@ -1,8 +1,8 @@
-module medios.musica.victracker level 1
+module musica.victracker level 1
 
-use medios.bytes
-use medios.maquinas.vic
-use medios.maquinas.vic.{Vic}
+use comun.bytes
+use maquinas.vic
+use maquinas.vic.{Vic}
 
 // VIC-TRACKER 2, de Daniel Kahlin, para el Commodore VIC-20. El formato y lo que hace cada orden salen de su
 // documentación y de su programa, que publicó con licencia BSD: http://www.kahlin.net/daniel/victracker/

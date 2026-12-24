@@ -1,7 +1,7 @@
-module medios.maquinas.amiga level 1
+module maquinas.amiga level 1
 
-use medios.maquinas.paula
-use medios.maquinas.paula.{Voz}
+use maquinas.paula
+use maquinas.paula.{Voz}
 
 // Los chips de un Amiga que tocan la música, vistos como los ve un programa: los registros de sonido de Paula, sus avisos y
 // los relojes de los dos CIA. La memoria la pone el bus.

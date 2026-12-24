@@ -1,16 +1,16 @@
-module medios.musica.juegos_amiga level 1
+module musica.juegos_amiga level 1
 
-use medios.bytes
-use medios.maquinas.amiga
-use medios.musica.sndh.{Encargo}
-use medios.maquinas.amigaos
-use medios.maquinas.amigasonido
-use medios.maquinas.amigaos.{Sistema}
-use medios.maquinas.bus_st
-use medios.maquinas.bus_st.{St}
-use medios.maquinas.m68000
-use medios.maquinas.m68000.{Cpu}
-use medios.musica.resumen
+use comun.bytes
+use maquinas.amiga
+use musica.sndh.{Encargo}
+use maquinas.amigaos
+use maquinas.amigasonido
+use maquinas.amigaos.{Sistema}
+use maquinas.bus_st
+use maquinas.bus_st.{St}
+use maquinas.m68000
+use maquinas.m68000.{Cpu}
+use musica.resumen
 
 // La música de los juegos de Amiga que lleva dentro el programa que la toca, sacado del juego: se ejecuta en un 68000 con
 // Paula. Cada autor tenía el suyo, y lo único que hay que saber de él es por dónde se entra.

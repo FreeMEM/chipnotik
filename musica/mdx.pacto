@@ -1,7 +1,7 @@
-module medios.musica.mdx level 1
+module musica.mdx level 1
 
-use medios.bytes
-use medios.maquinas.opm
+use comun.bytes
+use maquinas.opm
 
 // Las canciones del Sharp X68000 (MDX), un ordenador japonés de 1987: ocho voces del chip YM2151 y muestras apretadas a
 // medio byte, una a la vez o, con el programa PCM8, hasta ocho. Las muestras van aparte, en un fichero PDX que comparten

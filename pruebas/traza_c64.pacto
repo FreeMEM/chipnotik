@@ -1,8 +1,8 @@
-module medios.pruebas.traza_c64 level 1
+module pruebas.traza_c64 level 1
 
-use medios.musica.c64
-use medios.maquinas.bus65
-use medios.maquinas.mos6502
+use musica.c64
+use maquinas.bus65
+use maquinas.mos6502
 
 // Escribe las órdenes que ejecuta un SID entre dos ciclos: para averiguar por qué una canción no suena.
 // Pide el fichero, el ciclo en el que empieza y el ciclo en el que acaba.

@@ -1,7 +1,7 @@
-module medios.musica.beepola level 1
+module musica.beepola level 1
 
-use medios.bytes
-use medios.maquinas.altavoz
+use comun.bytes
+use maquinas.altavoz
 
 // Beepola: la música de un solo bit del Spectrum de 48K, que no tenía chip de sonido. El procesador mueve el altavoz a mano y
 // saca dos voces a la vez turnándolas muy deprisa o estrechando los golpes. Cada canción dice para qué rutina se escribió, y

@@ -1,8 +1,8 @@
-module medios.musica.puma level 1
+module musica.puma level 1
 
-use medios.bytes
-use medios.maquinas.paula
-use medios.musica.fc
+use comun.bytes
+use maquinas.paula
+use musica.fc
 
 // Pumatracker, del Amiga: cada nota arranca dos guiones, uno para el volumen y la onda y otro para el tono, que avanzan cincuenta
 // veces por segundo. Un patrón es una lista de sucesos, y cada uno dice cuántas filas dura.

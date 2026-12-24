@@ -1,8 +1,8 @@
-module medios.musica.fmp level 1
+module musica.fmp level 1
 
-use medios.bytes
-use medios.maquinas.opn
-use medios.musica.japones
+use comun.bytes
+use maquinas.opn
+use musica.japones
 
 // FMP: el programa de Guu para los PC-98. Cada canción lleva sus voces y hasta catorce partituras, y puede usar dos
 // ficheros de muestras: uno para la voz de muestras del chip y otro para PPZ8, que toca hasta tres más por programa.

@@ -1,8 +1,8 @@
-module medios.musica.chipmon level 1
+module musica.chipmon level 1
 
-use medios.bytes
-use medios.maquinas.ay
-use medios.maquinas.ay.{Ay}
+use comun.bytes
+use maquinas.ay
+use maquinas.ay.{Ay}
 
 // ChipMon 2, el programa de música de Atari ST del grupo SyNeRgY.
 //

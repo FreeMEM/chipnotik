@@ -1,8 +1,8 @@
-module medios.musica.far level 1
+module musica.far level 1
 
-use medios.bytes
-use medios.musica.modulo
-use medios.musica.modulo.{Modulo}
+use comun.bytes
+use musica.modulo
+use musica.modulo.{Modulo}
 
 // Lee los FAR de Farandole Composer, un rastreador de PC de dieciséis canales para la Gravis Ultrasound.
 

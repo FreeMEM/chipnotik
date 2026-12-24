@@ -1,9 +1,9 @@
-module medios.maquinas.amigasonido level 1
+module maquinas.amigasonido level 1
 
-use medios.maquinas.amiga
-use medios.maquinas.bus_st
-use medios.maquinas.bus_st.{St}
-use medios.maquinas.m68000
+use maquinas.amiga
+use maquinas.bus_st
+use maquinas.bus_st.{St}
+use maquinas.m68000
 
 // El sonido del Amiga pedido al sistema (audio.device) en vez de a los chips: cada petición es un trozo de memoria, con qué
 // tocar y cuántas veces, que se pone a la cola de una voz y, al acabar, vuelve al buzón de quien la mandó.

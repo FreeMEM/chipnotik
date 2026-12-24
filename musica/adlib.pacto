@@ -1,12 +1,12 @@
-module medios.musica.adlib level 1
+module musica.adlib level 1
 
-use medios.bytes
-use medios.maquinas.opl
-use medios.musica.cmf
-use medios.musica.d00
-use medios.musica.hsc
-use medios.musica.opl_crudo
-use medios.musica.rad
+use comun.bytes
+use maquinas.opl
+use musica.cmf
+use musica.d00
+use musica.hsc
+use musica.opl_crudo
+use musica.rad
 
 // Las canciones escritas para el chip AdLib y nada más: su ritmo y su sonido.
 

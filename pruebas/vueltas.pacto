@@ -1,8 +1,8 @@
-module medios.pruebas.vueltas level 1
+module pruebas.vueltas level 1
 
-use medios.musica.fichero
+use musica.fichero
 use bibliotecas.sdl
-use medios.musica.vueltas
+use musica.vueltas
 
 // Averigua cuánto duran las canciones que no lo dicen. Lee nombres de fichero (dentro de --root) hasta una línea vacía y
 // escribe, por cada uno, las milésimas que dura, si da vueltas y lo que ha tardado en saberlo.

@@ -1,7 +1,7 @@
-module medios.musica.sctrl level 1
+module musica.sctrl level 1
 
-use medios.bytes
-use medios.maquinas.paula
+use comun.bytes
+use maquinas.paula
 
 // Sound Control, de Holger Gehrmann para el Amiga: cuatro voces y una quinta que solo cambia el tono de las demás. Hasta la
 // versión 3.2 los instrumentos son muestras; desde la 4.0, cada uno lleva además un pequeño programa y un volumen que sube y

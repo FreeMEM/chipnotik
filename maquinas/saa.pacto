@@ -1,4 +1,4 @@
-module medios.maquinas.saa level 1
+module maquinas.saa level 1
 
 // El chip SAA1099 de Philips, el del SAM Coupé: seis voces en estéreo, dos ruidos y dos curvas de volumen.
 

@@ -1,4 +1,4 @@
-module medios.maquinas.scc level 1
+module maquinas.scc level 1
 
 // El chip SCC que Konami metía en sus cartuchos de MSX: cinco voces, cada una con una onda dibujada de 32 puntos.
 

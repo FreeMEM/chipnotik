@@ -1,9 +1,9 @@
-module medios.musica.primos level 1
+module musica.primos level 1
 
-use medios.bytes
-use medios.musica.mod
-use medios.musica.modulo
-use medios.musica.modulo.{Modulo}
+use comun.bytes
+use musica.mod
+use musica.modulo
+use musica.modulo.{Modulo}
 
 // Parientes del MOD en el Amiga: Digi Booster (ocho canales), SoundFX y Game Music Creator. Guardan las notas como él,
 // en periodos, y cambian el orden de las cosas y el número de los efectos.

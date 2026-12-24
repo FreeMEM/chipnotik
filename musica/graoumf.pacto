@@ -1,10 +1,10 @@
-module medios.musica.graoumf level 1
+module musica.graoumf level 1
 
-use medios.bytes
-use medios.mates
-use medios.musica.modulo
-use medios.musica.voces
-use medios.musica.voces.{Voz}
+use comun.bytes
+use comun.mates
+use musica.modulo
+use musica.voces
+use musica.voces.{Voz}
 
 // Graoumf Tracker, del Atari Falcon, y Graoumf Tracker 2, que luego pasó a Windows. Las órdenes y sus cuentas son las que explican el
 // manual y el código de su autor, Laurent de Soras; la forma de los ficheros más viejos, la que describe OpenMPT. No se tocan

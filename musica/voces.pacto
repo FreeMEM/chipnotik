@@ -1,6 +1,6 @@
-module medios.musica.voces level 1
+module musica.voces level 1
 
-use medios.mates
+use comun.mates
 
 // El mezclador de los trackers: cada voz lee una muestra a su velocidad y se suma a la salida estéreo.
 

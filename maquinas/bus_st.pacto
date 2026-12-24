@@ -1,10 +1,10 @@
-module medios.maquinas.bus_st level 1
+module maquinas.bus_st level 1
 
-use medios.maquinas.amiga
-use medios.maquinas.amiga.{Amiga}
-use medios.maquinas.ay
-use medios.maquinas.ay.{Ay}
-use medios.maquinas.paula
+use maquinas.amiga
+use maquinas.amiga.{Amiga}
+use maquinas.ay
+use maquinas.ay.{Ay}
+use maquinas.paula
 
 // Lo que rodea al procesador en un Atari ST: memoria, el chip de sonido YM2149, los cuatro relojes del MFP y el sonido por
 // memoria de los STE. Cada acceso a memoria son cuatro ciclos, que se cuentan aquí.

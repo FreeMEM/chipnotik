@@ -1,9 +1,9 @@
-module medios.musica.ssd level 1
+module musica.ssd level 1
 
-use medios.bytes
-use medios.mates
-use medios.maquinas.ay
-use medios.maquinas.ay.{Ay}
+use comun.bytes
+use comun.mates
+use maquinas.ay
+use maquinas.ay.{Ay}
 
 // SidSound Designer: el editor de Atari ST de Animal Mine (1993) que sacaba voces de SID del chip YM en los tres canales.
 //

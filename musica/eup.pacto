@@ -1,9 +1,9 @@
-module medios.musica.eup level 1
+module musica.eup level 1
 
-use medios.bytes
-use medios.maquinas.opn
-use medios.mates
-use medios.musica.japones
+use comun.bytes
+use maquinas.opn
+use comun.mates
+use musica.japones
 
 // EUP: Euphony, el programa de música de los FM Towns de Fujitsu. La canción es una lista de notas y órdenes para
 // dieciséis canales; seis voces de cuatro ondas (YM2612) y ocho de muestras (RF5C68) se reparten entre ellos. Los

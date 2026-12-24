@@ -1,7 +1,7 @@
-module medios.musica.opl_crudo level 1
+module musica.opl_crudo level 1
 
-use medios.bytes
-use medios.maquinas.opl
+use comun.bytes
+use maquinas.opl
 
 // Los RAW de RdosPlay: lo que un juego de PC mandaba a la tarjeta AdLib, grabado registro a registro con sus esperas.
 

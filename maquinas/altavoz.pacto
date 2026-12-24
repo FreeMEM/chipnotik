@@ -1,6 +1,6 @@
-module medios.maquinas.altavoz level 1
+module maquinas.altavoz level 1
 
-use medios.mates
+use comun.mates
 
 // El altavoz del Spectrum: un solo bit, empujado o suelto, que los programas mueven contando los ciclos del procesador. Aquí se
 // le dice cuántos ciclos pasa en cada postura, y de ahí salen las muestras. Se calculan cuatro por cada una que se oye y luego se

@@ -1,10 +1,10 @@
-module medios.musica.dtm level 1
+module musica.dtm level 1
 
-use medios.bytes
-use medios.mates
-use medios.musica.mod
-use medios.musica.modulo
-use medios.musica.modulo.{Modulo}
+use comun.bytes
+use comun.mates
+use musica.mod
+use musica.modulo
+use musica.modulo.{Modulo}
 
 // Lee los DTM de Digital Tracker, un rastreador del Atari ST y el Falcon con hasta 32 canales.
 

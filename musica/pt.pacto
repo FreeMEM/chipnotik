@@ -1,8 +1,8 @@
-module medios.musica.pt level 1
+module musica.pt level 1
 
-use medios.bytes
-use medios.maquinas.ay
-use medios.maquinas.ay.{Ay}
+use comun.bytes
+use maquinas.ay
+use maquinas.ay.{Ay}
 
 // Los programas de música del Spectrum 128: Pro Tracker 3 y 2, y Sound Tracker Pro.
 //

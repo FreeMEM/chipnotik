@@ -1,8 +1,8 @@
-module medios.musica.musixx level 1
+module musica.musixx level 1
 
-use medios.bytes
-use medios.maquinas.scc
-use medios.maquinas.scc.{Scc}
+use comun.bytes
+use maquinas.scc
+use maquinas.scc.{Scc}
 
 // SCC-Musixx, de Tyfoon, para MSX con el chip SCC de Konami. No hay papel del formato: sale de leer la rutina que tocaba
 // estas canciones (M. Spoor) y el código de RoboPlay.

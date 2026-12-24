@@ -1,10 +1,10 @@
-module medios.musica.desorden level 1
+module musica.desorden level 1
 
-use medios.bytes
-use medios.musica.modulo
-use medios.musica.modulo.{Modulo, Envolvente}
-use medios.musica.pecera
-use medios.mates
+use comun.bytes
+use musica.modulo
+use musica.modulo.{Modulo, Envolvente}
+use musica.pecera
+use comun.mates
 
 // Tres formatos de PC más: el PLM de Disorder Tracker 2, el 667 de Composer 667, que solo usa el chip AdLib, y el RTM de Real
 // Tracker 2. La forma de los ficheros es la que describe libopenmpt.

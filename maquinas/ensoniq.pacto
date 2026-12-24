@@ -1,6 +1,6 @@
-module medios.maquinas.ensoniq level 1
+module maquinas.ensoniq level 1
 
-use medios.bytes
+use comun.bytes
 
 // El Ensoniq 5503 del Apple IIGS: 32 osciladores que leen muestras de una memoria propia de 64 KB. Van por parejas, y uno puede
 // dar el relevo al otro. Un cero en las muestras los para. Las reglas son las que documenta el emulador MAME.

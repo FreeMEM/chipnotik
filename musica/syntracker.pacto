@@ -1,7 +1,7 @@
-module medios.musica.syntracker level 1
+module musica.syntracker level 1
 
-use medios.bytes
-use medios.maquinas.paula
+use comun.bytes
+use maquinas.paula
 
 // SynTracker, de Amiga: 16 instrumentos de onda dibujada, de 32 octetos cada una, y 16 muestras. Las ondas se mezclan con
 // otra que va corriendo por encima y se van alisando. Las reglas son las que describe NostalgicPlayer, de Thomas Neumann.

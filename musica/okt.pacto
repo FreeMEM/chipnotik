@@ -1,8 +1,8 @@
-module medios.musica.okt level 1
+module musica.okt level 1
 
-use medios.bytes
-use medios.musica.modulo
-use medios.musica.modulo.{Modulo}
+use comun.bytes
+use musica.modulo
+use musica.modulo.{Modulo}
 
 // Lee los OKT de Oktalyzer, el primer rastreador del Amiga con ocho canales.
 

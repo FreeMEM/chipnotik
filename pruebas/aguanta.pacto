@@ -1,7 +1,7 @@
-module medios.pruebas.aguanta level 1
+module pruebas.aguanta level 1
 
-use medios.musica.cancion
-use medios.musica.fichero
+use musica.cancion
+use musica.fichero
 
 // Abre cada canción de una lista y toca de verdad sus primeros segundos, sin guardarlos. Sirve para ver si un fichero,
 // sano o estropeado, hace caer al reproductor: lee nombres de fichero (dentro de --root) hasta una línea vacía.

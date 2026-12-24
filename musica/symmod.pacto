@@ -1,7 +1,7 @@
-module medios.musica.symmod level 1
+module musica.symmod level 1
 
-use medios.bytes
-use medios.mates
+use comun.bytes
+use comun.mates
 
 // El fichero de Symphonie, el programa de Patrick Meng para el Amiga: sus trozos, sus muestras y lo que cada
 // instrumento les hace al cargar (del revés, filtros, mezclas de otros, bucles). Lo toca symphonie.pacto.

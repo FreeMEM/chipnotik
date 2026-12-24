@@ -1,11 +1,11 @@
-module medios.musica.motor_it level 1
+module musica.motor_it level 1
 
-use medios.maquinas.opl
-use medios.mates
-use medios.musica.modulo
-use medios.musica.modulo.{Modulo, Envolvente}
-use medios.musica.voces
-use medios.musica.voces.{Voz}
+use maquinas.opl
+use comun.mates
+use musica.modulo
+use musica.modulo.{Modulo, Envolvente}
+use musica.voces
+use musica.voces.{Voz}
 
 // Toca S3M e IT, como Scream Tracker 3 e Impulse Tracker 2.
 //

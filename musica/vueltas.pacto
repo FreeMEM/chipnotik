@@ -1,7 +1,7 @@
-module medios.musica.vueltas level 1
+module musica.vueltas level 1
 
-use medios.musica.cancion
-use medios.musica.cancion.{Cancion}
+use musica.cancion
+use musica.cancion.{Cancion}
 
 // Cuánto dura una canción que no lo dice. Las de C64, MSX y Atari son programas que tocan sin fin: aquí se sigue el programa sin
 // hacer el sonido, se apunta qué notas suenan en cada llamada, y se busca desde dónde se repite todo.

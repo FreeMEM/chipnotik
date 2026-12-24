@@ -1,8 +1,8 @@
-module medios.musica.instereo1 level 1
+module musica.instereo1 level 1
 
-use medios.bytes
-use medios.maquinas.paula
-use medios.musica.instereo
+use comun.bytes
+use maquinas.paula
+use musica.instereo
 
 // La primera versión de InStereo!, de Amiga. Sus ondas cambian dándole la vuelta a un trozo, más o menos largo en cada tic.
 // El fichero se lee como lo describe NostalgicPlayer, de Thomas Neumann; lo que hace cada tic, como el programa original.

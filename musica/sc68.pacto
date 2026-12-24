@@ -1,8 +1,8 @@
-module medios.musica.sc68 level 1
+module musica.sc68 level 1
 
-use medios.bytes
-use medios.musica.hipst
-use medios.musica.sndh.{Encargo}
+use comun.bytes
+use musica.hipst
+use musica.sndh.{Encargo}
 
 // SC68: discos con varias canciones de Atari ST, cada una con el programa que la toca, como en SNDH. Algunas solo traen
 // los datos y dicen el nombre del programa: esas se tocan cuando son de un formato que ya se conoce o cuando el programa

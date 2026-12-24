@@ -1,9 +1,9 @@
-module medios.musica.coleccion level 1
+module musica.coleccion level 1
 
-use medios.llano
-use medios.musica.cancion
-use medios.musica.fichero
-use medios.musica.vueltas.{Dura}
+use comun.llano
+use musica.cancion
+use musica.fichero
+use musica.vueltas.{Dura}
 use bibliotecas.sqlite
 use bibliotecas.sqlite.{Dato, Db, Fallo}
 
@@ -232,10 +232,18 @@ pub fn una(db: ref Db, ruta: ref Text) -> Result[List[Ficha], Fallo] effects { e
     Ok(l)
 }
 
+/// ¿Acaba como la música, los vídeos y las fotos de ahora? No se abren: no son de aquí y pueden ocupar mucho.
+fn es_ajeno(ruta: ref Text) -> Bool effects { alloc } {
+    let mut fin = "";
+    for t in ruta.split(".") { fin = t.copy(); }
+    let ajenos: List[Text] = ["FLAC", "MP3", "OGG", "OPUS", "M4A", "AAC", "WAV", "WMA", "APE", "MKV", "MP4", "AVI", "MOV", "WEBM", "ISO", "JPG", "JPEG", "PNG", "PDF"];
+    ajenos.contains(fin.to_upper())
+}
+
 /// Los ficheros de la carpeta que no están entre los apuntados.
 pub fn nuevas(leer: ref Key[FsRead], sabidas: ref List[Text]) -> List[Text] effects { alloc, fs.read } {
     let mut l: List[Text] = [];
-    for r in recorre(ref leer) { if not sabidas.contains(r) and not r.starts_with("coleccion.db") { l.push(r.copy()); } }
+    for r in recorre(ref leer) { if not sabidas.contains(r) and not r.starts_with("coleccion.db") and not es_ajeno(ref r) { l.push(r.copy()); } }
     l
 }
 

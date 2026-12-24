@@ -1,8 +1,8 @@
-module medios.musica.fxm level 1
+module musica.fxm level 1
 
-use medios.bytes
-use medios.maquinas.ay
-use medios.maquinas.ay.{Ay}
+use comun.bytes
+use maquinas.ay
+use maquinas.ay.{Ay}
 
 // Las canciones de FXM: el lenguaje de música para el Spectrum 128 que escribió Fuxoft (František Fuka).
 //

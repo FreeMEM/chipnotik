@@ -1,4 +1,4 @@
-module medios.maquinas.z80 level 1
+module maquinas.z80 level 1
 
 // El procesador Z80: Spectrum, Amstrad CPC y MSX. Todas sus órdenes, también las que el fabricante no documentó.
 

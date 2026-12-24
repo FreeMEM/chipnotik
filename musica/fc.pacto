@@ -1,7 +1,7 @@
-module medios.musica.fc level 1
+module musica.fc level 1
 
-use medios.bytes
-use medios.maquinas.paula
+use comun.bytes
+use maquinas.paula
 
 // Future Composer 1.0 a 1.4, del Amiga: cada nota arranca dos listas de órdenes, una para el volumen y otra para el tono y
 // la onda, que avanzan cincuenta veces por segundo.

@@ -1,13 +1,13 @@
-module medios.pruebas.listas level 1
+module pruebas.listas level 1
 
 use bibliotecas.sdl
 use bibliotecas.sdl.{Evento, Tecla, Sonido}
 use bibliotecas.sqlite.{Db}
-use medios.ventana.lienzo
-use medios.ventana.retro
-use medios.ventana.retro.{App}
-use medios.ventana.estilo
-use medios.ventana.estilo.{Letras}
+use ventana.lienzo
+use ventana.retro
+use ventana.retro.{App}
+use ventana.estilo
+use ventana.estilo.{Letras}
 
 // Prueba las listas propias como lo haría una persona, a teclazos, en una carpeta con al menos tres canciones. Deja una
 // foto de la ventana en foto.bmp. Con SDL_VIDEODRIVER=dummy y SDL_AUDIODRIVER=dummy ni se ve ni se oye.

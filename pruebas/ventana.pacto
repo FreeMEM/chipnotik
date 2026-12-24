@@ -1,10 +1,10 @@
-module medios.pruebas.ventana level 1
+module pruebas.ventana level 1
 
 use bibliotecas.sdl
 use bibliotecas.sdl.{Evento, Tecla}
-use medios.ventana.lienzo
-use medios.ventana.retro
-use medios.ventana.estilo
+use ventana.lienzo
+use ventana.retro
+use ventana.estilo
 
 // Maneja el reproductor sin persona delante: busca lo que se le pide, lo toca unos segundos y guarda la ventana en foto.bmp.
 // Con SDL_VIDEODRIVER=dummy y SDL_AUDIODRIVER=dummy ni se ve ni se oye.

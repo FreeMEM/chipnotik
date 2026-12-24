@@ -1,8 +1,8 @@
-module medios.musica.tao_hubbard level 1
+module musica.tao_hubbard level 1
 
-use medios.bytes
-use medios.maquinas.ay
-use medios.maquinas.ay.{Ay}
+use comun.bytes
+use maquinas.ay
+use maquinas.ay.{Ay}
 
 // Las canciones de Rob Hubbard para Commodore 64 que Tao, de Cream, pasó al Atari ST con voces de SID.
 //

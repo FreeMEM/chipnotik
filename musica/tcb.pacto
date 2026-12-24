@@ -1,8 +1,8 @@
-module medios.musica.tcb level 1
+module musica.tcb level 1
 
-use medios.bytes
-use medios.musica.modulo
-use medios.musica.modulo.{Modulo}
+use comun.bytes
+use musica.modulo
+use musica.modulo.{Modulo}
 
 // Lee los de TCB Tracker, del Atari ST: cuatro voces, 16 instrumentos y dos octetos por celda. Las reglas son las que
 // describe OpenMPT.

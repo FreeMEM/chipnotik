@@ -1,12 +1,12 @@
-module medios.musica.motor_xm level 1
+module musica.motor_xm level 1
 
-use medios.mates
-use medios.musica.modulo
-use medios.musica.modulo.{Modulo, Envolvente}
-use medios.musica.voces
-use medios.musica.eco
-use medios.musica.eco.{Eco}
-use medios.musica.voces.{Voz}
+use comun.mates
+use musica.modulo
+use musica.modulo.{Modulo, Envolvente}
+use musica.voces
+use musica.eco
+use musica.eco.{Eco}
+use musica.voces.{Voz}
 
 // Toca MOD y XM: en cada tic decide el tono y el volumen de cada canal, como ProTracker y FastTracker 2.
 //

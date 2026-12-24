@@ -1,8 +1,8 @@
-module medios.musica.cybertracker level 1
+module musica.cybertracker level 1
 
-use medios.bytes
-use medios.maquinas.sid
-use medios.maquinas.sid.{Sid}
+use comun.bytes
+use maquinas.sid
+use maquinas.sid.{Sid}
 
 // CyberTracker, de CyberBrain (No Name, 2001), para Commodore 64. Cada instrumento son ocho envolventes hechas con puntos:
 // volumen, onda, ancho del pulso, paso del filtro, corte, resonancia, tono y cómo se toma el tono. El orden de las tablas

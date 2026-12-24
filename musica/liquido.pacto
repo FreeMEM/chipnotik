@@ -1,9 +1,9 @@
-module medios.musica.liquido level 1
+module musica.liquido level 1
 
-use medios.bytes
-use medios.musica.modulo
-use medios.musica.modulo.{Modulo}
-use medios.musica.pecera
+use comun.bytes
+use musica.modulo
+use musica.modulo.{Modulo}
+use musica.pecera
 
 // Liquid Tracker, de PC, con sus dos formatos: el LIQ, que explica su autor, y el NO de antes, que explica libxmp. Suena con el
 // motor de Scream Tracker, al que imita: los mismos efectos con otras letras.
