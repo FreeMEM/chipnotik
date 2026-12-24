@@ -1,0 +1,169 @@
+module musica.fashion level 1
+
+use comun.bytes
+use maquinas.paula
+
+// Fashion Tracker (Amiga), de Richard van de Veen. La canción se guardaba como un programa con todo dentro. Aquí no se ejecuta: se buscan
+// en su código las direcciones de las tablas y se toca desde ellas. Trozos de 64 filas, cuatro voces y una sola orden, el arpegio.
+//
+// Las reglas salen de nuade (licencia MIT), leído como documentación.
+
+pub type Voz { chip: paula.Voz, tono: U32, ficha: U64 }
+
+pub type Fashion {
+    d: List[U8],
+    base: U64,
+    largos: U64,
+    sitios: U64,
+    vueltas: U64,
+    fichas: U64,
+    trozos: U64,
+    orden: U64,
+    puestos: U64,
+    puesto: U64,
+    trozo: U64,
+    fila: U64,
+    tic: U32,
+    voces: List[Voz],
+    salida: F64,
+    falta: F64,
+    acabada: Bool,
+}
+
+fn uno(d: ref List[U8], p: U64) -> U32 { let n: U32 = bytes.u8(ref d, p); n }
+fn dos(d: ref List[U8], p: U64) -> U64 { let n: U64 = bytes.u16b(ref d, p); n }
+fn cuatro(d: ref List[U8], p: U64) -> U64 { let n: U64 = bytes.u32b(ref d, p); n }
+
+/// ¿Es una canción de Fashion Tracker?
+pub fn es(d: ref List[U8]) -> Bool {
+    d.len() >= 1000 and d.len() < 8000000 and cuatro(ref d, 0) == 0x13fc0040 and cuatro(ref d, 8) == 0x4e710439 and dos(ref d, 12) == 1
+        and cuatro(ref d, 18) == 0x66f44e75 and cuatro(ref d, 22) == 0x48e7fffe
+}
+
+/// El sitio del fichero que corresponde a una dirección del programa.
+fn sitio(base: U64, donde: U64) -> U64 { donde + 4294967296 - base & 4294967295 }
+
+/// Prepara la canción para sonar a `salida` instantes por segundo.
+pub fn monta(d: ref List[U8], salida: U32) -> Option[Fashion] effects { alloc } {
+    if not es(ref d) { return None; }
+    let mut i: U64 = 0;
+    while i < 1000 and dos(ref d, i) != 0x2379 { i += 2; }
+    if i < 4 or i >= 1000 { return None; }
+    let base = cuatro(ref d, i - 4);
+    let mut x = Fashion {
+        d: d.copy(), base: base, largos: 0, sitios: 0, vueltas: 0, fichas: 0, trozos: 0, orden: 0, puestos: 0, puesto: 0, trozo: 0, fila: 64,
+        tic: 5, voces: [], salida: salida.to_f64(), falta: 0.0, acabada: false,
+    };
+    // Cada tabla se reconoce por la instrucción que la usa, y cada una tiene que salir una sola vez.
+    let mut tablas: U64 = 0;
+    let mut dibujos: U64 = 0;
+    let mut listas: U64 = 0;
+    i = 0;
+    while i < 1000 {
+        if dos(ref d, i) == 0x23d1 and i >= 30 {
+            x.largos = sitio(base, cuatro(ref d, i + 8));
+            x.sitios = sitio(base, cuatro(ref d, i - 6));
+            x.vueltas = sitio(base, cuatro(ref d, i + 24));
+            x.fichas = sitio(base, cuatro(ref d, i - 30));
+            tablas += 1;
+        } else {
+            let k = cuatro(ref d, i);
+            if k == 0xc0fc0400 { x.trozos = sitio(base, cuatro(ref d, i + 6)); dibujos += 1; }
+            if k == 0x0c790400 { x.orden = sitio(base, cuatro(ref d, i + 12)); x.puestos = cuatro(ref d, i + 34); listas += 1; }
+        }
+        i += 2;
+    }
+    if tablas != 1 or dibujos != 1 or listas != 1 or x.puestos == 0 or x.puestos > 4096 { return None; }
+    if x.orden >= d.len() or x.trozos >= d.len() or x.fichas >= d.len() or x.sitios >= d.len() { return None; }
+    for v in 0..4 {
+        let _v = v;
+        x.voces.push(Voz { chip: paula.nueva(), tono: 0, ficha: 0 });
+    }
+    Some(x)
+}
+
+fn empieza(x: mut Fashion, i: U64, tono: U32, cual: U64) requires i < x.voces.len() "la voz existe" {
+    if cual != 0 { x.voces[i].ficha = cual; }
+    let f = x.fichas + x.voces[i].ficha * 4;
+    let muestra = dos(ref x.d, f) * 4;
+    let volumen: I32 = dos(ref x.d, f + 2) & 127;
+    let en = sitio(x.base, cuatro(ref x.d, x.sitios + muestra));
+    let largo = dos(ref x.d, x.largos + muestra + 2) * 2;
+    x.voces[i].tono = tono;
+    x.voces[i].chip.periodo = tono;
+    x.voces[i].chip.volumen = if volumen > 64 { 64 } else { volumen };
+    x.voces[i].chip.luego = en;
+    x.voces[i].chip.luego_largo = largo;
+    if largo == 0 or en >= x.d.len() { paula.apaga(mut x.voces[i].chip); return (); }
+    paula.enciende(mut x.voces[i].chip);
+    // Sin vuelta, la muestra suena una vez y se calla.
+    if uno(ref x.d, x.vueltas + muestra + 3) != 1 { x.voces[i].chip.luego_largo = 0; }
+}
+
+fn casilla(x: ref Fashion, i: U64) -> U64 { x.trozos + x.trozo * 1024 + x.fila * 16 + i * 4 }
+
+fn fila(x: mut Fashion) {
+    if x.fila == 64 {
+        if x.puesto >= x.puestos { x.puesto = 0; x.acabada = true; }
+        x.trozo = uno(ref x.d, x.orden + x.puesto);
+        x.puesto += 1;
+        x.fila = 0;
+    }
+    // El programa pasa a la fila siguiente antes de tocar: la primera de cada trozo no suena, y la 65 es la del trozo de detrás.
+    x.fila += 1;
+    x.tic = 0;
+    for i in 0..x.voces.len() {
+        let p = casilla(ref x, i);
+        let tono: U32 = dos(ref x.d, p);
+        let cual: U64 = uno(ref x.d, p + 2) >> 4;
+        if tono != 0 { empieza(mut x, i, tono, cual); }
+    }
+}
+
+/// El tono que está `mas` semitonos por encima, si está en la tabla.
+fn sube(tono: U32, mas: U64) -> U32 {
+    let t: Array[U32, 36] = [
+        856, 808, 762, 720, 678, 640, 604, 570, 538, 508, 480, 453, 428, 404, 381, 360, 339, 320, 302, 285, 269, 254, 240, 226, 214, 202, 190, 180,
+        170, 160, 151, 143, 135, 127, 120, 113,
+    ];
+    for i in 0..36 { if t[i] == tono and i + mas < 36 { return t[i + mas]; } }
+    0
+}
+
+fn paso(x: mut Fashion) {
+    x.falta += x.salida / 50.0;
+    x.tic += 1;
+    if x.tic == 6 { fila(mut x); return (); }
+    for i in 0..x.voces.len() {
+        let p = casilla(ref x, i);
+        if uno(ref x.d, p + 2) & 15 == 1 {
+            let dato: U64 = uno(ref x.d, p + 3);
+            let mas = if x.tic == 3 { 0 } else { if x.tic == 1 or x.tic == 4 { dato >> 4 } else { dato & 15 } };
+            let tono = if x.tic == 3 { x.voces[i].tono } else { sube(x.voces[i].tono, mas) };
+            if tono != 0 { x.voces[i].chip.periodo = tono; }
+        }
+    }
+}
+
+/// Suma `n` instantes de música a `sale`.
+pub fn rellena(x: mut Fashion, sale: mut List[F32], n: U64) requires sale.len() >= n * 2 "dos números por instante" {
+    let mut hecho: U64 = 0;
+    while hecho < n {
+        while x.falta < 1.0 { paso(mut x); }
+        let mut k: U64 = x.falta.to_i64();
+        if k > n - hecho { k = n - hecho; }
+        x.falta -= k.to_f64();
+        for i in 0..x.voces.len() {
+            let izquierda = i == 0 or i == 3;
+            paula.mezcla(mut x.voces[i].chip, ref x.d, mut sale, hecho, k, if izquierda { 1.0 } else { 0.4 }, if izquierda { 0.4 } else { 1.0 }, x.salida);
+        }
+        hecho += k;
+    }
+}
+
+/// Los instantes que dura, o `tope` si no acaba antes. La deja en su final.
+pub fn dura(x: mut Fashion, tope: U64) -> U64 {
+    let mut n = 0.0;
+    while not x.acabada and n < tope.to_f64() { x.falta = 0.0; paso(mut x); n += x.falta; }
+    n.to_i64()
+}
