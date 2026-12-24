@@ -94,7 +94,10 @@ pub fn apunta(leer: ref Key[FsRead], db: ref Db, ruta: ref Text) -> Result[Bool,
     // Los instrumentos de Aegis Sonix van sueltos, a cientos: no son canciones.
     let trozos = ruta.split(".");
     let fin = trozos[trozos.len() - 1].copy();
-    if fin == "instr" or fin == "ss" { return Ok(false); }
+    if fin == "instr" { return Ok(false); }
+    // Un .ss es una muestra suelta si está en una de estas carpetas; si no, puede ser una canción de Speedy System.
+    let alta = ruta.to_upper();
+    if fin == "ss" and (alta.contains("INSTRUMENTS/") or alta.contains("SAMPLES/")) { return Ok(false); }
     match fichero.lee(ref leer, ref ruta) {
         Err(_) => Ok(false),
         Ok(d) => {
