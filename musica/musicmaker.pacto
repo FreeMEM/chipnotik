@@ -1,0 +1,636 @@
+module musica.musicmaker level 1
+
+use comun.bytes
+use maquinas.paula
+
+// MusicMaker V8, de Thomas Winischhofer, para Amiga: canciones de cuatro voces y de ocho. Cada voz lleva su lista de patrones y
+// su propio paso: cada nota dice cuánto dura. El Amiga solo tiene cuatro voces, así que las de ocho las mezclaba el programa de dos
+// en dos; aquí cada una suena por su cuenta, sin lo que se perdía en esa mezcla.
+//
+// Las reglas salen de nuade (licencia MIT), leído como documentación.
+
+type Sonido { desde: U64, largo: U64, primero: U64, bucle: U64, bucle_largo: U64 }
+
+pub type Voz {
+    chip: paula.Voz,
+    /// Una pista que la canción no usa: lee órdenes, pero no se cuenta para el final.
+    suya: Bool,
+    lista: U64,
+    vuelve: U64,
+    va: U64,
+    cuenta: U32,
+    dio_vuelta: Bool,
+    acabo: Bool,
+    periodo: I32,
+    nota2: U64,
+    /// El doble del volumen, para los pasos pequeños.
+    vol2: I32,
+    escala: I32,
+    baja: Bool,
+    sube: Bool,
+    por_nota: Bool,
+    /// La tabla que mueve el tono y el volumen según por dónde va la muestra.
+    tabla: U64,
+    tabla_va: I32,
+    tabla_fin: I32,
+    tabla_largo: I32,
+    tabla_viva: Bool,
+    tabla_gira: Bool,
+    desliza: I32,
+    desliza_vol: I32,
+    modo: I32,
+    alterna: Bool,
+    /// Ir de una nota a otra: de dónde sale, y cuánto en 128 pasos.
+    paso: I32,
+    base: I32,
+    vol_paso: I32,
+    vol_base: I32,
+    contador: I32,
+    /// Lo que quedaba de la muestra cuando se le mandó callar.
+    guardada: U64,
+    guardada_largo: U64,
+}
+
+pub type MusicMaker {
+    /// La canción, los sonidos ya sueltos y un silencio.
+    d: List[U8],
+    /// Dónde acaba la canción.
+    fin: U64,
+    sonidos: List[Sonido],
+    tablas: List[U64],
+    /// La tabla que usa cada sonido; 0, ninguna.
+    puesta: List[U64],
+    patrones: List[U64],
+    voces: List[Voz],
+    ocho: Bool,
+    silencio: U64,
+    pausa: U32,
+    /// Lo que dura un cuadro, y el que se acaba de pedir; el de la canción es el mayor en las de ocho.
+    tempo: U32,
+    luego: U32,
+    suyo: U32,
+    paso_baja: I32,
+    paso_sube: I32,
+    salida: F64,
+    falta: F64,
+    acabada: Bool,
+}
+
+/// Lo que una orden deja para tocar.
+type Toque {
+    nota: Bool,
+    corta: Bool,
+    con_muestra: Bool,
+    retoma: Bool,
+    desde: U64,
+    largo: U64,
+    bucle: U64,
+    bucle_largo: U64,
+    ranura: U64,
+    nota2: U64,
+    periodo: I32,
+    volumen: I32,
+}
+
+/// ¿Es una canción suya?
+pub fn es(d: ref List[U8]) -> Bool effects { alloc } { bytes.pone(ref d, 0, ref "FORM") and bytes.pone(ref d, 8, ref "MMV8") }
+
+fn dos(d: ref List[U8], p: U64) -> U64 { let n: U64 = bytes.u16b(ref d, p); n }
+
+fn cuatro(d: ref List[U8], p: U64) -> U64 { let n: U64 = bytes.u32b(ref d, p); n }
+
+/// Dónde empieza el contenido de un trozo y cuánto ocupa; 0, si no está.
+fn trozo(d: ref List[U8], nombre: ref Text) -> List[U64] effects { alloc } {
+    let mut p: U64 = 12;
+    while p + 8 <= d.len() {
+        let n = cuatro(ref d, p + 4);
+        if bytes.pone(ref d, p, ref nombre) { return [p + 8, if n > d.len() - p - 8 { d.len() - p - 8 } else { n }]; }
+        p += 8 + n;
+    }
+    [0, 0]
+}
+
+/// El título, que va al principio de la canción.
+pub fn titulo(d: ref List[U8]) -> Text effects { alloc } {
+    let t = trozo(ref d, ref "SDAT");
+    if t[1] < 34 { "" } else { bytes.texto(ref d, t[0] + 6, 20) }
+}
+
+/// Los nombres de sus sonidos, uno por línea.
+pub fn nombres(d: ref List[U8]) -> Text effects { alloc } {
+    let t = trozo(ref d, ref "INAM");
+    let mut l = "";
+    for i in 0..36 {
+        if 40 + i * 76 + 76 <= t[1] {
+            let n = bytes.texto(ref d, t[0] + 40 + i * 76, 76);
+            let mut ultimo = "";
+            for p in n.split("/") { ultimo = p.copy(); }
+            if not ultimo.is_empty() { l = if l.is_empty() { ultimo } else { l + "\n" + ultimo }; }
+        }
+    }
+    l
+}
+
+/// Suelta los sonidos comprimidos: cada octeto es el anterior más un salto, y los bits que se leen dicen qué salto de una lista.
+fn suelta(d: ref List[U8], a: U64, tam: U64) -> List[U8] effects { alloc } {
+    let mut l: List[U8] = [];
+    let cabeza: U64 = if bytes.pone(ref d, a, ref "SEI1XX") { 8 } else { 0 };
+    let cuantos: U64 = if cabeza > 0 { dos(ref d, a + 6) } else { 26 };
+    let fichas = cabeza + cuantos * 8;
+    if cuantos == 0 or cuantos > 36 or fichas + 2 > tam { return l; }
+    let bits = dos(ref d, a + fichas);
+    if bits == 0 or bits > 8 { return l; }
+    for i in 0..fichas { l.push(bytes.u8(ref d, a + i)); }
+    for i in 0..4 { let _i = i; l.push(0); }
+    let saltos = a + fichas + 2;
+    let mut p = saltos + (1 << bits);
+    for i in 0..cuantos {
+        let n = dos(ref d, a + cabeza + i * 8);
+        let mut suma: U32 = 0;
+        let mut quedan: U32 = 0;
+        let mut ahora: U32 = 0;
+        for k in 0..n {
+            let _k = k;
+            let mut cual: U64 = 0;
+            for b in 0..bits {
+                let _b = b;
+                if quedan == 0 { ahora = bytes.u8(ref d, p); p += 1; quedan = 8; }
+                quedan -= 1;
+                let uno: U64 = (ahora >> quedan) & 1;
+                cual = cual * 2 + uno;
+            }
+            let s: U32 = bytes.u8(ref d, saltos + cual);
+            suma = (suma + s) & 255;
+            l.push(suma);
+        }
+        // Si acaba justo en un octeto, hay otro de relleno.
+        if n > 0 and quedan == 0 { p += 1; }
+    }
+    if l.len() & 1 == 1 { l.push(0); }
+    while p < a + tam { l.push(bytes.u8(ref d, p)); p += 1; }
+    l
+}
+
+/// Encuentra los sonidos y las tablas, que empiezan en `a`.
+fn busca_sonidos(x: mut MusicMaker, a: U64) -> Bool effects { alloc } {
+    let cabeza: U64 = if bytes.pone(ref x.d, a, ref "SEI1XX") { 8 } else { 0 };
+    let cuantos: U64 = if cabeza > 0 { dos(ref x.d, a + 6) } else { 26 };
+    if cuantos == 0 or cuantos > 36 { return false; }
+    let mut p = a + cabeza + cuantos * 8 + 4;
+    for i in 0..cuantos {
+        let f = a + cabeza + i * 8;
+        let s = Sonido { desde: p, largo: dos(ref x.d, f), primero: dos(ref x.d, f + 2), bucle: dos(ref x.d, f + 4), bucle_largo: dos(ref x.d, f + 6) * 2 };
+        p += s.largo;
+        x.sonidos.push(s);
+    }
+    if (p - a) & 1 == 1 { p += 1; }
+    let mut q = p + 30;
+    for i in 0..15 {
+        let n = dos(ref x.d, p + i * 2);
+        x.tablas.push(if n > 0 { q } else { 0 });
+        q += n;
+    }
+    true
+}
+
+fn calla() -> Voz {
+    Voz {
+        chip: paula.nueva(), suya: true, lista: 0, vuelve: 0, va: 0, cuenta: 1, dio_vuelta: false, acabo: false, periodo: 0, nota2: 0, vol2: 0, escala: 256,
+        baja: false, sube: false, por_nota: false, tabla: 0, tabla_va: 0, tabla_fin: 0, tabla_largo: 0, tabla_viva: false, tabla_gira: false, desliza: 0,
+        desliza_vol: 0, modo: 0, alterna: false, paso: 0, base: 0, vol_paso: 0, vol_base: 0, contador: 0, guardada: 0, guardada_largo: 0,
+    }
+}
+
+fn patron(x: ref MusicMaker, n: U64) -> U64 { if x.patrones.len() == 0 { x.fin } else { if n < x.patrones.len() { x.patrones[n] } else { x.patrones[0] } } }
+
+/// Prepara una canción para sonar a `salida` instantes por segundo.
+pub fn monta(d: ref List[U8], salida: U32) -> Option[MusicMaker] effects { alloc } {
+    let s = trozo(ref d, ref "SDAT");
+    if s[1] < 34 or not bytes.pone(ref d, s[0] + 4, ref "SE") { return None; }
+    let n = s[1] - 4;
+    let mut x = MusicMaker {
+        d: [], fin: n, sonidos: [], tablas: [], puesta: [], patrones: [], voces: [], ocho: false, silencio: 0, pausa: 0, tempo: 0, luego: 0, suyo: 0,
+        paso_baja: 63, paso_sube: 21, salida: salida.to_f64(), falta: 0.0, acabada: false,
+    };
+    for i in 0..n { x.d.push(d[s[0] + 4 + i]); }
+    // La lista de las pistas que no se usan: el primer patrón, siempre.
+    while x.d.len() & 1 == 1 { x.d.push(0); }
+    let vacia = x.d.len();
+    x.d.push(0);
+    x.d.push(0);
+    x.d.push(3);
+    x.d.push(231);
+    let a = x.d.len();
+    let sueltos = trozo(ref d, ref "INST");
+    if sueltos[1] > 0 { for i in 0..sueltos[1] { x.d.push(d[sueltos[0] + i]); } } else {
+        let juntos = trozo(ref d, ref "PINS");
+        if juntos[1] == 0 { return None; }
+        for o in suelta(ref d, juntos[0], juntos[1]) { x.d.push(o); }
+    }
+    if not busca_sonidos(mut x, a) { return None; }
+    x.silencio = x.d.len();
+    for i in 0..4 { let _i = i; x.d.push(0); }
+    for i in 0..37 { let _i = i; x.puesta.push(0); }
+    x.ocho = bytes.u8(ref x.d, 22) == 255;
+    let mut p: U64 = 30;
+    let mut pistas: U64 = 15;
+    if x.ocho {
+        pistas = bytes.u8(ref x.d, 23);
+        p += 226;
+        if bytes.u8(ref x.d, 26) == 254 { p += dos(ref x.d, 28); }
+    } else {
+        if bytes.u8(ref x.d, 22) == 254 { p += dos(ref x.d, 30); }
+    }
+    let f: U64 = if x.ocho { p } else { 22 };
+    x.pausa = if x.ocho { bytes.u16b(ref x.d, f) } else { bytes.u8(ref x.d, 23) };
+    x.suyo = bytes.u16b(ref x.d, f + 2);
+    let arranca = dos(ref x.d, f + 4);
+    let vuelve = dos(ref x.d, f + 6);
+    if x.ocho { p += 8; }
+    if x.suyo < 100 or x.suyo > 20000 { return None; }
+    x.tempo = x.suyo;
+    x.luego = x.suyo;
+    let voces: U64 = if x.ocho { 8 } else { 4 };
+    for i in 0..voces {
+        let mut v = calla();
+        v.suya = (pistas >> i) & 1 == 1;
+        if v.suya {
+            v.lista = p + arranca * 2;
+            v.vuelve = p + vuelve * 2;
+            while p < n and dos(ref x.d, p) != 999 { p += 2; }
+            p += 2;
+        } else { v.lista = vacia; v.vuelve = vacia; }
+        x.voces.push(v);
+    }
+    if p >= n { return None; }
+    let primero = p;
+    let mut mas = true;
+    while mas and p < n and x.patrones.len() < 998 {
+        let o = bytes.u8(ref x.d, p);
+        if o == 254 { mas = false; } else {
+            if o == 255 { x.patrones.push(primero); } else {
+                x.patrones.push(p);
+                p += 3;
+                while p < n and bytes.u8(ref x.d, p) != 255 { p += 3; }
+            }
+            p += 1;
+        }
+    }
+    for i in 0..voces { x.voces[i].va = patron(ref x, dos(ref x.d, x.voces[i].lista)); }
+    Some(x)
+}
+
+fn periodo_de(n: U64) -> I32 {
+    let t: Array[I32, 64] = [
+        856, 832, 808, 784, 760, 740, 720, 700, 680, 660, 640, 622, 604, 588, 572, 556, 540, 524, 508, 494, 480, 466, 452, 440, 428, 416, 404, 392, 380,
+        370, 360, 350, 340, 330, 320, 311, 302, 294, 286, 278, 270, 262, 254, 247, 240, 233, 226, 220, 214, 208, 202, 196, 190, 185, 180, 175, 170, 160,
+        151, 143, 135, 127, 120, 113,
+    ];
+    t[n & 63]
+}
+
+fn volumen_de(n: U64) -> I32 {
+    let t: Array[I32, 16] = [0, 1, 2, 3, 5, 7, 11, 16, 22, 28, 34, 40, 46, 52, 58, 64];
+    t[n & 15]
+}
+
+/// Lo que baja el volumen de una nota según lo aguda que es, si la voz lo pide.
+fn divisor_de(n: U64) -> I32 {
+    let t: Array[I32, 64] = [
+        256, 264, 268, 273, 277, 287, 292, 297, 303, 309, 315, 321, 327, 334, 341, 348, 356, 364, 372, 372, 381, 390, 399, 399, 409, 420, 420, 431, 431,
+        442, 442, 455, 468, 468, 468, 481, 481, 481, 496, 496, 496, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 512, 511, 511, 511, 511, 511, 511,
+        511, 511, 511, 511, 511, 511,
+    ];
+    t[n & 63]
+}
+
+fn entre(n: I32, a: I32, b: I32) -> I32 { if n < a { a } else { if n > b { b } else { n } } }
+
+fn con_signo(n: U32) -> I32 { let k: I32 = n; if k > 127 { k - 256 } else { k } }
+
+/// Un octeto de la canción; fuera de ella, 0.
+fn oct(x: ref MusicMaker, p: U64) -> U32 { if p < x.fin { bytes.u8(ref x.d, p) } else { 0 } }
+
+fn nada() -> Toque {
+    Toque { nota: false, corta: false, con_muestra: false, retoma: false, desde: 0, largo: 0, bucle: 0, bucle_largo: 0, ranura: 36, nota2: 0, periodo: 0, volumen: 0 }
+}
+
+/// Pasa al patrón siguiente de la lista. Dice si la lista ha dado la vuelta.
+fn otro_patron(x: mut MusicMaker, i: U64) -> Bool requires i < x.voces.len() "hay una voz por pista" {
+    let mut n: U64 = 0;
+    let mut veces: U32 = 0;
+    while n == 0 and veces < 200 {
+        x.voces[i].lista += 2;
+        n = dos(ref x.d, x.voces[i].lista);
+        if n == 0 { x.voces[i].cuenta += x.pausa * 2; }
+        veces += 1;
+    }
+    let vuelta = n == 999 or n == 0;
+    if vuelta {
+        x.voces[i].lista = x.voces[i].vuelve;
+        x.voces[i].dio_vuelta = true;
+        n = dos(ref x.d, x.voces[i].lista);
+    }
+    x.voces[i].va = patron(ref x, n);
+    vuelta
+}
+
+fn avanza(x: mut MusicMaker, i: U64) requires i < x.voces.len() "hay una voz por pista" {
+    x.voces[i].va += 3;
+    let mut sigue = true;
+    let mut veces: U32 = 0;
+    while sigue and veces < 200 {
+        veces += 1;
+        if oct(ref x, x.voces[i].va) == 243 { x.voces[i].va += 6; }
+        // Un patrón que se sale de la canción acaba ahí.
+        if oct(ref x, x.voces[i].va) != 255 and x.voces[i].va < x.fin { sigue = false; } else {
+            if otro_patron(mut x, i) or oct(ref x, x.voces[i].va) != 240 { sigue = false; } else {
+                x.voces[i].cuenta += ((oct(ref x, x.voces[i].va + 2) & 63) + 1) * 2;
+                x.voces[i].va += 3;
+            }
+        }
+    }
+}
+
+/// La voz ha llegado al final de su lista: se corta lo que suena y vuelve a empezar.
+fn corta(v: mut Voz) {
+    v.baja = false;
+    v.sube = false;
+    v.vol2 = 0;
+    v.desliza = 0;
+    v.desliza_vol = 0;
+    v.periodo = 0;
+    v.nota2 = 0;
+    v.escala = 256;
+    v.tabla_viva = false;
+    v.tabla_gira = false;
+    v.acabo = true;
+    v.dio_vuelta = false;
+}
+
+/// Ir de una nota a otra, o deslizarse sin más, mientras dura la fila siguiente.
+fn va_hacia(x: mut MusicMaker, i: U64, periodo: I32, volumen: I32) requires i < x.voces.len() "hay una voz por pista" {
+    let p = x.voces[i].va;
+    let b4 = oct(ref x, p + 4);
+    let b5 = oct(ref x, p + 5);
+    if b5 & 64 == 0 {
+        let alto: I32 = b4 >> 4;
+        let bajo: I32 = b4 & 15;
+        let baja = if bajo > 7 { bajo - 16 } else { bajo };
+        x.voces[i].desliza = if oct(ref x, p + 3) == 251 { baja * 2 } else { baja };
+        x.voces[i].desliza_vol = if alto > 7 { alto - 16 } else { alto };
+        return ();
+    }
+    let dura: I32 = ((b5 & 63) + 1) * 2;
+    let hacia: U64 = oct(ref x, p + 2) & 63;
+    let nivel: U64 = (oct(ref x, p) >> 4) + (b5 >> 7);
+    let tope: I32 = x.suyo;
+    let meta = if nivel < 16 { volumen_de(nivel) } else { tope };
+    x.voces[i].base = periodo;
+    x.voces[i].paso = (periodo_de(hacia) - periodo) * 128 / dura;
+    x.voces[i].vol_base = volumen;
+    x.voces[i].vol_paso = (meta - volumen) * 128 / dura;
+    x.voces[i].contador = 0;
+}
+
+fn guarda(v: mut Voz) {
+    let va: U64 = v.chip.pos.to_i64();
+    v.guardada = v.chip.desde + va;
+    v.guardada_largo = if v.chip.suena and va < v.chip.largo { v.chip.largo - va } else { 0 };
+}
+
+fn nota(x: mut MusicMaker, i: U64, mas: U64) -> Toque requires i < x.voces.len() "hay una voz por pista" {
+    let p = x.voces[i].va;
+    let b0 = oct(ref x, p);
+    let b1 = oct(ref x, p + 1);
+    let b3 = oct(ref x, p + 3);
+    x.voces[i].desliza = 0;
+    x.voces[i].desliza_vol = 0;
+    x.voces[i].modo = 0;
+    x.voces[i].alterna = false;
+    x.voces[i].paso = 0;
+    x.voces[i].vol_paso = 0;
+    let cual: U64 = b1 & 63;
+    let mut t = nada();
+    t.periodo = periodo_de(cual);
+    if b0 == 241 or b0 & 15 == 0 {
+        if b0 == 241 and x.ocho { guarda(mut x.voces[i]); if cual != 0 { return t; } }
+        t.nota = true;
+        t.con_muestra = true;
+        return t;
+    }
+    t.nota = true;
+    t.nota2 = cual;
+    let nivel: U64 = b0 & 15;
+    t.volumen = volumen_de(nivel);
+    if oct(ref x, p + 2) & 128 != 0 {
+        if b3 == 242 or b3 == 251 { va_hacia(mut x, i, t.periodo, t.volumen); x.voces[i].va += 3; }
+        return t;
+    }
+    let alto: U64 = b0 >> 4;
+    let ranura = alto + mas;
+    t.con_muestra = true;
+    t.ranura = ranura;
+    if x.ocho and ranura == 36 { t.retoma = true; return t; }
+    if ranura >= x.sonidos.len() or x.sonidos[ranura].largo == 0 { t.volumen = if x.ocho { t.volumen } else { 0 }; return t; }
+    t.desde = x.sonidos[ranura].desde;
+    t.largo = x.sonidos[ranura].largo;
+    let gira = b1 & 128 != 0 and (if x.ocho { x.sonidos[ranura].bucle_largo != 0 } else { x.sonidos[ranura].primero != 0 });
+    if gira {
+        t.largo = x.sonidos[ranura].primero;
+        t.bucle = t.desde + x.sonidos[ranura].bucle;
+        t.bucle_largo = x.sonidos[ranura].bucle_largo;
+    }
+    t
+}
+
+fn orden_desliza(v: mut Voz, dato: U32, modo: U32) {
+    let n = con_signo(dato);
+    if modo & 128 == 0 { v.desliza = n; if v.modo < 0 { v.modo = 0; } return (); }
+    if modo & 64 == 0 { v.desliza_vol = n; if v.modo > 0 { v.modo = 0; } return (); }
+    v.alterna = false;
+    if n < 0 {
+        if v.modo < 0 { v.desliza = 0; }
+        v.desliza_vol = -n;
+        v.modo = 1;
+    } else {
+        if v.modo > 0 { v.desliza_vol = 0; }
+        v.desliza = n;
+        v.modo = -1;
+    }
+}
+
+fn orden(x: mut MusicMaker, i: U64) -> Toque requires i < x.voces.len() "hay una voz por pista" {
+    let mut b0 = oct(ref x, x.voces[i].va);
+    let mut b1 = oct(ref x, x.voces[i].va + 1);
+    let mut mas: U64 = 0;
+    if b0 == 244 { x.voces[i].por_nota = b1 != 0; return nada(); }
+    if b0 == 253 or b0 == 245 { return nada(); }
+    if b0 == 246 {
+        let n = con_signo(b1);
+        x.voces[i].sube = n > 0;
+        x.voces[i].baja = n < 0;
+        if n > 0 { x.paso_sube = n; }
+        if n < 0 { x.paso_baja = -n; }
+        return nada();
+    }
+    if b0 == 247 { x.voces[i].escala = if b1 != 0 { 256 } else { 8192 }; return nada(); }
+    if b0 == 248 {
+        mas = b1;
+        x.voces[i].va += 3;
+        b0 = oct(ref x, x.voces[i].va);
+        b1 = oct(ref x, x.voces[i].va + 1);
+    }
+    if b0 == 249 { let m = oct(ref x, x.voces[i].va + 2); orden_desliza(mut x.voces[i], b1, m); return nada(); }
+    if b0 == 250 {
+        let alto: U64 = b1 >> 4;
+        let ranura = alto + mas;
+        let cual: U64 = b1 & 15;
+        let mut t: U64 = 0;
+        if cual > 0 { t = x.tablas[cual - 1]; }
+        if t > 0 { t = if dos(ref x.d, t) == ranura { t + 2 } else { 0 }; }
+        if ranura < x.puesta.len() { x.puesta[ranura] = t; }
+        return nada();
+    }
+    if b0 == 252 {
+        if b1 & 15 == 0 { return nada(); }
+        let n = (b1 >> 4) * x.suyo / (b1 & 15);
+        if x.ocho { x.luego = if n > x.suyo { x.suyo } else { if n < 600 and x.suyo > 600 { 600 } else { n } }; if x.luego < 100 { x.luego = 100; } } else {
+            x.luego = if n < 300 { 300 } else { if n > 2800 { 2800 } else { n } };
+            x.tempo = x.luego;
+        }
+        return nada();
+    }
+    nota(mut x, i, mas)
+}
+
+fn fila(x: mut MusicMaker, i: U64) -> Toque requires i < x.voces.len() "hay una voz por pista" {
+    if x.voces[i].cuenta > 1 { x.voces[i].cuenta -= 1; return nada(); }
+    let cortada = x.voces[i].dio_vuelta;
+    if cortada { corta(mut x.voces[i]); }
+    let p = x.voces[i].va;
+    let b3 = oct(ref x, p + 3);
+    let doble = b3 == 242 or b3 == 251 or oct(ref x, p) == 248;
+    let largo = if doble { oct(ref x, p + 5) } else { oct(ref x, p + 2) };
+    x.voces[i].cuenta = ((largo & 63) + 1) * 2;
+    let mut t = orden(mut x, i);
+    avanza(mut x, i);
+    t.corta = cortada;
+    t
+}
+
+/// Cada cuadro: los deslizamientos, la tabla del sonido y lo que baja el volumen con la nota.
+fn mueve(v: mut Voz, memoria: ref List[U8], ocho: Bool, tempo: U32, paso_baja: I32, paso_sube: I32) {
+    if v.baja {
+        if v.escala > 4096 { v.escala = 4096 - paso_baja; } else { if v.escala <= 256 { v.escala = 256; v.baja = not ocho; } else { v.escala -= paso_baja; } }
+    } else {
+        if v.sube { if v.escala >= 8192 { v.escala = 8192; v.sube = not ocho; } else { v.escala += paso_sube; } }
+    }
+    let mut tiembla: I32 = 0;
+    let mut vibra: I32 = 0;
+    if v.tabla_viva {
+        let k: U64 = v.tabla_va / 40;
+        tiembla = bytes.i8(ref memoria, v.tabla + k * 2);
+        vibra = bytes.i8(ref memoria, v.tabla + k * 2 + 1);
+    }
+    if v.vol_paso != 0 { v.vol2 = 2 * (v.vol_base + v.vol_paso * v.contador / 128); }
+    if v.modo > 0 { v.alterna = not v.alterna; if not v.alterna { v.desliza_vol = -v.desliza_vol; } }
+    v.vol2 = entre(v.vol2 + v.desliza_vol, 0, 128);
+    let mut volumen = v.vol2 / 2;
+    if v.tabla_viva and tiembla != 0 { volumen = entre(volumen + ((tiembla * volumen) >> 5), 0, 64); }
+    if v.por_nota { volumen = volumen * 256 / divisor_de(v.nota2); }
+    if v.escala != 256 { volumen = volumen * 256 / (if v.escala < 1 { 1 } else { v.escala }); }
+    v.chip.volumen = entre(volumen, 0, 64);
+    let mut p = v.periodo;
+    if v.paso != 0 { p = v.base + v.paso * v.contador / 128; }
+    if v.modo < 0 { v.alterna = not v.alterna; if not v.alterna { v.desliza = -v.desliza; } }
+    p = entre(p + v.desliza, 113, 856);
+    v.periodo = p;
+    if v.tabla_viva {
+        if vibra != 0 { p = entre(p + ((p * vibra) >> 8), 113, 856); }
+        let dura: I32 = tempo * 115;
+        v.tabla_va += dura / p;
+        if v.tabla_va > v.tabla_fin {
+            if v.tabla_gira and v.tabla_largo > 0 { v.tabla_va -= v.tabla_largo; if v.tabla_va < 0 { v.tabla_va = 0; } } else { v.tabla_viva = false; }
+        }
+    }
+    if v.contador < 20000 { v.contador += 1; }
+    v.chip.periodo = p;
+}
+
+/// Pone en la voz lo que ha dejado la fila. Dice si empieza una muestra.
+fn pon(x: mut MusicMaker, i: U64, t: ref Toque) -> Bool requires i < x.voces.len() "hay una voz por pista" {
+    if t.corta { paula.apaga(mut x.voces[i].chip); }
+    if not t.nota { return false; }
+    x.voces[i].vol2 = t.volumen * 2;
+    x.voces[i].periodo = t.periodo;
+    x.voces[i].nota2 = t.nota2;
+    if not t.con_muestra { return false; }
+    paula.apaga(mut x.voces[i].chip);
+    let mut desde = t.desde;
+    let mut largo = t.largo;
+    if t.retoma { desde = x.voces[i].guardada; largo = x.voces[i].guardada_largo; }
+    if not x.ocho { largo = largo & 65534; }
+    x.voces[i].tabla = if t.ranura < x.puesta.len() { x.puesta[t.ranura] } else { 0 };
+    x.voces[i].tabla_viva = x.voces[i].tabla > 0;
+    x.voces[i].tabla_gira = false;
+    x.voces[i].tabla_va = 0;
+    x.voces[i].tabla_fin = largo;
+    let gira = t.bucle_largo > 1 and x.voces[i].suya;
+    if largo < 2 and not gira { return false; }
+    x.voces[i].chip.luego = if largo < 2 { t.bucle } else { desde };
+    x.voces[i].chip.luego_largo = if largo < 2 { t.bucle_largo } else { largo };
+    paula.enciende(mut x.voces[i].chip);
+    x.voces[i].chip.luego = if gira { t.bucle } else { x.silencio };
+    x.voces[i].chip.luego_largo = if gira { t.bucle_largo } else { 2 };
+    true
+}
+
+fn paso(x: mut MusicMaker) {
+    let mut acabadas = true;
+    for i in 0..x.voces.len() { if x.voces[i].suya and not x.voces[i].acabo { acabadas = false; } }
+    if acabadas { x.acabada = true; }
+    if x.ocho { x.tempo = x.luego; }
+    let mut tocan = false;
+    for k in 0..x.voces.len() {
+        let i = x.voces.len() - 1 - k;
+        let t = fila(mut x, i);
+        let suena = pon(mut x, i, ref t);
+        if suena { tocan = true; }
+        let tempo = x.tempo;
+        let ocho = x.ocho;
+        let baja = x.paso_baja;
+        let sube = x.paso_sube;
+        mueve(mut x.voces[i], ref x.d, ocho, tempo, baja, sube);
+        if suena and x.voces[i].tabla_viva and t.bucle_largo > 1 and x.voces[i].suya { x.voces[i].tabla_gira = true; x.voces[i].tabla_largo = t.bucle_largo; }
+    }
+    // Las de cuatro van con un reloj que se vuelve a poner en cada cuadro, y eso también tarda.
+    let mut dura = x.tempo.to_f64() * 23.0;
+    if not x.ocho { dura += if tocan { 128.0 } else { 35.0 }; }
+    x.falta += x.salida * dura / 709379.0;
+}
+
+/// Suma `n` instantes de música a `sale`.
+pub fn rellena(x: mut MusicMaker, sale: mut List[F32], n: U64) requires sale.len() >= n * 2 "dos números por instante" {
+    let mut hecho: U64 = 0;
+    while hecho < n {
+        while x.falta < 1.0 { paso(mut x); }
+        let mut k: U64 = x.falta.to_i64();
+        if k > n - hecho { k = n - hecho; }
+        x.falta -= k.to_f64();
+        for i in 0..x.voces.len() {
+            let canal = if x.ocho { i / 2 } else { i };
+            let izquierda = canal == 0 or canal == 3;
+            let fuerza: F32 = if x.ocho { 0.6 } else { 1.0 };
+            paula.mezcla(mut x.voces[i].chip, ref x.d, mut sale, hecho, k, if izquierda { fuerza } else { fuerza * 0.4 }, if izquierda { fuerza * 0.4 } else { fuerza }, x.salida);
+        }
+        hecho += k;
+    }
+}
+
+/// Los instantes que dura, o `tope` si no acaba antes. La deja en su final.
+pub fn dura(x: mut MusicMaker, tope: U64) -> U64 {
+    let mut n = 0.0;
+    while not x.acabada and n < tope.to_f64() { x.falta = 0.0; paso(mut x); n += x.falta; }
+    n.to_i64()
+}
