@@ -1,0 +1,203 @@
+module musica.pierre level 1
+
+use comun.bytes
+use maquinas.paula
+
+// Las músicas de Pierre-Éric Loriaux para Amiga, "Pang" e "Ivanhoe", como las guardaba el programa de Pierre Adane: las notas y
+// los efectos son los de un MOD, pero cada voz lleva su lista de pistas, y en ellas cada nota dice cuántas filas dura. Todas las
+// canciones de un juego comparten las muestras.
+//
+// Las reglas salen de nuade (licencia MIT), leído como documentación.
+
+pub type Voz {
+    chip: paula.Voz,
+    va: U64,
+    /// Lo que duran las notas, en filas, y las que faltan para la siguiente.
+    cada: U32,
+    quedan: U32,
+    nota: I32,
+    efecto: U32,
+    dato: U32,
+    /// La nota sin efectos, y lo que suena.
+    base: I32,
+    periodo: I32,
+    desde: U64,
+    largo: U64,
+    da_vueltas: Bool,
+}
+
+pub type Pierre {
+    /// La partitura y, detrás, las muestras.
+    d: List[U8],
+    /// Dónde empieza cada muestra.
+    muestras: List[U64],
+    /// Dónde acaba la partitura.
+    fin: U64,
+    voces: List[Voz],
+    lista: U64,
+    fila: U32,
+    velocidad: U32,
+    cuadro: U32,
+    salida: F64,
+    falta: F64,
+    acabada: Bool,
+}
+
+fn dos(d: ref List[U8], p: U64) -> U64 { let n: U64 = bytes.u16b(ref d, p); n }
+
+/// ¿Es una partitura suya, sin las muestras? Se mira que las cuatro listas vayan seguidas y apunten a pistas.
+pub fn es_partitura(d: ref List[U8]) -> Bool {
+    if d.len() < 32 or d.len() > 40000 { return false; }
+    let a = dos(ref d, 0);
+    let b = dos(ref d, 2);
+    let c = dos(ref d, 4);
+    let e = dos(ref d, 6);
+    if a < 16 or (a | b | c | e) & 1 != 0 or b < a + 2 or c < b or e < c or c - b != e - c or b - a != e - c + 2 or e + (e - c) > d.len() { return false; }
+    if dos(ref d, a) >= a or d[dos(ref d, a)] != 255 { return false; }
+    let mut p = a;
+    while p < e + (e - c) { let t = dos(ref d, p); if t & 1 != 0 or t > a { return false; } p += 2; }
+    true
+}
+
+/// ¿Es una partitura con sus muestras, como la deja `junta`?
+pub fn es(d: ref List[U8]) -> Bool effects { alloc } { bytes.pone(ref d, 0, ref "PAPJ") }
+
+/// La partitura y las muestras, en uno.
+pub fn junta(d: ref List[U8], muestras: ref List[U8]) -> List[U8] effects { alloc } {
+    let mut l = "PAPJ".bytes();
+    for i in 0..4 { l.push((d.len() >> (24 - i * 8)) & 255); }
+    for x in d { l.push(x); }
+    for x in muestras { l.push(x); }
+    l
+}
+
+/// Prepara una canción para sonar a `salida` instantes por segundo.
+pub fn monta(d: ref List[U8], salida: U32) -> Option[Pierre] effects { alloc } {
+    let n: U64 = bytes.u32b(ref d, 4);
+    let mut x = Pierre { d: [], muestras: [], fin: n, voces: [], lista: 0, fila: 0, velocidad: 3, cuadro: 0, salida: salida.to_f64(), falta: 0.0, acabada: false };
+    for i in 8..d.len() { x.d.push(d[i]); }
+    if n > x.d.len() or not es_partitura(ref x.d) { return None; }
+    let mut p = n;
+    let mut k: U64 = 8;
+    while k + 8 <= n and x.muestras.len() < 15 and x.d[k] != 255 {
+        x.muestras.push(p);
+        // El programa borra el principio de cada muestra: es el silencio con el que acaban las que no dan vueltas.
+        for i in 0..4 { if p + i < x.d.len() { x.d[p + i] = 0; } }
+        p += dos(ref x.d, k) * 2;
+        k += 8;
+    }
+    if x.muestras.len() == 0 { return None; }
+    for i in 0..4 {
+        x.voces.push(Voz {
+            chip: paula.nueva(), va: dos(ref x.d, dos(ref x.d, i * 2)), cada: 1, quedan: 0, nota: 0, efecto: 0, dato: 0, base: 0, periodo: 0, desde: 0, largo: 0,
+            da_vueltas: false,
+        });
+    }
+    x.lista = 2;
+    Some(x)
+}
+
+/// La nota que está `sube` semitonos por encima de un periodo.
+fn arpegio(base: I32, sube: U32) -> I32 {
+    let t: Array[I32, 37] = [
+        856, 808, 762, 720, 678, 640, 604, 570, 538, 508, 480, 453, 428, 404, 381, 360, 339, 320, 302, 285, 269, 254, 240, 226, 214, 202, 190, 180, 170,
+        160, 151, 143, 135, 127, 120, 113, 0,
+    ];
+    for i in 0..36 { if t[i] == base { let k: U64 = i + sube; return if k < 36 { t[k] } else { base }; } }
+    base
+}
+
+fn efecto(v: mut Voz, cuadro: U32, velocidad: mut U32) {
+    let poco: I32 = v.dato & 15;
+    if v.efecto == 0 {
+        // Se turnan tres notas; en los tiempos muy largos, el programa se sale de su tabla y aquí sigue igual.
+        let vez = if cuadro == 0 { 2 } else { cuadro % 3 };
+        v.chip.periodo = if vez == 0 { v.base } else { if vez == 1 { arpegio(v.base, v.dato >> 4) } else { arpegio(v.base, v.dato & 15) } };
+    }
+    if v.efecto == 1 { v.periodo = if v.periodo - poco < 113 { 113 } else { v.periodo - poco }; v.chip.periodo = v.periodo; }
+    if v.efecto == 2 { v.periodo = if v.periodo + poco > 856 { 856 } else { v.periodo + poco }; v.chip.periodo = v.periodo; }
+    if v.efecto == 12 { let n = v.dato; volumen(mut v, n); }
+    if v.efecto == 15 and v.dato & 15 > 0 { velocidad = v.dato & 15; }
+}
+
+fn volumen(v: mut Voz, n: U32) { let k: I32 = n & 127; v.chip.volumen = if k > 64 { 64 } else { k }; }
+
+fn fila(x: mut Pierre, i: U64) requires i < x.voces.len() "hay cuatro voces" {
+    if x.voces[i].quedan > 0 { x.voces[i].quedan -= 1; x.voces[i].efecto = 0; x.voces[i].dato = 0; return (); }
+    if bytes.u8(ref x.d, x.voces[i].va) == 255 {
+        x.voces[i].cada = bytes.u8(ref x.d, x.voces[i].va + 1);
+        x.voces[i].va += 2;
+    }
+    let p = x.voces[i].va;
+    if p + 4 > x.fin { x.voces[i].quedan = 63; x.voces[i].efecto = 0; x.voces[i].dato = 0; return (); }
+    x.voces[i].va = p + 4;
+    x.voces[i].quedan = if x.voces[i].cada > 0 { x.voces[i].cada - 1 } else { 0 };
+    let nota: I32 = bytes.u16b(ref x.d, p);
+    let cual: U64 = bytes.u8(ref x.d, p + 2) >> 4;
+    x.voces[i].efecto = bytes.u8(ref x.d, p + 2) & 15;
+    x.voces[i].dato = bytes.u8(ref x.d, p + 3);
+    if cual > 0 and cual <= x.muestras.len() {
+        let f = cual * 8;
+        let vuelta = dos(ref x.d, f + 6);
+        // De las que dan vueltas solo suena lo que se repite.
+        x.voces[i].da_vueltas = vuelta != 1;
+        x.voces[i].desde = x.muestras[cual - 1] + (if vuelta != 1 { dos(ref x.d, f + 4) & 65534 } else { 0 });
+        x.voces[i].largo = (if vuelta != 1 { vuelta } else { dos(ref x.d, f) }) * 2;
+        let suyo: U32 = bytes.u16b(ref x.d, f + 2);
+        let pide = if x.voces[i].efecto == 12 { x.voces[i].dato } else { suyo };
+        volumen(mut x.voces[i], pide);
+    }
+    if nota == 0 {
+        if cual > 0 or x.voces[i].efecto > 0 or x.voces[i].dato > 0 { let c = x.cuadro; efecto(mut x.voces[i], c, mut x.velocidad); }
+        return ();
+    }
+    x.voces[i].base = nota;
+    x.voces[i].periodo = nota;
+    x.voces[i].chip.periodo = nota;
+    if x.voces[i].largo == 0 { return (); }
+    x.voces[i].chip.luego = x.voces[i].desde;
+    x.voces[i].chip.luego_largo = x.voces[i].largo;
+    paula.enciende(mut x.voces[i].chip);
+    if not x.voces[i].da_vueltas { x.voces[i].chip.luego_largo = 2; }
+}
+
+fn paso(x: mut Pierre) {
+    x.falta += x.salida / 50.0;
+    x.cuadro += 1;
+    if x.cuadro < x.velocidad {
+        let c = x.cuadro;
+        for i in 0..x.voces.len() { if x.voces[i].dato > 0 { efecto(mut x.voces[i], c, mut x.velocidad); } }
+        return ();
+    }
+    x.cuadro = 0;
+    for i in 0..x.voces.len() { fila(mut x, i); }
+    x.fila += 1;
+    if x.fila < 64 { return (); }
+    x.fila = 0;
+    if dos(ref x.d, dos(ref x.d, 0) + x.lista) == 0 { x.acabada = true; x.lista = 0; }
+    for i in 0..x.voces.len() { x.voces[i].va = dos(ref x.d, dos(ref x.d, i * 2) + x.lista); }
+    x.lista += 2;
+}
+
+/// Suma `n` instantes de música a `sale`.
+pub fn rellena(x: mut Pierre, sale: mut List[F32], n: U64) requires sale.len() >= n * 2 "dos números por instante" {
+    let mut hecho: U64 = 0;
+    while hecho < n {
+        while x.falta < 1.0 { paso(mut x); }
+        let mut k: U64 = x.falta.to_i64();
+        if k > n - hecho { k = n - hecho; }
+        x.falta -= k.to_f64();
+        for i in 0..x.voces.len() {
+            let izquierda = i == 0 or i == 3;
+            paula.mezcla(mut x.voces[i].chip, ref x.d, mut sale, hecho, k, if izquierda { 1.0 } else { 0.4 }, if izquierda { 0.4 } else { 1.0 }, x.salida);
+        }
+        hecho += k;
+    }
+}
+
+/// Los instantes que dura, o `tope` si no acaba antes. La deja en su final.
+pub fn dura(x: mut Pierre, tope: U64) -> U64 {
+    let mut n = 0.0;
+    while not x.acabada and n < tope.to_f64() { x.falta = 0.0; paso(mut x); n += x.falta; }
+    n.to_i64()
+}

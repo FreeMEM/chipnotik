@@ -1,0 +1,258 @@
+module musica.soundplayer level 1
+
+use comun.bytes
+use maquinas.paula
+
+// SoundPlayer, con el que Scott Johnston hizo para Amiga las músicas de "Menace", "Beast" o "Lemmings". La canción es una
+// tabla de filas con nota, sonido y orden para cada voz, pero cada voz la recorre por su cuenta: espera, repite trozos y vuelve
+// al principio sin contar con las otras. Los sonidos van en otro fichero, uno detrás de otro, en el formato IFF.
+//
+// Las reglas salen de nuade (licencia MIT), leído como documentación.
+
+type Sonido { desde: U64, largo: U64, vuelta: U64, vuelta_largo: U64 }
+
+pub type Voz {
+    chip: paula.Voz,
+    fila: I64,
+    espera: U32,
+    /// El trozo que repite y las veces que faltan; 255, ninguno.
+    marca: I64,
+    veces: U32,
+    volumen: I32,
+    /// Subir o bajar el volumen poco a poco: cada cuántos cuadros, y los que faltan.
+    cada: U32,
+    falta: U32,
+    baja: Bool,
+    /// No cambiar lo que se repite.
+    quieta: Bool,
+    vuelta: U64,
+    vuelta_largo: U64,
+    /// La nota que empieza en el cuadro siguiente.
+    luego: U64,
+    luego_largo: U64,
+    nota: U64,
+    sonido: U64,
+    orden: U32,
+}
+
+pub type SoundPlayer {
+    d: List[U8],
+    /// Donde empiezan y acaban las filas, y dónde hay silencio.
+    filas: U64,
+    fin: U64,
+    silencio: U64,
+    sonidos: List[Sonido],
+    voces: List[Voz],
+    cuadro: U32,
+    reloj: F64,
+    salida: F64,
+    falta: F64,
+    acabada: Bool,
+}
+
+/// ¿Puede ser una partitura suya? No lleva marca: se mira que la primera fila solo tenga órdenes y que sean la misma.
+pub fn es_partitura(d: ref List[U8]) -> Bool {
+    if d.len() < 27 or d.len() > 1000000 { return false; }
+    if d[1] < 11 or d[1] > 160 or d[2] != 7 and d[2] != 15 or d[5] == 0 { return false; }
+    let voces: U64 = if d[2] == 15 { 4 } else { 3 };
+    for i in 0..4 { if d[3 + i * 3] != 0 or d[4 + i * 3] != 0 or i < voces and d[5 + i * 3] != d[5] { return false; } }
+    true
+}
+
+/// ¿Es una partitura con sus sonidos, como la deja `junta`?
+pub fn es(d: ref List[U8]) -> Bool effects { alloc } { bytes.pone(ref d, 0, ref "SJSJ") }
+
+/// La partitura y sus sonidos, en uno.
+pub fn junta(d: ref List[U8], sonidos: ref List[U8]) -> List[U8] effects { alloc } {
+    let mut l = "SJSJ".bytes();
+    for i in 0..4 { l.push((d.len() >> (24 - i * 8)) & 255); }
+    for x in d { l.push(x); }
+    for x in sonidos { l.push(x); }
+    l
+}
+
+fn largo(d: ref List[U8], p: U64) -> U64 { let n: U64 = bytes.u32b(ref d, p); n }
+
+/// Los nombres que llevan los sonidos, uno por línea.
+pub fn nombres(d: ref List[U8]) -> Text effects { alloc } {
+    let mut t = "";
+    let mut p = 8 + largo(ref d, 4);
+    while p + 8 <= d.len() {
+        if bytes.pone(ref d, p, ref "NAME") {
+            let n = bytes.texto(ref d, p + 8, if largo(ref d, p + 4) < 40 { largo(ref d, p + 4) } else { 40 });
+            if not n.is_empty() { t = if t.is_empty() { n } else { t + "\n" + n }; }
+        }
+        p += 2;
+    }
+    t
+}
+
+/// Los sonidos: el que ocupa cada sitio, contando los que no son IFF, que se saltan de cuatro en cuatro octetos.
+fn lee_sonidos(d: ref List[U8]) -> List[Sonido] effects { alloc } {
+    let mut l: List[Sonido] = [];
+    let mut p = 8 + largo(ref d, 4);
+    while p + 8 <= d.len() and l.len() < 38 {
+        let mut s = Sonido { desde: 0, largo: 0, vuelta: 0, vuelta_largo: 0 };
+        if bytes.pone(ref d, p, ref "FORM") {
+            let n = largo(ref d, p + 4);
+            let mut q = p + 12;
+            let mut uno: U64 = 0;
+            let mut otra: U64 = 0;
+            while q + 8 <= p + 8 + n and q + 8 <= d.len() {
+                if bytes.pone(ref d, q, ref "VHDR") { uno = largo(ref d, q + 8); otra = largo(ref d, q + 12); }
+                if bytes.pone(ref d, q, ref "BODY") { s.desde = q + 8; }
+                let k = largo(ref d, q + 4);
+                q += 8 + k + (k & 1);
+            }
+            if s.desde > 0 and uno < 1000000 and otra < 1000000 {
+                s.largo = uno & 131070;
+                s.vuelta = s.desde + uno;
+                s.vuelta_largo = otra & 131070;
+            }
+            p += 8 + n;
+        } else { p += 4; }
+        l.push(s);
+    }
+    l
+}
+
+fn calla() -> Voz {
+    Voz {
+        chip: paula.nueva(), fila: -1, espera: 0, marca: -1, veces: 255, volumen: 0, cada: 0, falta: 0, baja: false, quieta: false, vuelta: 0,
+        vuelta_largo: 0, luego: 0, luego_largo: 0, nota: 0, sonido: 0, orden: 0,
+    }
+}
+
+/// Prepara una canción para sonar a `salida` instantes por segundo.
+pub fn monta(d: ref List[U8], salida: U32) -> Option[SoundPlayer] effects { alloc } {
+    let n = largo(ref d, 4);
+    if n < 27 or 8 + n > d.len() { return None; }
+    let sonidos = lee_sonidos(ref d);
+    let mut hay = false;
+    for s in sonidos { if s.desde > 0 { hay = true; } }
+    if not hay { return None; }
+    let bajo: U32 = bytes.u16(ref d, 8);
+    let mut x = SoundPlayer {
+        d: d.copy(), filas: 11, fin: 8 + n, silencio: d.len(), sonidos: sonidos, voces: [], cuadro: 0, reloj: bajo.to_f64() + 1.0, salida: salida.to_f64(),
+        falta: 0.0, acabada: false,
+    };
+    for i in 0..4 { let _i = i; x.d.push(0); x.voces.push(calla()); }
+    Some(x)
+}
+
+fn periodo_de(n: U64) -> I32 {
+    let t: Array[I32, 39] = [
+        1076, 1016, 960, 856, 808, 762, 720, 678, 640, 604, 570, 538, 508, 480, 453, 428, 404, 381, 360, 339, 320, 302, 285, 269, 254, 240, 226, 214,
+        202, 190, 180, 170, 160, 151, 143, 135, 127, 120, 113,
+    ];
+    if n == 0 or n > 39 { 0 } else { t[n - 1] }
+}
+
+/// Pasa la voz a su fila siguiente, si no está esperando.
+fn avanza(x: mut SoundPlayer, i: U64) requires i < x.voces.len() "hay cuatro voces" {
+    if x.voces[i].espera > 0 {
+        x.voces[i].espera -= 1;
+        if x.voces[i].espera > 0 { return (); }
+    }
+    x.voces[i].fila += 1;
+    if x.voces[i].fila < 0 { return (); }
+    let f: U64 = x.voces[i].fila;
+    let p = x.filas + f * 12 + i * 3;
+    if p + 3 > x.fin { return (); }
+    x.voces[i].nota = bytes.u8(ref x.d, p);
+    x.voces[i].sonido = bytes.u8(ref x.d, p + 1);
+    x.voces[i].orden = bytes.u8(ref x.d, p + 2);
+}
+
+fn obedece(v: mut Voz) -> Bool {
+    let o = v.orden;
+    v.orden = 0;
+    if o >= 3 and o <= 66 { v.volumen = o - 3; v.chip.volumen = v.volumen; }
+    if o == 67 { paula.apaga(mut v.chip); }
+    if o >= 87 and o <= 136 and v.espera == 0 { v.espera = o - 86; }
+    if o >= 167 and o <= 186 {
+        v.baja = o >= 177;
+        v.cada = if v.baja { o - 176 } else { o - 166 };
+        v.falta = v.cada;
+    }
+    if o == 207 { v.quieta = true; }
+    if o == 208 { v.quieta = false; }
+    if o >= 210 and o <= 219 and v.veces == 255 { v.marca = v.fila; v.veces = o - 209; }
+    if o == 220 { if v.veces == 0 { v.veces = 255; } else { v.veces -= 1; v.fila = v.marca; } }
+    if o == 221 { v.fila -= 1; }
+    if o == 222 { v.fila = -1; return true; }
+    false
+}
+
+fn toca(x: mut SoundPlayer, i: U64) requires i < x.voces.len() "hay cuatro voces" {
+    let n = x.voces[i].nota;
+    x.voces[i].nota = 0;
+    if n == 0 or n > 39 { return (); }
+    paula.apaga(mut x.voces[i].chip);
+    x.voces[i].chip.periodo = periodo_de(n);
+    let s = x.voces[i].sonido;
+    x.voces[i].luego_largo = 0;
+    x.voces[i].vuelta_largo = 0;
+    if s == 0 or s > x.sonidos.len() { return (); }
+    x.voces[i].luego = x.sonidos[s - 1].desde;
+    x.voces[i].luego_largo = x.sonidos[s - 1].largo;
+    x.voces[i].vuelta = x.sonidos[s - 1].vuelta;
+    x.voces[i].vuelta_largo = x.sonidos[s - 1].vuelta_largo;
+}
+
+/// El volumen que sube o baja, y la nota que quedó pedida.
+fn sigue(v: mut Voz, silencio: U64) {
+    if not v.quieta {
+        v.chip.luego = if v.vuelta_largo > 0 { v.vuelta } else { silencio };
+        v.chip.luego_largo = if v.vuelta_largo > 0 { v.vuelta_largo } else { 2 };
+    }
+    if v.cada > 0 {
+        v.falta -= 1;
+        if v.falta == 0 {
+            v.falta = v.cada;
+            if v.volumen == (if v.baja { 0 } else { 63 }) { v.cada = 0; } else { v.volumen += if v.baja { -1 } else { 1 }; }
+            v.chip.volumen = v.volumen;
+        }
+    }
+    if v.luego_largo > 0 {
+        v.chip.luego = v.luego;
+        v.chip.luego_largo = v.luego_largo;
+        v.chip.volumen = v.volumen;
+        paula.enciende(mut v.chip);
+        v.luego_largo = 0;
+    }
+}
+
+fn paso(x: mut SoundPlayer) {
+    x.falta += x.salida * x.reloj / 709379.0;
+    let silencio = x.silencio;
+    for i in 0..x.voces.len() { sigue(mut x.voces[i], silencio); }
+    x.cuadro = if x.cuadro == 0 { 5 } else { x.cuadro - 1 };
+    if x.cuadro > 0 { return (); }
+    for i in 0..x.voces.len() { avanza(mut x, i); }
+    for i in 0..x.voces.len() { toca(mut x, i); }
+    for i in 0..x.voces.len() { if obedece(mut x.voces[i]) { x.acabada = true; } }
+}
+
+/// Suma `n` instantes de música a `sale`.
+pub fn rellena(x: mut SoundPlayer, sale: mut List[F32], n: U64) requires sale.len() >= n * 2 "dos números por instante" {
+    let mut hecho: U64 = 0;
+    while hecho < n {
+        while x.falta < 1.0 { paso(mut x); }
+        let mut k: U64 = x.falta.to_i64();
+        if k > n - hecho { k = n - hecho; }
+        x.falta -= k.to_f64();
+        for i in 0..x.voces.len() {
+            let izquierda = i == 0 or i == 3;
+            paula.mezcla(mut x.voces[i].chip, ref x.d, mut sale, hecho, k, if izquierda { 1.0 } else { 0.4 }, if izquierda { 0.4 } else { 1.0 }, x.salida);
+        }
+        hecho += k;
+    }
+}
+
+/// Los instantes que dura, o `tope` si no acaba antes. La deja en su final.
+pub fn dura(x: mut SoundPlayer, tope: U64) -> U64 {
+    let mut n = 0.0;
+    while not x.acabada and n < tope.to_f64() { x.falta = 0.0; paso(mut x); n += x.falta; }
+    n.to_i64()
+}

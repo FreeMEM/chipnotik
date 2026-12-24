@@ -15,9 +15,11 @@ use musica.maxtrax
 use musica.mdx
 use musica.mfp
 use musica.midi
+use musica.pierre
 use musica.pokeynoise
 use musica.quartet
 use musica.sonix
+use musica.soundplayer
 use musica.soundsmith
 use musica.tfmx
 
@@ -54,6 +56,21 @@ fn de_empaquetado(ruta: ref Text) -> Text effects { alloc } {
         if i + 1 < partes.len() { t = t + partes[i] + "/"; } else {
             let n = partes[i].copy();
             t = t + (if n.starts_with("MFP.") { "SMP." } else { "smp." }) + sin_principio(ref n);
+        }
+    }
+    t
+}
+
+/// Los sonidos de una de SoundPlayer: `smp.nombre` para `sjs.nombre`; vacío si se llama de otra manera.
+fn de_soundplayer(ruta: ref Text) -> Text effects { alloc } {
+    let mut t = "";
+    let partes = ruta.split("/");
+    for i in 0..partes.len() {
+        if i + 1 < partes.len() { t = t + partes[i] + "/"; } else {
+            let n = partes[i].copy();
+            let grande = n.starts_with("SJS.");
+            if not grande and not n.starts_with("sjs.") { return ""; }
+            t = t + (if grande { "SMP." } else { "smp." }) + sin_principio(ref n);
         }
     }
     t
@@ -341,6 +358,14 @@ pub fn lee(leer: ref Key[FsRead], ruta: ref Text) -> Result[List[U8], Text] effe
                 return Ok(fst.junta(ref d, ref una, ref otra));
             }
             if sonix.es_partitura(ref d) { return con_sonix(ref leer, ref ruta, ref d); }
+            if soundplayer.es_partitura(ref d) {
+                let otra = de_soundplayer(ref ruta);
+                if otra != "" { return match leer.read_bytes(otra.copy()) { Err(_) => Err("faltan sus sonidos, " + otra), Ok(m) => Ok(soundplayer.junta(ref d, ref m)), }; }
+            }
+            if pierre.es_partitura(ref d) {
+                let una = suyo(ref leer, ref ruta, "smp.set".bytes());
+                return if una.len() == 0 { Err("faltan sus muestras, smp.set") } else { Ok(pierre.junta(ref d, ref una)) };
+            }
             if goat.es(ref d) { return Ok(goat.con_nombre(ref d, ref ruta)); }
             if mbm.es_partitura(ref d) {
                 let una = suyo(ref leer, ref ruta, mbm.muestras(ref d));
