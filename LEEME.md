@@ -52,7 +52,7 @@ También obedece a las teclas multimedia del escritorio.
 - **Spectrum, CPC y SAM Coupé:** AY, VTX, de PT1 a PT3, STC, ASC, SQT, Beepola, TurboFM, Starkos, Arkos Tracker 2 y 3.
 - **Atari:** SNDH, SC68, YM, MusicMon 2, SidSound Designer, Magic Synth, SAP.
 - **MSX y ordenadores japoneses:** KSS, MGSDRV, MPK, MoonBlaster, MuSICA, FAC SoundTracker, MDX, S98, PMD, FMP, EUP.
-- **PC:** S3M, XM, IT, STM, MTM, 669, FAR, ULT, D00, RAD, Loudness ("Tyrian"), RIX (los juegos de Softstar), IMF (los juegos de Id Software y Apogee), capturas DRO de DOSBox, HSC, CMF y más, y MIDI con FluidSynth.
+- **PC:** S3M, XM, IT, STM, MTM, 669, FAR, ULT, D00, RAD, Loudness ("Tyrian"), RIX (los juegos de Softstar), AMusic, Surprise! AdLib Tracker, Mlat, Digital FM y Master Tracker, IMF (los juegos de Id Software y Apogee), capturas DRO de DOSBox, HSC, CMF y más, y MIDI con FluidSynth.
 
 Los motores están en `musica/`, uno por formato, y los chips en `maquinas/`. La mayoría se ha comparado con grabaciones, con la
 rutina original corriendo en la máquina imitada o con otros reproductores; algunos no se han podido comparar con nada y puede

@@ -1,0 +1,650 @@
+module musica.opl_pistas level 1
+
+use comun.bytes
+use maquinas.opl
+
+// Los trackers de AdLib: programas de PC para escribir música en filas y columnas, como los del Amiga, pero con el chip en vez
+// de muestras. Hay un motor para todos y un lector para cada fichero: AMusic (AMD), Surprise! AdLib Tracker (SAT y SA2), Mlat
+// AdLib Tracker (MAD), Digital FM (DFM) y Master Tracker (MTR). Las reglas salen de leer, como documentación, los de AdPlug.
+//
+// Cada casilla guarda la nota, el sonido, la orden y sus dos números. Las órdenes, con el número que les damos aquí:
+//   1 arpegio; 2 y 3 sube y baja; 4 desliza hasta la nota; 5 vibrato; 6 y 7, lo mismo que 4 y 5 y además el volumen;
+//   8 volumen poco a poco; 9 volumen; 10 volumen de las dos ondas; 11 salta en la lista; 12 pasa al compás siguiente;
+//   13 a 15 velocidad, según el programa; 16 suelta la tecla; 17 y 18 cuánto tiemblan el volumen y el tono; 22 y 23 sube y
+//   baja el tono una sola vez; 25 volumen de una de las ondas.
+
+type Canal {
+    nota: U32, sonido: U64,
+    /// El tono de ahora y al que va: el número del chip y la octava.
+    f: U32, octava: U32, meta_f: U32, meta_octava: U32,
+    pulsa: Bool,
+    /// Los volúmenes de la onda que tuerce y de la que suena, de 0 a 63.
+    vol_a: U32, vol_b: U32,
+    orden: U32, a: U32, b: U32, n: U32,
+    desliza: U32, vibra_a: U32, vibra_b: U32, giro: U32,
+    lista: U64, lista_t: U32,
+}
+
+pub type Pistas {
+    canales: List[Canal],
+    /// Trece números por sonido: los once del chip, dónde empieza su arpegio y a qué velocidad va.
+    sonidos: List[U32],
+    arpegio: List[U32], arpegio_que: List[U32],
+    /// Qué pista toca cada canal en cada compás, contando desde 1.
+    compases: List[U64],
+    /// Las casillas: nota, sonido y orden en una lista, y los números de la orden en la otra.
+    quien: List[U32], cuanto: List[U32],
+    orden: List[U64], vuelve: U64,
+    filas: U64, activos: U32,
+    /// Los pasos por segundo: fijos, o según el tempo (1, el tempo; 2, el tempo como en los MOD).
+    fijo: F64, clase: U32,
+    tempo: U32, velocidad: U32,
+    falta: U32, lugar: U64, fila: U64, tiembla: U32,
+    parada: Bool, fin: Bool,
+}
+
+fn amd(d: ref List[U8]) -> Bool { let m = bytes.u32b(ref d, 1062); d.len() > 1080 and (m == 1013968721 or m == 1298220143) }
+fn sat(d: ref List[U8]) -> Bool { d.len() > 1200 and bytes.u32b(ref d, 0) == 1396794452 and bytes.u8(ref d, 4) > 0 and bytes.u8(ref d, 4) < 10 }
+fn mad(d: ref List[U8]) -> Bool { d.len() > 476 and bytes.u32b(ref d, 0) == 1296122923 }
+fn dfm(d: ref List[U8]) -> Bool { d.len() > 940 and bytes.u32b(ref d, 0) == 1145457946 and bytes.u8(ref d, 4) < 2 }
+fn mtr(d: ref List[U8]) -> Bool { d.len() > 400 and bytes.u32b(ref d, 0) == 1297371713 and bytes.u8(ref d, 4) == 67 and (bytes.u8(ref d, 5) == 32 or bytes.u8(ref d, 5) == 75) }
+
+/// ¿Es de uno de estos programas?
+pub fn es(d: ref List[U8]) -> Bool { amd(ref d) or sat(ref d) or mad(ref d) or dfm(ref d) or mtr(ref d) }
+
+/// Cómo se llama su formato.
+pub fn formato(d: ref List[U8]) -> Text {
+    if amd(ref d) { return "AMusic"; }
+    if sat(ref d) { return "Surprise! AdLib Tracker"; }
+    if mad(ref d) { return "Mlat AdLib Tracker"; }
+    if dfm(ref d) { "Digital FM" } else { "Master Tracker" }
+}
+
+fn vacia() -> Pistas effects { alloc } {
+    let mut canales: List[Canal] = [];
+    for _c in 0..9 {
+        canales.push(Canal {
+            nota: 0, sonido: 0, f: 0, octava: 0, meta_f: 0, meta_octava: 0, pulsa: false, vol_a: 0, vol_b: 0, orden: 0, a: 0, b: 0, n: 0,
+            desliza: 0, vibra_a: 0, vibra_b: 0, giro: 0, lista: 0, lista_t: 0,
+        });
+    }
+    let mut sonidos: List[U32] = [];
+    for _i in 0..64 * 13 { sonidos.push(0); }
+    Pistas {
+        canales: canales, sonidos: sonidos, arpegio: [], arpegio_que: [], compases: [], quien: [], cuanto: [], orden: [], vuelve: 0, filas: 64,
+        activos: 511, fijo: 50.0, clase: 0, tempo: 0, velocidad: 6, falta: 0, lugar: 0, fila: 0, tiembla: 0, parada: false, fin: false,
+    }
+}
+
+/// Hace sitio para `n` compases, cada uno con sus nueve pistas seguidas.
+fn reserva(x: mut Pistas, n: U64) effects { alloc } {
+    for i in 0..n * 9 { x.compases.push(i + 1); }
+    for _i in 0..n * 9 * x.filas { x.quien.push(0); x.cuanto.push(0); }
+}
+
+fn pon(x: mut Pistas, pista: U64, fila: U64, nota: U32, sonido: U32, orden: U32, a: U32, b: U32, n: U32) {
+    let i = pista * x.filas + fila;
+    if i >= x.quien.len() { return (); }
+    x.quien[i] = nota | sonido << 8 | orden << 16;
+    x.cuanto[i] = n | a << 8 | b << 16;
+}
+
+/// Los once números de un sonido en `d`, por el orden en que los guarda cada programa. En `x` van: la unión de las dos ondas y,
+/// de cada una, el múltiplo, el ataque, la caída, la forma y el volumen.
+fn sonido(x: mut Pistas, d: ref List[U8], cual: U64, de: U64, sitios: ref List[U64]) {
+    for k in 0..sitios.len() { if sitios[k] < 13 { x.sonidos[cual * 13 + sitios[k]] = bytes.u8(ref d, de + k); } }
+}
+
+/// El volumen de AMusic: 64 pasos que no van por igual.
+fn volumen_amd(v: U32) -> U32 effects { alloc } {
+    let t: List[U32] = [
+        0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 9, 9, 10, 10, 11, 12, 12, 13, 14, 14, 15, 16, 16, 17, 18, 19, 20, 20, 21, 22, 23, 24, 25, 26,
+        27, 28, 29, 30, 31, 33, 34, 35, 37, 38, 40, 41, 43, 45, 46, 48, 50, 53, 55, 58, 60, 63,
+    ];
+    if v < 64 { t[v] } else { 63 }
+}
+
+fn casilla_amd(x: mut Pistas, d: ref List[U8], i: U64, pista: U64, fila: U64) effects { alloc } {
+    let v: U32 = bytes.u8(ref d, i) & 127;
+    let q: U32 = bytes.u8(ref d, i + 1);
+    let t: U32 = bytes.u8(ref d, i + 2);
+    let nota = if t >> 4 == 0 { 0 } else { (t >> 1 & 7) * 12 + (t >> 4) };
+    let mut a = v / 10;
+    let mut b = v % 10;
+    let mut n = v;
+    let pide = q & 15;
+    let mut orden: U32 = 0;
+    if pide == 0 and v > 0 { orden = 1; }
+    if pide == 1 or pide == 2 { orden = pide + 1; }
+    if pide == 3 { orden = 25; }
+    if pide == 4 { orden = 9; n = volumen_amd(v); }
+    if pide == 5 { orden = 11; }
+    if pide == 6 { orden = 12; }
+    if pide == 7 { orden = 13; }
+    if pide == 8 { orden = 4; }
+    if pide == 9 {
+        // El primer número dice qué hace: los dos temblores del chip, o subir y bajar el volumen.
+        if a == 0 { orden = 17; }
+        if a == 1 { orden = 18; }
+        if a == 2 { orden = 8; a = b; b = 0; }
+        if a == 3 { orden = 8; a = 0; }
+    }
+    pon(mut x, pista, fila, nota, q >> 4 | (t & 1) << 4, orden, a, b, n);
+}
+
+fn de_amd(x: mut Pistas, d: ref List[U8]) effects { alloc } {
+    let sitios: List[U64] = [1, 9, 3, 5, 7, 2, 10, 4, 6, 8, 0];
+    for i in 0..26 { sonido(mut x, ref d, i, 48 + i * 34 + 23, ref sitios); }
+    let largo: U64 = bytes.u8(ref d, 932);
+    for i in 0..if largo > 128 { 128 } else { largo } { x.orden.push(bytes.u8(ref d, 934 + i)); }
+    let hay: U64 = bytes.u8(ref d, 933);
+    x.clase = 1;
+    x.tempo = 50;
+    reserva(mut x, 64);
+    let mut p: U64 = 1072;
+    if bytes.u8(ref d, 1071) == 16 {
+        for c in 0..hay + 1 { for f in 0..64 { for v in 0..9 { if p + 2 < d.len() { casilla_amd(mut x, ref d, p, c * 9 + v, f); } p += 3; } } }
+        return ();
+    }
+    for i in 0..(hay + 1) * 9 {
+        let t: U64 = bytes.u16(ref d, p);
+        p += 2;
+        if i < 576 { x.compases[i] = if t < 576 { t + 1 } else { 0 }; }
+    }
+    let cuantas: U64 = bytes.u16(ref d, p);
+    p += 2;
+    for _t in 0..cuantas {
+        if p + 2 < d.len() {
+            let pista: U64 = bytes.u16(ref d, p);
+            p += 2;
+            let mut f: U64 = 0;
+            while f < 64 and p < d.len() {
+                let v: U64 = d[p];
+                // Con el bit de arriba, unas cuantas filas vacías.
+                if v > 127 { f += if v == 128 { 1 } else { v - 128 }; p += 1; } else {
+                    if pista < 576 { casilla_amd(mut x, ref d, p, pista, f); }
+                    p += 3;
+                    f += 1;
+                }
+            }
+        }
+    }
+}
+
+/// La orden de Surprise! AdLib Tracker, con nuestro número.
+fn orden_sat(q: U32, n: U32) -> U32 {
+    if q == 0 { return if n == 0 { 0 } else { 1 }; }
+    if q < 7 { return q + 1; }
+    if q == 8 { return 16; }
+    if q == 10 { return 8; }
+    if q == 11 { return 11; }
+    if q == 12 { return 10; }
+    if q == 13 { return 12; }
+    if q == 15 { 14 } else { 0 }
+}
+
+fn de_sat(x: mut Pistas, d: ref List[U8]) effects { alloc } {
+    let version: U32 = bytes.u8(ref d, 4);
+    let ancho: U64 = if version > 3 { 15 } else { 11 };
+    let sitios: List[U64] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+    // Las tres primeras versiones no traían arpegio: los dos últimos números no son suyos, pero tampoco se usan.
+    for i in 0..31 { sonido(mut x, ref d, i, 5 + i * ancho, ref sitios); }
+    let mut p = 5 + 31 * ancho + 29 * 17 + 3;
+    let lista = p;
+    p += if version == 1 { 255 } else { 128 };
+    let hay: U64 = bytes.u16(ref d, p);
+    let largo: U64 = bytes.u8(ref d, p + 2);
+    x.vuelve = bytes.u8(ref d, p + 3);
+    for i in 0..if largo > 128 { 128 } else { largo } { x.orden.push(bytes.u8(ref d, lista + i)); }
+    x.tempo = bytes.u16(ref d, p + 4);
+    x.clase = 2;
+    if version < 7 { x.tempo = x.tempo * 5 / 2; }
+    p += 6;
+    if version > 4 {
+        for i in 0..256 { x.arpegio.push(bytes.u8(ref d, p + i)); x.arpegio_que.push(bytes.u8(ref d, p + 256 + i)); }
+        p += 512;
+    }
+    let n = if hay > 64 { 64 } else { hay };
+    reserva(mut x, 64);
+    if version > 7 { for i in 0..576 { x.compases[i] = bytes.u8(ref d, p + i); } p += 576; }
+    if version == 9 {
+        // El bit de arriba es el primer canal.
+        let m: U32 = bytes.u16(ref d, p);
+        x.activos = 0;
+        for c in 0..9 { let k: U32 = c; x.activos = x.activos | (m >> (15 - k) & 1) << k; }
+        p += 2;
+    }
+    let sube: U32 = if version < 3 { 24 } else { if version < 6 { 12 } else { 0 } };
+    // Las viejas gastan cinco octetos por casilla, y las nuevas tres. Desde la 8 van pista a pista.
+    let paso: U64 = if version < 7 { 5 } else { 3 };
+    for c in 0..n { for f in 0..64 { for v in 0..9 {
+        let i = p + (if version > 7 { (c * 9 + v) * 64 + f } else { (c * 64 + f) * 9 + v }) * paso;
+        if i + paso <= d.len() {
+            let u: U32 = bytes.u8(ref d, i);
+            let w: U32 = bytes.u8(ref d, i + 1);
+            let z: U32 = bytes.u8(ref d, i + 2);
+            if version < 7 {
+                let a: U32 = bytes.u8(ref d, i + 3) & 15;
+                let b: U32 = bytes.u8(ref d, i + 4) & 15;
+                pon(mut x, c * 9 + v, f, if u == 0 { 0 } else { u + sube & 255 }, w & 63, orden_sat(z & 15, a * 16 + b), a, b, a * 16 + b);
+            } else { pon(mut x, c * 9 + v, f, u >> 1, w >> 4 | (u & 1) << 4, orden_sat(w & 15, z), z >> 4, z & 15, z); }
+        }
+    } } }
+}
+
+fn de_mad(x: mut Pistas, d: ref List[U8]) effects { alloc } {
+    let sitios: List[U64] = [2, 1, 10, 9, 4, 3, 6, 5, 8, 7];
+    for i in 0..9 { sonido(mut x, ref d, i, 12 + i * 20, ref sitios); }
+    let largo: U64 = bytes.u8(ref d, 185);
+    let hay: U64 = bytes.u8(ref d, 186);
+    let reloj = bytes.u8(ref d, 187);
+    x.fijo = if reloj == 0 { 8.0 } else { reloj.to_f64() };
+    x.velocidad = 1;
+    x.filas = 32;
+    reserva(mut x, hay);
+    for c in 0..hay { for f in 0..32 { for v in 0..9 {
+        let e: U32 = bytes.u8(ref d, 188 + (c * 32 + f) * 9 + v);
+        pon(mut x, c * 9 + v, f, if e < 97 { e } else { 0 }, 0, if e == 255 { 16 } else { if e == 254 { 12 } else { 0 } }, 0, 0, 0);
+    } } }
+    for i in 0..largo { let c: U64 = bytes.u8(ref d, 188 + hay * 288 + i); x.orden.push(if c == 0 { 0 } else { c - 1 }); }
+    // Aquí cada canal tiene su sonido, y no cambia.
+    for c in 0..9 { elige(mut x, c, c); }
+}
+
+fn de_dfm(x: mut Pistas, d: ref List[U8]) effects { alloc } {
+    let v0: U32 = bytes.u8(ref d, 39);
+    x.velocidad = if v0 == 0 { 1 } else { v0 };
+    x.fijo = 125.0;
+    let sitios: List[U64] = [1, 2, 9, 10, 3, 4, 5, 6, 7, 8, 0];
+    for i in 0..32 { sonido(mut x, ref d, i, 424 + i * 11, ref sitios); }
+    let mut i: U64 = 0;
+    while i < 128 and bytes.u8(ref d, 776 + i) != 128 { x.orden.push(bytes.u8(ref d, 776 + i)); i += 1; }
+    let hay: U64 = bytes.u8(ref d, 904);
+    reserva(mut x, if hay > 64 { 64 } else { hay });
+    let mut p: U64 = 905;
+    for _c in 0..hay {
+        let cual: U64 = bytes.u8(ref d, p);
+        p += 1;
+        for f in 0..64 { for v in 0..9 {
+            let n: U32 = bytes.u8(ref d, p);
+            p += 1;
+            let nota = if n & 15 == 15 { 127 } else { (n >> 4 & 7) * 12 + (n & 15) };
+            let mut son: U32 = 0;
+            let mut orden: U32 = 0;
+            let mut va: U32 = 0;
+            if n > 127 {
+                let e: U32 = bytes.u8(ref d, p);
+                p += 1;
+                va = e & 31;
+                let q = e >> 5;
+                if q == 1 { son = va + 1; }
+                if q == 2 { orden = 9; va = 63 - va * 2; }
+                if q == 3 { orden = 15; }
+                if q == 4 { orden = 22; }
+                if q == 5 { orden = 23; }
+                if q == 7 { orden = 12; va = 0; }
+            }
+            if cual < 64 { pon(mut x, cual * 9 + v, f, nota, son, orden, va >> 4, va & 15, va); }
+        } }
+    }
+}
+
+/// Un número escrito con dos cifras o más en base 16.
+fn cifras(d: ref List[U8], i: U64, n: U64) -> U32 {
+    let mut r: U32 = 0;
+    for k in 0..n {
+        let c: U32 = bytes.u8(ref d, i + k);
+        r = r * 16 + (if c > 47 and c < 58 { c - 48 } else { if c > 64 and c < 71 { c - 55 } else { 0 } });
+    }
+    r
+}
+
+fn de_mtr(x: mut Pistas, d: ref List[U8]) effects { alloc } {
+    let nuevo = bytes.u8(ref d, 5) == 75;
+    let en: U64 = if nuevo { 10 } else { 27 };
+    let salta: U64 = if nuevo { 6 } else { 3 };
+    let voces: U64 = cifras(ref d, en, 2) + 1;
+    let hay: U64 = cifras(ref d, en + salta, 2) + 1;
+    let largo: U64 = cifras(ref d, en + salta + 3, 2) + 1;
+    let sonidos: U64 = if nuevo { cifras(ref d, 22, 2) } else { 64 };
+    x.vuelve = cifras(ref d, if nuevo { 25 } else { 36 }, 2);
+    let reloj = if nuevo { cifras(ref d, 28, 4) } else { bytes.u16(ref d, 50) };
+    x.fijo = 1193180.0 / (if reloj < 1000 { 17039.0 } else { reloj.to_f64() });
+    let lista: U64 = if nuevo { 70 } else { 53 };
+    for i in 0..largo { x.orden.push(bytes.u8(ref d, lista + i)); }
+    let sitios: List[U64] = [1, 9, 3, 5, 0, 7, 2, 10, 4, 6, 99, 8];
+    for i in 0..if sonidos > 64 { 64 } else { sonidos } {
+        let de = lista + 256 + i * 64;
+        if bytes.u8(ref d, de + 20) == 2 { sonido(mut x, ref d, i, de + 21, ref sitios); }
+    }
+    reserva(mut x, hay);
+    let p = lista + 256 + sonidos * 64;
+    for c in 0..hay { for f in 0..64 { for v in 0..if voces > 9 { 9 } else { voces } {
+        let i = p + ((c * 64 + f) * voces + v) * 4;
+        let u: U32 = bytes.u8(ref d, i);
+        let q: U32 = bytes.u8(ref d, i + 2) & 15;
+        let n: U32 = bytes.u8(ref d, i + 3);
+        let mut nota = (u >> 4) * 12 + (u & 15);
+        let mut son: U32 = bytes.u8(ref d, i + 1) & 63;
+        let mut orden: U32 = if q == 0 and n > 0 { 1 } else { 0 };
+        let mut va = n;
+        if q == 1 or q == 2 { orden = q + 1; }
+        if q == 3 or q == 4 { orden = q + 19; }
+        if q == 5 { orden = 10; va = if n > 63 { 0 } else { 63 - n }; }
+        if q == 11 { orden = 14; }
+        if q == 15 and n == 1 { orden = 12; va = 0; }
+        if q == 15 and n == 2 { nota = 127; son = 0; }
+        pon(mut x, c * 9 + v, f, nota & 127, son, orden, va >> 4, va & 15, va);
+    } } }
+}
+
+/// Preparada para tocar desde el principio.
+pub fn monta(d: ref List[U8]) -> Pistas effects { alloc } {
+    let mut x = vacia();
+    if amd(ref d) { de_amd(mut x, ref d); } else {
+        if sat(ref d) { de_sat(mut x, ref d); } else {
+            if mad(ref d) { de_mad(mut x, ref d); } else { if dfm(ref d) { de_dfm(mut x, ref d); } else { de_mtr(mut x, ref d); } }
+        }
+    }
+    x
+}
+
+/// El título y el autor: 0 y 1.
+pub fn dice(d: ref List[U8], que: U32) -> Text effects { alloc } {
+    if que > 1 { return ""; }
+    if amd(ref d) { return bytes.texto(ref d, if que == 0 { 0 } else { 24 }, 24); }
+    if que == 1 or mad(ref d) { return ""; }
+    if dfm(ref d) { let n: U64 = bytes.u8(ref d, 6); return bytes.texto(ref d, 7, if n > 32 { 32 } else { n }); }
+    if mtr(ref d) { return bytes.texto(ref d, if bytes.u8(ref d, 5) == 75 { 50 } else { 6 }, 20); }
+    // En este el título va entre comillas, por los nombres de los sonidos.
+    let de: U64 = 5 + 31 * (if bytes.u8(ref d, 4) > 3 { 15 } else { 11 });
+    let mut sale: List[U8] = [];
+    let mut largo: U64 = 0;
+    let mut dentro = false;
+    for i in 0..29 {
+        for k in 1..17 {
+            let c = bytes.u8(ref d, de + i * 17 + k);
+            if c == 34 { if dentro { largo = sale.len(); } dentro = true; } else { if dentro { if c > 32 { sale.push(c); } else { if sale.len() > 0 and sale[sale.len() - 1] != 32 { sale.push(32); } } } }
+        }
+        if dentro and sale.len() > 0 and sale[sale.len() - 1] != 32 { sale.push(32); }
+    }
+    bytes.texto(ref sale, 0, largo)
+}
+
+// El motor.
+
+fn da(x: ref Pistas, s: U64, k: U64) -> U32 { x.sonidos[(if s < 64 { s } else { 0 }) * 13 + k] }
+
+fn elige(x: mut Pistas, c: U64, s: U64) {
+    x.canales[c].sonido = s;
+    x.canales[c].vol_a = 63 - (da(ref x, s, 9) & 63);
+    x.canales[c].vol_b = 63 - (da(ref x, s, 10) & 63);
+}
+
+fn pon_volumen(x: ref Pistas, o: mut opl.Opl, c: U64) {
+    let s = x.canales[c].sonido;
+    let r = 64 + opl.sitio(c);
+    opl.escribe(mut o, r, 63 - x.canales[c].vol_a | da(ref x, s, 9) & 192);
+    opl.escribe(mut o, r + 3, 63 - x.canales[c].vol_b | da(ref x, s, 10) & 192);
+}
+
+fn pon_tono(x: ref Pistas, o: mut opl.Opl, c: U64) {
+    let v: U32 = c;
+    let f = x.canales[c].f;
+    opl.escribe(mut o, 160 + v, f & 255);
+    opl.escribe(mut o, 176 + v, f >> 8 & 3 | (x.canales[c].octava & 7) << 2 | (if x.canales[c].pulsa { 32 } else { 0 }));
+}
+
+/// El número del chip para cada nota de la octava.
+fn tono(nota: U32) -> U32 {
+    let t: Array[U32, 12] = [340, 363, 385, 408, 432, 458, 485, 514, 544, 577, 611, 647];
+    t[nota % 12]
+}
+
+fn pon_nota(x: mut Pistas, o: mut opl.Opl, c: U64, nota: U32) {
+    if nota == 127 { x.canales[c].pulsa = false; pon_tono(ref x, mut o, c); return (); }
+    let n = if nota > 96 { 95 } else { if nota == 0 { 0 } else { nota - 1 } };
+    x.canales[c].f = tono(n);
+    x.canales[c].octava = n / 12;
+}
+
+fn toca(x: mut Pistas, o: mut opl.Opl, c: U64) {
+    let v: U32 = c;
+    let r = opl.sitio(v);
+    let s = x.canales[c].sonido;
+    opl.escribe(mut o, 176 + v, 0);
+    for k in 0..2 {
+        let q: U32 = r + k * 3;
+        opl.escribe(mut o, 32 + q, da(ref x, s, 1 + k));
+        opl.escribe(mut o, 96 + q, da(ref x, s, 3 + k));
+        opl.escribe(mut o, 128 + q, da(ref x, s, 5 + k));
+        opl.escribe(mut o, 224 + q, da(ref x, s, 7 + k));
+    }
+    opl.escribe(mut o, 192 + v, da(ref x, s, 0));
+    x.canales[c].pulsa = true;
+    pon_tono(ref x, mut o, c);
+    pon_volumen(ref x, mut o, c);
+}
+
+fn sube(x: mut Pistas, c: U64, n: U32) {
+    let f = x.canales[c].f + n;
+    let salta = f >= 686 and x.canales[c].octava < 7;
+    x.canales[c].f = if salta { f / 2 } else { if f > 686 { 686 } else { f } };
+    if salta { x.canales[c].octava += 1; }
+}
+
+fn baja(x: mut Pistas, c: U64, n: U32) {
+    let f = if x.canales[c].f > n { x.canales[c].f - n } else { 0 };
+    let salta = f <= 342 and x.canales[c].octava > 0;
+    x.canales[c].f = if salta { f * 2 } else { if f < 342 { 342 } else { f } };
+    if salta { x.canales[c].octava -= 1; }
+}
+
+fn altura(x: ref Pistas, c: U64) -> U32 { x.canales[c].f + x.canales[c].octava * 1024 }
+
+fn desliza(x: mut Pistas, o: mut opl.Opl, c: U64) {
+    let meta = x.canales[c].meta_f + x.canales[c].meta_octava * 1024;
+    let antes = altura(ref x, c);
+    let n = x.canales[c].desliza;
+    if antes < meta { sube(mut x, c, n); }
+    if antes > meta { baja(mut x, c, n); }
+    let ahora = altura(ref x, c);
+    if antes < meta and ahora > meta or antes > meta and ahora < meta {
+        x.canales[c].f = x.canales[c].meta_f;
+        x.canales[c].octava = x.canales[c].meta_octava;
+    }
+    pon_tono(ref x, mut o, c);
+}
+
+fn vibra(x: mut Pistas, o: mut opl.Opl, c: U64) {
+    let hondo = if x.canales[c].vibra_b > 14 { 14 } else { x.canales[c].vibra_b };
+    if hondo == 0 { return (); }
+    for _i in 0..x.canales[c].vibra_a {
+        let t = x.canales[c].giro + 1 & 63;
+        x.canales[c].giro = t;
+        // Un diente de sierra que sube y baja: 64 pasos la vuelta entera.
+        let n = (if t < 16 { 16 - t } else { if t < 32 { t - 15 } else { if t < 48 { 48 - t } else { t - 47 } } }) / (16 - hondo);
+        if t > 15 and t < 48 { baja(mut x, c, n); } else { sube(mut x, c, n); }
+    }
+    pon_tono(ref x, mut o, c);
+}
+
+fn hasta(v: U32) -> U32 { if v > 63 { 63 } else { v } }
+
+/// Cambia el volumen. `las_dos` es también el de la onda que tuerce.
+fn mueve(x: mut Pistas, o: mut opl.Opl, c: U64, mas: U32, menos: U32, las_dos: Bool) {
+    let b = x.canales[c].vol_b + mas;
+    x.canales[c].vol_b = if b > menos { hasta(b - menos) } else { 0 };
+    if las_dos {
+        let a = x.canales[c].vol_a + mas;
+        x.canales[c].vol_a = if a > menos { hasta(a - menos) } else { 0 };
+    }
+    pon_volumen(ref x, mut o, c);
+}
+
+/// El sonido suma sus dos ondas, en vez de torcer una con otra.
+fn suma(x: ref Pistas, c: U64) -> Bool { da(ref x, x.canales[c].sonido, 0) & 1 == 1 }
+
+/// El arpegio propio de un sonido: una lista de notas con órdenes.
+fn arpegia(x: mut Pistas, o: mut opl.Opl, c: U64) {
+    let s = x.canales[c].sonido;
+    if x.arpegio.len() < 256 or da(ref x, s, 11) == 0 { return (); }
+    if x.canales[c].lista_t > 0 { x.canales[c].lista_t -= 1; return (); }
+    let mut i = x.canales[c].lista & 255;
+    let mut que = x.arpegio_que[i];
+    if que == 255 { return (); }
+    let r = 224 + opl.sitio(c);
+    if que == 252 { x.canales[c].vol_a = hasta(x.arpegio[i]); x.canales[c].vol_b = x.canales[c].vol_a; pon_volumen(ref x, mut o, c); }
+    if que == 253 { x.canales[c].pulsa = false; }
+    if que == 254 { i = x.arpegio[i]; que = x.arpegio_que[i]; } else {
+        if que > 0 and que < 90 {
+            if que > 9 { opl.escribe(mut o, r + 3, que / 10 - 1); }
+            if que % 10 > 0 { opl.escribe(mut o, r, que % 10 - 1); }
+        }
+    }
+    let v = x.arpegio[i];
+    let base = x.canales[c].nota;
+    let pulsa = x.canales[c].pulsa;
+    pon_nota(mut x, mut o, c, if que == 252 { base } else { if v < 97 { base + v } else { if v > 99 { v - 100 } else { base } } });
+    x.canales[c].pulsa = pulsa;
+    pon_tono(ref x, mut o, c);
+    x.canales[c].lista = if que == 255 { i } else { i + 1 };
+    let prisa = da(ref x, s, 12);
+    x.canales[c].lista_t = if prisa == 0 { 255 } else { prisa - 1 };
+}
+
+/// Lo que hace una orden en cada paso, y no solo en su fila.
+fn sigue(x: mut Pistas, o: mut opl.Opl, c: U64) {
+    let q = x.canales[c].orden;
+    let a = x.canales[c].a;
+    let b = x.canales[c].b;
+    let n = x.canales[c].n;
+    if q == 1 {
+        let t = if x.canales[c].giro < 2 { x.canales[c].giro + 1 } else { 0 };
+        x.canales[c].giro = t;
+        let nota = x.canales[c].nota;
+        pon_nota(mut x, mut o, c, nota + (if t == 1 { a } else { if t == 2 { b } else { 0 } }));
+        pon_tono(ref x, mut o, c);
+    }
+    if q == 2 { sube(mut x, c, n); pon_tono(ref x, mut o, c); }
+    if q == 3 { baja(mut x, c, n); pon_tono(ref x, mut o, c); }
+    if q == 4 or q == 6 { desliza(mut x, mut o, c); }
+    if q == 5 or q == 7 { vibra(mut x, mut o, c); }
+    if q > 5 and q < 9 and x.falta % 4 == 0 { mueve(mut x, mut o, c, a, if a > 0 { 0 } else { b }, true); }
+}
+
+/// Lo que hace una orden al llegar a su fila.
+fn manda(x: mut Pistas, o: mut opl.Opl, c: U64, nota: U32) {
+    let q = x.canales[c].orden;
+    let a = x.canales[c].a;
+    let b = x.canales[c].b;
+    let n = x.canales[c].n;
+    if q == 4 {
+        if nota == 127 { x.canales[c].meta_f = x.canales[c].f; x.canales[c].meta_octava = x.canales[c].octava; } else {
+            if nota > 0 { x.canales[c].meta_f = tono(nota - 1); x.canales[c].meta_octava = (nota - 1) / 12; }
+        }
+        if n > 0 { x.canales[c].desliza = n; }
+    }
+    if q == 5 and n > 0 { x.canales[c].vibra_a = a; x.canales[c].vibra_b = b; }
+    if q == 9 or q == 10 {
+        x.canales[c].vol_b = hasta(n);
+        if q == 10 or suma(ref x, c) { x.canales[c].vol_a = hasta(n); }
+        pon_volumen(ref x, mut o, c);
+    }
+    if q == 13 { if n > 0 and n < 32 { x.velocidad = n; } else { x.tempo = n; } }
+    if q == 14 {
+        if n < 32 { x.velocidad = n; }
+        if n > 49 { x.tempo = n; }
+        if n == 0 { x.parada = true; }
+    }
+    if q == 15 { x.velocidad = if n == 0 { 1 } else { n }; }
+    if q == 16 { x.canales[c].pulsa = false; pon_tono(ref x, mut o, c); }
+    if q == 17 or q == 18 {
+        let bit: U32 = if q == 17 { 128 } else { 64 };
+        x.tiembla = if b > 0 { x.tiembla | bit } else { x.tiembla & 255 - bit };
+        opl.escribe(mut o, 189, x.tiembla);
+    }
+    if q == 22 { sube(mut x, c, n); pon_tono(ref x, mut o, c); }
+    if q == 23 { baja(mut x, c, n); pon_tono(ref x, mut o, c); }
+    if q == 25 {
+        if a > 0 { x.canales[c].vol_b = hasta(a * 7); } else { x.canales[c].vol_a = hasta(b * 7); }
+        pon_volumen(ref x, mut o, c);
+    }
+}
+
+fn lee(x: mut Pistas, o: mut opl.Opl) {
+    let compas = x.orden[x.lugar];
+    let mut salta: Option[U64] = None;
+    let mut a_fila: U64 = 0;
+    for c in 0..9 {
+        let k: U32 = c;
+        let hueco = compas * 9 + c;
+        let pista: U64 = if x.activos >> k & 1 == 1 and hueco < x.compases.len() { x.compases[hueco] } else { 0 };
+        let i = pista * x.filas + x.fila;
+        if pista > 0 and i >= x.filas and i - x.filas < x.quien.len() {
+            let u = x.quien[i - x.filas];
+            let w = x.cuanto[i - x.filas];
+            let nota = u & 255;
+            let s: U64 = u >> 8 & 255;
+            let q = u >> 16;
+            if s > 0 { elige(mut x, c, s - 1); pon_volumen(ref x, mut o, c); }
+            x.canales[c].orden = q;
+            x.canales[c].n = w & 255;
+            x.canales[c].a = w >> 8 & 255;
+            x.canales[c].b = w >> 16 & 255;
+            if nota > 0 and q != 4 {
+                x.canales[c].nota = nota;
+                pon_nota(mut x, mut o, c, nota);
+                x.canales[c].meta_f = x.canales[c].f;
+                x.canales[c].meta_octava = x.canales[c].octava;
+                x.canales[c].lista = da(ref x, x.canales[c].sonido, 11);
+                x.canales[c].lista_t = 0;
+                if nota != 127 { toca(mut x, mut o, c); }
+            }
+            manda(mut x, mut o, c, nota);
+            if q == 11 { let a: U64 = w & 255; if a <= x.lugar { x.fin = true; } salta = Some(a); a_fila = 0; }
+            if q == 12 and salta.is_none() { salta = Some(x.lugar + 1); let f: U64 = w & 255; a_fila = if f < x.filas { f } else { 0 }; }
+        }
+    }
+    x.falta = if x.velocidad == 0 { 0 } else { x.velocidad - 1 };
+    match salta {
+        Some(a) => { x.lugar = a; x.fila = a_fila; },
+        None => { x.fila += 1; if x.fila >= x.filas { x.fila = 0; x.lugar += 1; } },
+    }
+}
+
+/// Deja `lugar` en un compás de verdad: la lista puede acabarse o llevar saltos.
+fn asienta(x: mut Pistas) {
+    for _i in 0..256 {
+        if x.lugar >= x.orden.len() {
+            x.fin = true;
+            x.lugar = if x.vuelve < x.orden.len() { x.vuelve } else { 0 };
+        }
+        let c = if x.lugar < x.orden.len() { x.orden[x.lugar] } else { 0 };
+        if c < 128 { return (); }
+        if c - 128 <= x.lugar { x.fin = true; }
+        x.lugar = c - 128;
+    }
+    x.parada = true;
+}
+
+/// Los segundos que dura un paso.
+pub fn espera(x: ref Pistas) -> F64 {
+    let t = x.tempo.to_f64();
+    if x.clase == 1 { return 1.0 / (if x.tempo == 0 { 18.2 } else { t }); }
+    if x.clase == 2 { return 2.5 / (if x.tempo < 5 { 125.0 } else { t }); }
+    1.0 / x.fijo
+}
+
+/// Un paso. Da si ha dado la vuelta o se ha parado.
+pub fn paso(x: mut Pistas, o: mut opl.Opl) -> Bool {
+    if x.parada or x.orden.len() == 0 { return true; }
+    x.fin = false;
+    for c in 0..9 { arpegia(mut x, mut o, c); sigue(mut x, mut o, c); }
+    if x.falta > 0 { x.falta -= 1; return false; }
+    asienta(mut x);
+    if x.parada { return true; }
+    lee(mut x, mut o);
+    asienta(mut x);
+    x.fin or x.parada
+}
