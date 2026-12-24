@@ -1,0 +1,35 @@
+module pruebas.registros_sid level 1
+
+use musica.c64
+use musica.fichero
+use musica.goat
+use maquinas.sid.{Sid}
+
+// Escribe los registros del SID al final de cada cuadro, para comparar una canción de GoatTracker con la rutina de verdad.
+// Lee el nombre del fichero (dentro de --root) y los cuadros que se quieren.
+
+fn linea(s: ref Sid) -> Text effects { alloc } {
+    let mut t = "";
+    for i in 0..25 { t = t + s.r[i].to_text() + " "; }
+    t
+}
+
+fn main(c: Key[Console], disco: Key[FsRead]) -> Result[(), Text] effects { console.print, console.read, fs.read, alloc } {
+    let nombre = c.read_line().unwrap_or("");
+    let cuantos: U64 = c.read_line().unwrap_or("").parse_int().unwrap_or(100);
+    let d = fichero.lee(ref disco, ref nombre)?;
+    if goat.es(ref d) {
+        match goat.monta(ref d, 0, 48000) {
+            None => { c.print("no se abre"); },
+            Some(g) => {
+                let mut x = g;
+                for _i in 0..cuantos { goat.cuadro(mut x); x.chip.n = 0; c.print(linea(ref x.chip)); }
+            },
+        }
+    } else {
+        let mut m = c64.monta(ref d, 0, 48000);
+        // El segundo cuadro es ya el primero de la rutina; se mira a la mitad, con todo escrito.
+        for i in 0..cuantos { c64.corre(mut m, i * 19656 + 12000); m.bus.sid.n = 0; c.print(linea(ref m.bus.sid)); }
+    }
+    Ok(())
+}

@@ -3,6 +3,7 @@ module musica.fichero level 1
 use musica.deli
 use musica.eup
 use musica.fmp
+use musica.goat
 use musica.hipc
 use musica.hipst
 use musica.infogrames
@@ -275,6 +276,7 @@ pub fn lee(leer: ref Key[FsRead], ruta: ref Text) -> Result[List[U8], Text] effe
                 let otra = suyo(ref leer, ref ruta, fst.muestras(ref d, true));
                 return Ok(fst.junta(ref d, ref una, ref otra));
             }
+            if goat.es(ref d) { return Ok(goat.con_nombre(ref d, ref ruta)); }
             if mbm.es_partitura(ref d) {
                 let una = suyo(ref leer, ref ruta, mbm.muestras(ref d));
                 // En las colecciones, el nombre avisa de las que van a cincuenta cuadros por segundo.

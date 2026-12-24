@@ -1,0 +1,824 @@
+module musica.goat level 1
+
+use comun.bytes
+use maquinas.sid
+use maquinas.sid.{Sid}
+
+// GoatTracker, de Lasse Öörni (Covert Bitops, 2001), para componer para el Commodore 64 desde un PC. Las canciones de las dos
+// versiones, `GTS!` y de `GTS2` a `GTS5`. El orden del fichero sale de su manual; lo que hace cada cosa, de leer el programa.
+//
+// Un instrumento apunta a una casilla de tres tablas, que siguen solas cuadro a cuadro: la de ondas (con su nota), la del ancho
+// del pulso y la del filtro, que es uno para todos. La cuarta guarda las prisas del temblor y de los deslizamientos. Las
+// casillas se cuentan desde 1. Cada una se guarda aquí en un número: lo de la izquierda en los 16 bits altos, lo de la
+// derecha en los bajos.
+//
+// Las de la versión 1 no tenían tablas: cada instrumento llevaba su pulso con dos topes, y el arpegio era una orden de la
+// partitura. Al leerlas se pasan a tablas. El arpegio va en cuatro casillas, y se entra en él cuando la onda acaba.
+//
+// Las primeras de todas, de 2001, acaban sin la tabla de filtros. Comparadas con los SID que se hicieron con ellas, llevan el
+// pulso repetido en los dos registros del chip y sueltan la nota de otra manera. También cambiaba la afinación, un 0,9 % como
+// mucho, pero de una a otra de forma distinta y sin que el fichero lo diga: aquí van todas con la de siempre.
+
+type Instrumento { ataque: U32, sostiene: U32, onda: U32, pulso: U32, filtro: U32, prisa: U32, espera: U32, suelta: U32, primera: U32 }
+
+type Voz {
+    /// Dónde va en su orden, el patrón y la fila; `fin` es que toca buscar otro patrón.
+    lugar: U64, patron: U64, fila: U64, fin: Bool, repite: U32, sube: U32,
+    vueltas: U32,
+    nota: U32, ultima: U32, nueva: U32, instrumento: U64,
+    orden: U32, dato: U32, orden_nueva: U32, dato_nuevo: U32,
+    tono: U32, onda: U32, llave: U32, ancho: U32,
+    en_onda: U32, onda_t: U32, en_pulso: U32, pulso_t: U32,
+    /// A qué casilla se va al acabar la onda, si hay arpegio.
+    arpegio: U32,
+    tiembla: U32, espera: U32, tempo: U32, faltan: U32, suelta: U32,
+}
+
+pub type Goat {
+    titulo: Text, autor: Text, derechos: Text,
+    /// Las que tienen algo en las tres voces.
+    canciones: List[U64],
+    /// Las listas de patrones, seguidas: dónde empieza la de cada canción y voz, y cuántas casillas tiene.
+    listas: List[U32], lista_en: List[U64], lista_n: List[U64],
+    /// Las filas de todos los patrones, de cuatro números: nota, instrumento, orden y dato.
+    filas: List[U32], patron_en: List[U64], patron_n: List[U64],
+    instrumentos: List[Instrumento],
+    ondas: List[U32], pulsos: List[U32], filtros: List[U32], prisas: List[U32],
+    /// Dónde está el arpegio de cada dato, en la tabla de ondas. Solo en la versión 1.
+    arpegios: List[U32],
+    voces: List[Voz],
+    chip: Sid,
+    cancion: U64,
+    /// Lo que dura una pasada, en ciclos.
+    pasada: U64,
+    version: U64,
+    /// De las primeras, sin tabla de filtros.
+    antigua: Bool,
+    funk: U32, funk_b: U32,
+    filtro_en: U32, filtro_t: U32, filtro_tipo: U32, filtro_voces: U32, corte: U32, fuerza: U32,
+    acabada: Bool,
+}
+
+/// Por dónde va leyendo el fichero.
+type Lector { p: U64 }
+
+fn come(d: ref List[U8], l: mut Lector) -> U32 {
+    let v: U32 = bytes.u8(ref d, l.p);
+    l.p += 1;
+    v
+}
+
+/// ¿Es una canción de GoatTracker, y no un instrumento suelto?
+pub fn es(d: ref List[U8]) -> Bool {
+    if d.len() < 110 or d.len() > 500000 or d[0] != 71 or d[1] != 84 or d[2] != 83 { return false; }
+    let v: U64 = d[3];
+    (v == 33 or v >= 50 and v <= 53) and d[100] > 0 and d[100] <= 32
+}
+
+fn suelto(b: U64) -> Bool { let c = b | 32; not (c >= 48 and c <= 57 or c >= 97 and c <= 122) }
+
+/// Busca "2x" o "x2" (hasta el 8) entre dos sitios de un texto. Si no está, 1.
+fn busca_veces(d: ref List[U8], desde: U64, hasta: U64) -> U64 {
+    for i in desde..hasta {
+        let antes: U64 = if i == desde { 32 } else { bytes.u8(ref d, i - 1) };
+        let a: U64 = bytes.u8(ref d, i);
+        let b: U64 = if i + 1 < hasta { bytes.u8(ref d, i + 1) } else { 32 };
+        let luego: U64 = if i + 2 < hasta { bytes.u8(ref d, i + 2) } else { 32 };
+        if suelto(antes) and suelto(luego) {
+            if a >= 50 and a <= 56 and b | 32 == 120 { return a - 48; }
+            if b >= 50 and b <= 56 and a | 32 == 120 { return b - 48; }
+        }
+    }
+    1
+}
+
+/// Las veces por cuadro que corre la rutina. El fichero no lo guarda, pero quien pasa de una suele decirlo, "2x-speed", en el
+/// título o en el nombre del fichero. Esto lo apunta al final, tras una marca.
+pub fn con_nombre(d: ref List[U8], nombre: ref Text) -> List[U8] effects { alloc } {
+    let mut s = d.copy();
+    let n = nombre.bytes();
+    let k = busca_veces(ref n, 0, n.len());
+    if k > 1 { for b in "GTx".bytes() { s.push(b); } s.push(k); }
+    s
+}
+
+fn con_marca(d: ref List[U8]) -> Bool { let n = d.len(); n > 200 and d[n - 4] == 71 and d[n - 3] == 84 and d[n - 2] == 120 and d[n - 1] > 1 and d[n - 1] < 9 }
+
+fn veces(d: ref List[U8]) -> U64 { if con_marca(ref d) { d[d.len() - 1] } else { busca_veces(ref d, 4, 100) } }
+
+fn casilla(t: ref List[U32], i: U32) -> U32 {
+    let k: U64 = i;
+    if k == 0 or k > t.len() { 0 } else { t[k - 1] }
+}
+
+/// Pone dos números en la tabla de prisas y dice en qué casilla quedan; si ya estaban, en la misma.
+fn prisa(t: mut List[U32], v: U32) -> U32 effects { alloc } {
+    let mut o: U32 = 0;
+    for i in 0..t.len() { if o == 0 and t[i] == v { o = i + 1; } }
+    if o == 0 { t.push(v); o = t.len(); }
+    o
+}
+
+/// Las prisas de las versiones viejas iban en el propio dato.
+fn desliza(t: mut List[U32], v: U32) -> U32 effects { alloc } { if v == 0 { 0 } else { prisa(mut t, (v >> 6) << 16 | (v << 2 & 255)) } }
+
+fn temblor(t: mut List[U32], v: U32, fino: Bool) -> U32 effects { alloc } {
+    if v == 0 { return 0; }
+    if fino { prisa(mut t, (v >> 4 & 7) << 16 | (v & 15) << 4 | (v & 128) >> 4) } else { prisa(mut t, (v >> 4) << 16 | (v & 15) << 4) }
+}
+
+fn dos_tempos(t: mut List[U32], v: U32) -> U32 effects { alloc } { if v == 0 { 0 } else { prisa(mut t, (v >> 4) << 16 | v & 15) } }
+
+fn nada(rapido: U64) -> Instrumento { Instrumento { ataque: 0, sostiene: 0, onda: 0, pulso: 0, filtro: 0, prisa: 0, espera: 0, suelta: 2 * rapido, primera: 9 } }
+
+/// Mueve el pulso `cuanto` por cuadro hasta recorrer `lejos`. Devuelve lo recorrido.
+fn recorre(t: mut List[U32], lejos: U32, paso: U32, baja: Bool) -> U32 effects { alloc } {
+    let mut n = lejos / paso;
+    let hecho = n * paso;
+    let d = if baja { (4096 - paso) & 4095 } else { paso };
+    while n > 0 {
+        let k = if n > 127 { 127 } else { n };
+        t.push(k << 16 | d);
+        n -= k;
+    }
+    hecho
+}
+
+/// El byte de un pulso, hecho 12 bits.
+fn ancho_viejo(b: U32, antigua: Bool) -> U32 { if antigua { (b & 15) << 8 | b } else { b << 4 } }
+
+/// El pulso de un instrumento de la versión 1: empieza en `pulso`, sube hasta `alto`, baja hasta `bajo` y vuelta.
+fn pulso_viejo(t: mut List[U32], pulso: U32, paso_: U32, bajo_: U32, alto_: U32, antigua: Bool) -> U32 effects { alloc } {
+    if pulso == 0 { return 0; }
+    let mio: U32 = t.len() + 1;
+    let empieza = ancho_viejo(pulso, antigua);
+    let paso = paso_ & 254;
+    let bajo = ancho_viejo(bajo_, antigua);
+    let alto = ancho_viejo(alto_, antigua);
+    t.push((128 | empieza >> 8) << 16 | empieza & 255);
+    if paso == 0 { t.push(255 << 16); return mio; }
+    let mut va = empieza;
+    if alto > va { va += recorre(mut t, alto - va, paso, false); }
+    let arriba: U32 = t.len() + 1;
+    if va > bajo { va -= recorre(mut t, va - bajo, paso, true); }
+    if empieza < alto and empieza > va {
+        let _h = recorre(mut t, empieza - va, paso, false);
+        t.push(255 << 16 | mio + 1);
+    } else {
+        if alto > va { let _h = recorre(mut t, alto - va, paso, false); }
+        t.push(255 << 16 | arriba);
+    }
+    mio
+}
+
+/// ¿Se acaba el fichero justo tras los patrones? Mira desde los instrumentos.
+fn sin_filtros(d: ref List[U8], desde: U64) -> Bool {
+    let mut p = desde;
+    for _c in 1..32 { let n: U64 = bytes.u8(ref d, p + 7); p += 24 + n / 2 * 2; }
+    let cuantos: U64 = bytes.u8(ref d, p);
+    p += 1;
+    for _c in 0..cuantos { let n: U64 = bytes.u8(ref d, p); p += 1 + n / 3 * 3; }
+    p + (if con_marca(ref d) { 4 } else { 0 }) >= d.len()
+}
+
+/// Los instrumentos de la versión 1, y sus ondas.
+fn instrumentos_viejos(x: mut Goat, d: ref List[U8], l: mut Lector, rapido: U64, antigua: Bool) effects { alloc } {
+    for _c in 1..32 {
+        let mut z = nada(rapido);
+        z.ataque = come(ref d, mut l);
+        z.sostiene = come(ref d, mut l);
+        let pulso = come(ref d, mut l);
+        let paso = come(ref d, mut l);
+        let bajo = come(ref d, mut l);
+        let alto = come(ref d, mut l);
+        z.filtro = come(ref d, mut l);
+        if antigua { z.suelta = rapido; } else { if pulso & 1 != 0 { z.suelta = z.suelta | 128; } }
+        let n = come(ref d, mut l) / 2;
+        l.p += 16;
+        let antes: U32 = x.ondas.len();
+        let vacia = n == 2 and bytes.u16(ref d, l.p) == 0;
+        for _k in 0..n {
+            let mut a = come(ref d, mut l);
+            let mut b = come(ref d, mut l);
+            if a == 255 and b > 0 { b += antes; }
+            if a >= 8 and a <= 15 { a = a | 224; }
+            if not vacia { x.ondas.push(a << 16 | b); }
+        }
+        z.onda = if vacia or n == 0 { 0 } else { antes + 1 };
+        z.pulso = pulso_viejo(mut x.pulsos, pulso & 254, paso, bajo, alto, antigua);
+        x.instrumentos.push(z);
+    }
+}
+
+fn instrumentos_de(x: mut Goat, d: ref List[U8], l: mut Lector, version: U64) effects { alloc } {
+    let n = come(ref d, mut l);
+    for _c in 0..n {
+        let mut z = nada(1);
+        z.ataque = come(ref d, mut l);
+        z.sostiene = come(ref d, mut l);
+        z.onda = come(ref d, mut l);
+        z.pulso = come(ref d, mut l);
+        z.filtro = come(ref d, mut l);
+        if version == 2 {
+            z.espera = come(ref d, mut l);
+            let v = come(ref d, mut l);
+            z.prisa = temblor(mut x.prisas, v, true);
+        } else {
+            z.prisa = come(ref d, mut l);
+            z.espera = come(ref d, mut l);
+        }
+        z.suelta = come(ref d, mut l);
+        z.primera = come(ref d, mut l);
+        if version < 5 {
+            if z.primera >= 128 { z.suelta = z.suelta | 128; z.primera = z.primera & 127; }
+            if z.primera == 0 { z.suelta = z.suelta | 64; }
+        }
+        l.p += 16;
+        x.instrumentos.push(z);
+    }
+}
+
+/// El editor suelta las notas dos cuadros antes de la siguiente, y al ir más deprisa pone el doble, el triple…: si casi todos los
+/// instrumentos llevan lo mismo y es más de dos, de ahí sale la velocidad.
+fn por_la_suelta(t: ref List[Instrumento]) -> U64 {
+    if t.len() < 2 { return 1; }
+    let s: U64 = t[1].suelta & 63;
+    let mut iguales: U64 = 0;
+    for i in 1..t.len() { if t[i].suelta & 63 == s { iguales += 1; } }
+    if s >= 4 and s <= 16 and s % 2 == 0 and iguales * 2 > t.len() { s / 2 } else { 1 }
+}
+
+/// Una tabla: primero todo lo de la izquierda y luego todo lo de la derecha.
+fn tabla(d: ref List[U8], l: mut Lector) -> List[U32] effects { alloc } {
+    let n: U64 = come(ref d, mut l);
+    let mut t: List[U32] = [];
+    for i in 0..n {
+        let a: U32 = bytes.u8(ref d, l.p + i);
+        let b: U32 = bytes.u8(ref d, l.p + n + i);
+        t.push(a << 16 | b);
+    }
+    l.p += n * 2;
+    t
+}
+
+fn patrones_viejos(x: mut Goat, d: ref List[U8], l: mut Lector) effects { alloc } {
+    let n = come(ref d, mut l);
+    for _c in 0..n {
+        let largo = come(ref d, mut l) / 3;
+        x.patron_en.push(x.filas.len());
+        let mut van: U64 = 0;
+        let mut sigue = true;
+        for _f in 0..largo {
+            let nota = come(ref d, mut l);
+            let o = come(ref d, mut l);
+            let mut dato = come(ref d, mut l);
+            if nota == 255 { sigue = false; }
+            if sigue {
+                let suya: U32 = if nota == 0x5E { 0xBE } else { if nota > 0x5C { 0xBD } else { nota + 0x60 } };
+                let mut orden = o & 7;
+                // El arpegio es la 0, y las dos últimas han cambiado de número.
+                if orden == 5 { orden = 10; }
+                if orden == 7 { if dato < 0xF0 { orden = 15; if dato == 0 { orden = 14; } } else { orden = 13; dato = dato & 15; } }
+                if orden >= 1 and orden <= 3 { dato = desliza(mut x.prisas, dato); }
+                if orden == 4 { dato = temblor(mut x.prisas, dato, false); }
+                x.filas.push(suya);
+                x.filas.push(o >> 3);
+                x.filas.push(orden);
+                x.filas.push(dato);
+                van += 1;
+            }
+        }
+        x.patron_n.push(van);
+    }
+}
+
+fn patrones_de(x: mut Goat, d: ref List[U8], l: mut Lector, version: U64) effects { alloc } {
+    let n = come(ref d, mut l);
+    for _c in 0..n {
+        let largo = come(ref d, mut l);
+        x.patron_en.push(x.filas.len());
+        let mut van: U64 = 0;
+        let mut sigue = true;
+        for _f in 0..largo {
+            let nota = come(ref d, mut l);
+            let ins = come(ref d, mut l);
+            let orden = come(ref d, mut l);
+            let mut dato = come(ref d, mut l);
+            if nota == 255 { sigue = false; }
+            if sigue {
+                if version == 2 {
+                    if orden >= 1 and orden <= 3 { dato = desliza(mut x.prisas, dato); }
+                    if orden == 4 { dato = temblor(mut x.prisas, dato, true); }
+                    if orden == 14 { dato = dos_tempos(mut x.prisas, dato); }
+                }
+                x.filas.push(nota);
+                x.filas.push(ins);
+                x.filas.push(orden);
+                x.filas.push(dato);
+                van += 1;
+            }
+        }
+        x.patron_n.push(van);
+    }
+}
+
+/// Los 64 filtros de la versión 1, de cuatro bytes cada uno: voces, tipo o tiempo, corte o paso, y cuál sigue.
+fn filtros_viejos(x: mut Goat, d: ref List[U8], base: U64) effects { alloc } {
+    let mut lugar: List[U32] = [0];
+    let mut saltos: List[U64] = [];
+    for c in 1..64 {
+        lugar.push(x.filtros.len() + 1);
+        let a: U32 = bytes.u8(ref d, base + c * 4);
+        let b: U32 = bytes.u8(ref d, base + c * 4 + 1);
+        let e: U32 = bytes.u8(ref d, base + c * 4 + 2);
+        let sigue: U32 = bytes.u8(ref d, base + c * 4 + 3);
+        if a != 0 {
+            x.filtros.push((128 | b & 0x70) << 16 | a);
+            if e != 0 { x.filtros.push(e); }
+        } else {
+            let mut n = b;
+            while n > 0 {
+                let k = if n > 127 { 127 } else { n };
+                x.filtros.push(k << 16 | e);
+                n -= k;
+            }
+        }
+        if sigue != c + 1 or c == 63 { saltos.push(x.filtros.len()); x.filtros.push(255 << 16 | sigue); }
+    }
+    for s in saltos {
+        let k: U64 = x.filtros[s] & 255;
+        x.filtros[s] = 255 << 16 | (if k < 64 { lugar[k] } else { 0 });
+    }
+    for i in 0..x.instrumentos.len() {
+        let k: U64 = x.instrumentos[i].filtro;
+        x.instrumentos[i].filtro = if k < 64 { lugar[k] } else { 0 };
+    }
+    let mitades: U32 = (bytes.u8(ref d, base + 2) & 15) << 4 | bytes.u8(ref d, base + 3) & 15;
+    let alterna = dos_tempos(mut x.prisas, mitades);
+    let n = x.filas.len() / 4;
+    for i in 0..n {
+        let o = x.filas[i * 4 + 2];
+        let v: U64 = x.filas[i * 4 + 3];
+        if o == 10 { x.filas[i * 4 + 3] = if v < 64 { lugar[v] } else { 0 }; }
+        if o == 14 { x.filas[i * 4 + 3] = alterna; }
+        if o == 0 and v > 0 and v < 256 and x.arpegios[v] == 0 {
+            // Tres notas y vuelta; con el bit alto, a dos cuadros cada una.
+            let lento: U32 = (v >> 7) << 16;
+            let mio: U32 = x.ondas.len() + 1;
+            let w: U32 = v;
+            x.ondas.push(lento | w >> 4 & 7);
+            x.ondas.push(lento | w & 15);
+            x.ondas.push(lento);
+            x.ondas.push(255 << 16 | mio);
+            x.arpegios[v] = mio;
+        }
+    }
+}
+
+/// La prepara en la canción `cual`.
+pub fn monta(d: ref List[U8], cual: U64, salida: U32) -> Option[Goat] effects { alloc } {
+    if not es(ref d) { return None; }
+    let letra: U64 = d[3];
+    let version: U64 = if letra == 33 { 1 } else { letra - 48 };
+    let mut rapido = veces(ref d);
+    let mut arpegios: List[U32] = [];
+    for _i in 0..256 { arpegios.push(0); }
+    // El fichero no dice para qué SID es. De las que también están publicadas como SID, casi todas las `GTS5` van al 8580.
+    let mut chip = sid.nuevo(version == 5, 985248.0, salida);
+    let mut x = Goat {
+        titulo: bytes.texto(ref d, 4, 32), autor: bytes.texto(ref d, 36, 32), derechos: bytes.texto(ref d, 68, 32),
+        canciones: [], listas: [], lista_en: [], lista_n: [], filas: [], patron_en: [], patron_n: [], instrumentos: [nada(rapido)],
+        ondas: [], pulsos: [], filtros: [], prisas: [], arpegios: arpegios, voces: [], chip: chip, cancion: 0, pasada: 19656 / rapido, version: version, antigua: false,
+        funk: 9 * rapido - 1, funk_b: 6 * rapido - 1, filtro_en: 0, filtro_t: 0, filtro_tipo: 0, filtro_voces: 0, corte: 0, fuerza: 15, acabada: false,
+    };
+    let mut l = Lector { p: 100 };
+    let cuantas: U64 = come(ref d, mut l);
+    for c in 0..cuantas {
+        let mut llenas: U64 = 0;
+        for _v in 0..3 {
+            let n: U64 = come(ref d, mut l);
+            x.lista_en.push(x.listas.len());
+            let mut largo: U64 = n + 1;
+            for i in 0..n + 1 {
+                let b = come(ref d, mut l);
+                x.listas.push(b);
+                if b == 255 and largo > i { largo = i; }
+            }
+            // Por si falta el fin: tras él va a dónde se vuelve.
+            x.listas.push(255);
+            x.listas.push(0);
+            x.lista_n.push(largo);
+            if largo > 0 { llenas += 1; }
+        }
+        if llenas == 3 { x.canciones.push(c); }
+    }
+    if x.canciones.len() == 0 { return None; }
+    if version == 1 {
+        x.antigua = sin_filtros(ref d, l.p);
+        let antigua = x.antigua;
+        instrumentos_viejos(mut x, ref d, mut l, rapido, antigua);
+        patrones_viejos(mut x, ref d, mut l);
+        filtros_viejos(mut x, ref d, l.p);
+    } else {
+        instrumentos_de(mut x, ref d, mut l, version);
+        if rapido == 1 {
+            rapido = por_la_suelta(ref x.instrumentos);
+            x.pasada = 19656 / rapido;
+            x.funk = 9 * rapido - 1;
+            x.funk_b = 6 * rapido - 1;
+        }
+        x.ondas = tabla(ref d, mut l);
+        let mut pulsos = tabla(ref d, mut l);
+        // Hasta la versión 3, el paso del pulso iba a la mitad. Aquí se deja en 12 bits, con su signo.
+        for i in 0..pulsos.len() {
+            let a = pulsos[i] >> 16;
+            if a < 128 {
+                let b = pulsos[i] & 255;
+                let mut p = if b >= 128 { b + 0xF00 } else { b };
+                if version < 4 { p = if b >= 192 or b < 64 { p * 2 & 4095 } else { if b >= 128 { 0xF80 } else { 127 } }; }
+                pulsos[i] = a << 16 | p;
+            }
+        }
+        x.pulsos = pulsos;
+        x.filtros = tabla(ref d, mut l);
+        if version > 2 { x.prisas = tabla(ref d, mut l); }
+        patrones_de(mut x, ref d, mut l, version);
+    }
+    if l.p > d.len() + 300 or x.filas.len() == 0 { return None; }
+    let toca = if cual < x.canciones.len() { cual } else { 0 };
+    x.cancion = x.canciones[toca];
+    // El instrumento 63 sin onda guarda el tempo del principio.
+    let mut tempo: U32 = 6 * rapido - 1;
+    if x.instrumentos.len() > 63 and x.instrumentos[63].onda == 0 and x.instrumentos[63].ataque >= 2 { tempo = x.instrumentos[63].ataque - 1; }
+    let suelta = (if x.instrumentos.len() > 1 { x.instrumentos[1].suelta } else { 2 }) & 63;
+    for _v in 0..3 {
+        x.voces.push(Voz {
+            lugar: 0, patron: 0, fila: 0, fin: true, repite: 0, sube: 0, vueltas: 0, nota: 0, ultima: 0, nueva: 0, instrumento: 1,
+            orden: 0, dato: 0, orden_nueva: 0, dato_nuevo: 0, tono: 0, onda: 0, llave: 0, ancho: 0, en_onda: 0, onda_t: 0, en_pulso: 0, pulso_t: 0,
+            arpegio: 0, tiembla: 0, espera: 0, tempo: tempo, faltan: 6 * rapido - 1, suelta: suelta,
+        });
+    }
+    for v in 0..3 { busca(mut x, v); }
+    Some(x)
+}
+
+/// La frecuencia de una nota, para el chip.
+fn tono_de(n: U32) -> U32 {
+    let t: Array[U32, 96] = [
+        0x0117, 0x0127, 0x0139, 0x014B, 0x015F, 0x0174, 0x018A, 0x01A1, 0x01BA, 0x01D4, 0x01F0, 0x020E,
+        0x022D, 0x024E, 0x0271, 0x0296, 0x02BE, 0x02E8, 0x0314, 0x0343, 0x0374, 0x03A9, 0x03E1, 0x041C,
+        0x045A, 0x049C, 0x04E2, 0x052D, 0x057C, 0x05CF, 0x0628, 0x0685, 0x06E8, 0x0752, 0x07C1, 0x0837,
+        0x08B4, 0x0939, 0x09C5, 0x0A5A, 0x0AF7, 0x0B9E, 0x0C4F, 0x0D0A, 0x0DD1, 0x0EA3, 0x0F82, 0x106E,
+        0x1168, 0x1271, 0x138A, 0x14B3, 0x15EE, 0x173C, 0x189E, 0x1A15, 0x1BA2, 0x1D46, 0x1F04, 0x20DC,
+        0x22D0, 0x24E2, 0x2714, 0x2967, 0x2BDD, 0x2E79, 0x313C, 0x3429, 0x3744, 0x3A8D, 0x3E08, 0x41B8,
+        0x45A1, 0x49C5, 0x4E28, 0x52CD, 0x57BA, 0x5CF1, 0x6278, 0x6853, 0x6E87, 0x751A, 0x7C10, 0x8371,
+        0x8B42, 0x9389, 0x9C4F, 0xA59B, 0xAF74, 0xB9E2, 0xC4F0, 0xD0A6, 0xDD0E, 0xEA33, 0xF820, 0xFFFF,
+    ];
+    if n < 96 { t[n] } else { 0 }
+}
+
+/// Busca el patrón que sigue, si el de ahora ha acabado.
+fn busca(x: mut Goat, v: U64) {
+    if not x.voces[v].fin { return (); }
+    x.voces[v].fin = false;
+    x.voces[v].fila = 0;
+    let base = x.lista_en[x.cancion * 3 + v];
+    let largo = x.lista_n[x.cancion * 3 + v];
+    let mut i = x.voces[v].lugar;
+    if x.listas[base + i] == 255 {
+        i = x.listas[base + i + 1];
+        x.voces[v].vueltas += 1;
+        if i >= largo { i = 0; x.voces[v].vueltas = 1000; }
+    }
+    let mut b = x.listas[base + i];
+    if b >= 0xE0 and b < 0xFF { x.voces[v].sube = (b + 16) & 255; i += 1; b = x.listas[base + i]; }
+    if b >= 0xD0 and b < 0xE0 { x.voces[v].repite = b - 0xD0; i += 1; b = x.listas[base + i]; }
+    if b >= 0xD0 { x.voces[v].vueltas = 1000; b = 0; }
+    x.voces[v].patron = b;
+    if x.voces[v].repite > 0 { x.voces[v].repite -= 1; } else { if i < largo { i += 1; } }
+    x.voces[v].lugar = i;
+}
+
+/// Lo que se mueve el tono: un número de 16 bits o, con el bit alto, una parte de lo que hay hasta la nota de encima.
+fn paso_de(x: ref Goat, v: U64, k: U32) -> U32 {
+    let q = casilla(ref x.prisas, k);
+    let s = (q >> 16) << 8 | q & 255;
+    if s < 0x8000 { s } else { parte(ref x, v, q & 255) }
+}
+
+fn parte(x: ref Goat, v: U64, entre: U32) -> U32 {
+    let n = x.voces[v].ultima;
+    let d = (tono_de(n + 1) + 0x10000 - tono_de(n)) & 0xFFFF;
+    if entre > 15 { 0 } else { d >> entre }
+}
+
+/// Deslizar hasta la nota.
+fn persigue(x: mut Goat, v: U64, k: U32) {
+    let meta = tono_de(x.voces[v].nota);
+    let paso = paso_de(ref x, v, k);
+    let t = x.voces[v].tono;
+    let llega = k == 0 or (if t < meta { t + paso >= meta } else { t < meta + paso });
+    if llega {
+        if k == 0 or t != meta { x.voces[v].tiembla = 0; }
+        x.voces[v].tono = meta;
+    } else {
+        x.voces[v].tono = if t < meta { t + paso } else { t - paso };
+    }
+}
+
+fn mueve(x: mut Goat, v: U64, orden: U32, k: U32) {
+    if orden == 1 { x.voces[v].tono = (x.voces[v].tono + paso_de(ref x, v, k)) & 0xFFFF; }
+    if orden == 2 { x.voces[v].tono = (x.voces[v].tono + 0x10000 - paso_de(ref x, v, k)) & 0xFFFF; }
+    if orden == 3 { persigue(mut x, v, k); }
+    if orden == 4 {
+        let q = casilla(ref x.prisas, k);
+        let hasta = q >> 16 & 127;
+        let paso = if q >> 16 >= 128 { parte(ref x, v, q & 255) } else { q & 255 };
+        let mut t = x.voces[v].tiembla;
+        if t < 128 and t > hasta { t = t ^ 255; }
+        t = (t + 2) & 255;
+        x.voces[v].tiembla = t;
+        x.voces[v].tono = (x.voces[v].tono + (if t & 1 != 0 { 0x10000 - paso } else { paso })) & 0xFFFF;
+    }
+}
+
+/// Un registro, y lo que tarda el programa en llegar al siguiente.
+fn pon(x: mut Goat, r: U32, v: U32) {
+    let hasta = x.chip.t + 9;
+    sid.avanza(mut x.chip, hasta);
+    sid.escribe(mut x.chip, r, v & 255);
+}
+
+/// Las órdenes que ponen algo y ya está: valen en la partitura y en la tabla de ondas.
+fn pon_ya(x: mut Goat, v: U64, orden: U32, dato: U32) {
+    let r: U32 = v * 7;
+    if orden == 5 { pon(mut x, r + 5, dato); }
+    if orden == 6 { pon(mut x, r + 6, dato); }
+    if orden == 7 { x.voces[v].onda = dato; }
+    if orden == 9 { x.voces[v].en_pulso = dato; x.voces[v].pulso_t = 0; }
+    if orden == 10 { x.filtro_en = dato; x.filtro_t = 0; }
+    if orden == 11 { x.filtro_voces = dato; if dato == 0 { x.filtro_en = 0; } }
+    if orden == 12 { x.corte = dato; }
+    if orden == 13 and dato < 16 { x.fuerza = dato; }
+}
+
+fn filtra(x: mut Goat) {
+    if x.filtro_en > 0 and casilla(ref x.filtros, x.filtro_en) >> 16 == 255 { x.filtro_en = casilla(ref x.filtros, x.filtro_en) & 0xFFFF; }
+    if x.filtro_en > 0 {
+        let q = casilla(ref x.filtros, x.filtro_en);
+        if x.filtro_t == 0 {
+            if q >> 16 >= 128 {
+                x.filtro_tipo = q >> 16 & 0x70;
+                x.filtro_voces = q & 255;
+                x.filtro_en += 1;
+                let s = casilla(ref x.filtros, x.filtro_en);
+                if s >> 16 == 0 { x.corte = s & 255; x.filtro_en += 1; }
+            } else {
+                x.filtro_t = q >> 16;
+                if x.filtro_t == 0 { x.corte = q & 255; x.filtro_en += 1; }
+            }
+        }
+        if x.filtro_t > 0 {
+            x.corte = (x.corte + casilla(ref x.filtros, x.filtro_en)) & 255;
+            x.filtro_t -= 1;
+            if x.filtro_t == 0 { x.filtro_en += 1; }
+        }
+    }
+    let c = x.corte;
+    let q = x.filtro_voces;
+    let f = x.filtro_tipo | x.fuerza;
+    pon(mut x, 21, 0);
+    pon(mut x, 22, c);
+    pon(mut x, 23, q);
+    pon(mut x, 24, f);
+}
+
+/// Empieza una fila: la nota que se leyó antes y su orden. Dice si la nota es nueva, que entonces no hay más que hacer.
+fn empieza(x: mut Goat, v: U64) -> Bool {
+    busca(mut x, v);
+    let i = instrumento_de(ref x, v);
+    let orden = x.voces[v].orden_nueva;
+    let dato = x.voces[v].dato_nuevo;
+    x.voces[v].suelta = x.instrumentos[i].suelta & 63;
+    let hay = x.voces[v].nueva != 0;
+    if hay {
+        x.voces[v].nota = (x.voces[v].nueva + 160) & 255;
+        x.voces[v].orden = 0;
+        x.voces[v].espera = x.instrumentos[i].espera;
+        x.voces[v].dato = x.instrumentos[i].prisa;
+        if orden != 3 {
+            let primera = x.instrumentos[i].primera;
+            if x.antigua { x.voces[v].onda = x.voces[v].onda & 254; x.voces[v].llave = 255; } else { if primera >= 0xFE { x.voces[v].llave = primera; } else { if primera > 0 { x.voces[v].onda = primera; x.voces[v].llave = 255; } } }
+            x.voces[v].en_onda = x.instrumentos[i].onda;
+            x.voces[v].arpegio = 0;
+            if orden == 0 and dato > 0 and dato < 256 {
+                let a = x.arpegios[dato];
+                x.voces[v].arpegio = a;
+                if x.voces[v].en_onda == 0 { x.voces[v].en_onda = a; }
+            }
+            if x.instrumentos[i].pulso > 0 { x.voces[v].en_pulso = x.instrumentos[i].pulso; x.voces[v].pulso_t = 0; }
+            if x.instrumentos[i].filtro > 0 { x.filtro_en = x.instrumentos[i].filtro; x.filtro_t = 0; }
+            let r: U32 = v * 7;
+            let a = x.instrumentos[i].ataque;
+            let s = x.instrumentos[i].sostiene;
+            pon(mut x, r + 5, a);
+            pon(mut x, r + 6, s);
+        }
+    }
+    if orden == 0 { x.voces[v].orden = 0; x.voces[v].dato = x.instrumentos[i].prisa; }
+    if orden == 1 or orden == 2 { x.voces[v].tiembla = 0; }
+    if orden >= 1 and orden <= 4 { x.voces[v].orden = orden; x.voces[v].dato = dato; }
+    if orden == 8 { x.voces[v].en_onda = dato; x.voces[v].onda_t = 0; }
+    if orden >= 5 and orden != 8 and orden <= 13 { pon_ya(mut x, v, orden, dato); }
+    if orden == 14 {
+        if dato > 0 {
+            let q = casilla(ref x.prisas, dato);
+            x.funk = ((q >> 16) + 255) & 255;
+            x.funk_b = ((q & 255) + 255) & 255;
+        }
+        for k in 0..3 { x.voces[k].tempo = 0; }
+    }
+    if orden == 15 {
+        let mut t = dato & 127;
+        if t >= 3 { t -= 1; }
+        if dato >= 128 { x.voces[v].tempo = t; } else { for k in 0..3 { x.voces[k].tempo = t; } }
+    }
+    x.voces[v].nueva = 0;
+    hay and orden != 3
+}
+
+fn instrumento_de(x: ref Goat, v: U64) -> U64 { let i = x.voces[v].instrumento; if i < x.instrumentos.len() { i } else { 0 } }
+
+/// Un paso de la tabla de ondas. Dice si ha tocado el tono, que entonces no se mueve de otra forma en este cuadro.
+fn pinta_onda(x: mut Goat, v: U64) -> Bool {
+    if x.voces[v].en_onda == 0 { return false; }
+    let q = casilla(ref x.ondas, x.voces[v].en_onda);
+    let onda = q >> 16;
+    let nota = q & 255;
+    if onda > 15 {
+        if onda < 0xE0 { x.voces[v].onda = onda; }
+        if onda >= 0xE0 and onda < 0xF0 { x.voces[v].onda = onda & 15; }
+        if onda > 0xF0 and onda < 0xF5 { mueve(mut x, v, onda & 15, nota); }
+        if onda >= 0xF5 and onda < 0xFE and onda != 0xF8 { pon_ya(mut x, v, onda & 15, nota); }
+    } else {
+        if x.voces[v].onda_t != onda { x.voces[v].onda_t += 1; return false; }
+    }
+    x.voces[v].onda_t = 0;
+    x.voces[v].en_onda += 1;
+    let s = casilla(ref x.ondas, x.voces[v].en_onda);
+    if s >> 16 == 255 { x.voces[v].en_onda = if x.voces[v].arpegio != 0 { x.voces[v].arpegio } else { s & 0xFFFF }; }
+    if onda >= 0xF0 { return true; }
+    if nota == 128 { return false; }
+    let n = (if nota < 128 { nota + x.voces[v].nota } else { nota }) & 127;
+    x.voces[v].tono = tono_de(n);
+    x.voces[v].tiembla = 0;
+    x.voces[v].ultima = n;
+    true
+}
+
+fn sigue(x: mut Goat, v: U64) {
+    let o = x.voces[v].orden;
+    let k = x.voces[v].dato;
+    if o != 0 { mueve(mut x, v, o, k); return (); }
+    // El temblor del instrumento, que espera un poco antes de empezar.
+    if k == 0 or x.voces[v].espera == 0 { return (); }
+    if x.voces[v].espera > 1 { x.voces[v].espera -= 1; return (); }
+    mueve(mut x, v, 4, k);
+}
+
+fn ensancha(x: mut Goat, v: U64) {
+    if x.voces[v].en_pulso == 0 { return (); }
+    let q = casilla(ref x.pulsos, x.voces[v].en_pulso);
+    if q >> 16 == 255 { x.voces[v].en_pulso = q & 0xFFFF; }
+    if x.voces[v].en_pulso == 0 { return (); }
+    let q = casilla(ref x.pulsos, x.voces[v].en_pulso);
+    if x.voces[v].pulso_t == 0 {
+        if q >> 16 >= 128 {
+            x.voces[v].ancho = (q >> 16 & 15) << 8 | q & 255;
+            x.voces[v].en_pulso += 1;
+        } else { x.voces[v].pulso_t = q >> 16; }
+    }
+    if x.voces[v].pulso_t > 0 {
+        x.voces[v].ancho = (x.voces[v].ancho + (casilla(ref x.pulsos, x.voces[v].en_pulso) & 4095)) & 4095;
+        x.voces[v].pulso_t -= 1;
+        if x.voces[v].pulso_t == 0 { x.voces[v].en_pulso += 1; }
+    }
+}
+
+/// Lee la fila que viene, unos cuadros antes de que toque: así la nota de ahora se suelta a tiempo.
+fn lee(x: mut Goat, v: U64) {
+    let p = x.voces[v].patron;
+    // Un patrón que no está en el fichero son 64 filas en blanco.
+    let esta = p < x.patron_en.len();
+    let largo: U64 = if esta { x.patron_n[p] } else { 64 };
+    let f = x.voces[v].fila;
+    let mut nota: U32 = 0xBD;
+    x.voces[v].orden_nueva = 0;
+    x.voces[v].dato_nuevo = 0;
+    if esta and f < largo {
+        let b = x.patron_en[p] + f * 4;
+        nota = x.filas[b];
+        if x.filas[b + 1] != 0 { x.voces[v].instrumento = x.filas[b + 1]; }
+        x.voces[v].orden_nueva = x.filas[b + 2];
+        x.voces[v].dato_nuevo = x.filas[b + 3];
+    }
+    x.voces[v].fila = f + 1;
+    if f + 1 >= largo { x.voces[v].fin = true; }
+    if nota == 0xBE { x.voces[v].llave = 0xFE; }
+    if nota == 0xBF { x.voces[v].llave = 0xFF; }
+    if nota <= 0xBC {
+        x.voces[v].nueva = (nota + x.voces[v].sube) & 255;
+        let i = instrumento_de(ref x, v);
+        let s = x.instrumentos[i].suelta;
+        if x.voces[v].orden_nueva != 3 and s & 64 == 0 {
+            x.voces[v].llave = 0xFE;
+            if s & 128 == 0 {
+                let r: U32 = v * 7;
+                let a = if x.antigua { 0 } else { 15 };
+                pon(mut x, r + 5, a);
+                pon(mut x, r + 6, 0);
+            }
+        }
+    }
+}
+
+fn voz(x: mut Goat, v: U64) {
+    x.voces[v].faltan = (x.voces[v].faltan + 255) & 255;
+    if x.voces[v].faltan == 0 {
+        if empieza(mut x, v) {
+            // En la versión 1, el pulso ya empieza con la nota.
+            if x.version == 1 {
+                let k = x.voces[v].en_pulso;
+                ensancha(mut x, v);
+                if x.antigua { x.voces[v].en_pulso = k; x.voces[v].pulso_t = 0; }
+            }
+            return ();
+        }
+    } else {
+        if x.voces[v].faltan >= 128 {
+            let t = x.voces[v].tempo;
+            if t >= 2 { x.voces[v].faltan = t; } else {
+                x.voces[v].faltan = if t == 0 { x.funk } else { x.funk_b };
+                x.voces[v].tempo = t ^ 1;
+            }
+        }
+    }
+    let tocado = pinta_onda(mut x, v);
+    if not tocado and x.voces[v].faltan != 0 { sigue(mut x, v); }
+    if x.voces[v].faltan == x.voces[v].suelta { lee(mut x, v); return (); }
+    if x.voces[v].faltan == 0 and x.voces[v].fila == 0 { return (); }
+    ensancha(mut x, v);
+}
+
+/// Un paso de la rutina, con su sonido.
+pub fn cuadro(x: mut Goat) {
+    let fin = x.chip.t + x.pasada;
+    filtra(mut x);
+    for v in 0..3 {
+        voz(mut x, v);
+        let r: U32 = v * 7;
+        let t = x.voces[v].tono;
+        let a = x.voces[v].ancho;
+        let o = x.voces[v].onda & x.voces[v].llave;
+        pon(mut x, r, t & 255);
+        pon(mut x, r + 1, t >> 8);
+        pon(mut x, r + 2, a & 254);
+        pon(mut x, r + 3, a >> 8);
+        pon(mut x, r + 4, o);
+    }
+    let mut todas = true;
+    let mut rota = false;
+    for v in 0..3 { if x.voces[v].vueltas == 0 { todas = false; } if x.voces[v].vueltas >= 1000 { rota = true; } }
+    if todas or rota { x.acabada = true; }
+    sid.avanza(mut x.chip, fin);
+}
+
+/// Toca `n` instantes, sumados a lo que haya.
+pub fn rellena(x: mut Goat, sale: mut List[F32], n: U64) requires sale.len() >= n * 2 "dos números por instante" {
+    let mut hecho: U64 = 0;
+    while hecho < n {
+        let quiero = if n - hecho > 4096 { 4096 } else { n - hecho };
+        while x.chip.n < quiero { cuadro(mut x); }
+        for i in 0..quiero {
+            let y = x.chip.sale[i] * 11000.0;
+            sale[(hecho + i) * 2] += y;
+            sale[(hecho + i) * 2 + 1] += y;
+        }
+        let sobra = x.chip.n - quiero;
+        for i in 0..sobra { x.chip.sale[i] = x.chip.sale[quiero + i]; }
+        x.chip.n = sobra;
+        hecho += quiero;
+    }
+}
+
+/// Lo último que sonó en una voz, de 0 a 1.
+pub fn ve(x: ref Goat, i: U64) -> F32 { if i < 3 { x.chip.ve[i] } else { 0.0 } }
+
+/// Los instantes que dura, o `tope` si no acaba antes. La deja en su final.
+pub fn dura(x: mut Goat, tope: U64) -> U64 {
+    x.chip.sordo = true;
+    let mut n = 0.0;
+    let una = x.pasada.to_f64() / x.chip.paso;
+    while not x.acabada and n < tope.to_f64() { cuadro(mut x); n += una; }
+    n.to_i64()
+}
