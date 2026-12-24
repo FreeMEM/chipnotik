@@ -16,6 +16,7 @@ use musica.maxtrax
 use musica.mdx
 use musica.mfp
 use musica.midi
+use musica.page
 use musica.pierre
 use musica.pokeynoise
 use musica.quartet
@@ -63,7 +64,7 @@ fn de_empaquetado(ruta: ref Text) -> Text effects { alloc } {
     t
 }
 
-/// Los sonidos de una de SoundPlayer (`smp.nombre` para `sjs.nombre`) o de Ashley Hogg (`ash.nombre`); vacío si se llama
+/// Los sonidos de una de SoundPlayer (`smp.nombre` para `sjs.nombre`), de Ashley Hogg (`ash.nombre`) o de Jason Page (`jpn.nombre`); vacío si se llama
 /// de otra manera.
 fn de_soundplayer(ruta: ref Text) -> Text effects { alloc } {
     let mut t = "";
@@ -71,8 +72,8 @@ fn de_soundplayer(ruta: ref Text) -> Text effects { alloc } {
     for i in 0..partes.len() {
         if i + 1 < partes.len() { t = t + partes[i] + "/"; } else {
             let n = partes[i].copy();
-            let grande = n.starts_with("SJS.") or n.starts_with("ASH.");
-            if not grande and not n.starts_with("sjs.") and not n.starts_with("ash.") { return ""; }
+            let grande = n.starts_with("SJS.") or n.starts_with("ASH.") or n.starts_with("JPN.");
+            if not grande and not n.starts_with("sjs.") and not n.starts_with("ash.") and not n.starts_with("jpn.") { return ""; }
             t = t + (if grande { "SMP." } else { "smp." }) + sin_principio(ref n);
         }
     }
@@ -361,6 +362,10 @@ pub fn lee(leer: ref Key[FsRead], ruta: ref Text) -> Result[List[U8], Text] effe
                 return Ok(fst.junta(ref d, ref una, ref otra));
             }
             if sonix.es_partitura(ref d) { return con_sonix(ref leer, ref ruta, ref d); }
+            if page.clase(ref d) > 0 {
+                let otra = de_soundplayer(ref ruta);
+                if otra != "" { return match leer.read_bytes(otra.copy()) { Err(_) => Err("faltan sus muestras, " + otra), Ok(m) => Ok(page.junta(ref d, ref m)), }; }
+            }
             if soundplayer.es_partitura(ref d) {
                 let otra = de_soundplayer(ref ruta);
                 if otra != "" { return match leer.read_bytes(otra.copy()) { Err(_) => Err("faltan sus sonidos, " + otra), Ok(m) => Ok(soundplayer.junta(ref d, ref m)), }; }
