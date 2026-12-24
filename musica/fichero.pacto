@@ -12,6 +12,7 @@ use musica.loriciel
 use musica.mbm
 use musica.maxtrax
 use musica.mdx
+use musica.mfp
 use musica.midi
 use musica.pokeynoise
 use musica.quartet
@@ -39,6 +40,19 @@ fn de_muestras(ruta: ref Text) -> Text effects { alloc } {
     let partes = ruta.split("/");
     for i in 0..partes.len() {
         if i + 1 < partes.len() { t = t + partes[i] + "/"; } else { let n = partes[i].copy(); t = t + "smpl." + sin_principio(ref n); }
+    }
+    t
+}
+
+/// Las muestras de un MOD de Magnetic Fields: `smp.nombre` para `mfp.nombre`.
+fn de_empaquetado(ruta: ref Text) -> Text effects { alloc } {
+    let mut t = "";
+    let partes = ruta.split("/");
+    for i in 0..partes.len() {
+        if i + 1 < partes.len() { t = t + partes[i] + "/"; } else {
+            let n = partes[i].copy();
+            t = t + (if n.starts_with("MFP.") { "SMP." } else { "smp." }) + sin_principio(ref n);
+        }
     }
     t
 }
@@ -292,6 +306,10 @@ pub fn lee(leer: ref Key[FsRead], ruta: ref Text) -> Result[List[U8], Text] effe
             if soundsmith.es_partitura(ref d) {
                 let otra = ruta.copy() + ".W";
                 return match leer.read_bytes(otra.copy()) { Err(_) => Err("faltan sus muestras, " + otra), Ok(m) => Ok(soundsmith.junta(ref d, ref m)), };
+            }
+            if mfp.es_partitura(ref d) {
+                let otra = de_empaquetado(ref ruta);
+                return match leer.read_bytes(otra.copy()) { Err(_) => Err("faltan sus muestras, " + otra), Ok(m) => Ok(mfp.junta(ref d, ref m)), };
             }
             if maxtrax.es(ref d) {
                 if maxtrax.instrumentos(ref d) > 0 or maxtrax.canciones(ref d) == 0 { return Ok(d); }

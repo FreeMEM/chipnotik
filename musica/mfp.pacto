@@ -1,0 +1,61 @@
+module musica.mfp level 1
+
+use comun.bytes
+
+// Magnetic Fields Packer: los MOD de Amiga apretados de los juegos de Magnetic Fields, en dos ficheros, `mfp.nombre` y sus
+// muestras en `smp.nombre`. Aquí se estiran y se devuelve el MOD de siempre. Cómo va la partitura sale de libxmp.
+//
+// La partitura son las 31 fichas de las muestras, el orden, y cada compás de cada voz por su cuenta, en tres tablas: cuatro
+// números que llevan a cuatro, esos a otros cuatro, y esos a las notas, que así no se repiten.
+
+fn grande(d: ref List[U8], i: U64) -> U64 { bytes.u16b(ref d, i) }
+
+/// ¿Es la partitura, sin sus muestras?
+pub fn es_partitura(d: ref List[U8]) -> Bool {
+    if d.len() < 500 or d.len() > 200000 or bytes.u8(ref d, 249) != 127 { return false; }
+    let largo = bytes.u8(ref d, 248);
+    let n = grande(ref d, 378);
+    if largo == 0 or largo > 128 or n == 0 or n > 64 or n != grande(ref d, 380) or 382 + n * 8 > d.len() { return false; }
+    for i in 0..31 {
+        if bytes.u8(ref d, i * 8 + 2) > 15 or bytes.u8(ref d, i * 8 + 3) > 64 { return false; }
+        if grande(ref d, i * 8) > 32767 or grande(ref d, i * 8 + 4) > grande(ref d, i * 8) { return false; }
+    }
+    for i in 0..128 { if d[250 + i] >= n { return false; } }
+    true
+}
+
+fn pon(s: mut List[U8], v: U64) effects { alloc } { s.push(v >> 8 & 255); s.push(v & 255); }
+
+/// La partitura y sus muestras, hechas un MOD.
+pub fn junta(d: ref List[U8], m: ref List[U8]) -> List[U8] effects { alloc } {
+    let mut s: List[U8] = [];
+    for _i in 0..20 { s.push(0); }
+    for i in 0..31 {
+        for _k in 0..22 { s.push(0); }
+        pon(mut s, grande(ref d, i * 8));
+        s.push(bytes.u8(ref d, i * 8 + 2));
+        s.push(bytes.u8(ref d, i * 8 + 3));
+        pon(mut s, grande(ref d, i * 8 + 4));
+        pon(mut s, grande(ref d, i * 8 + 6));
+    }
+    for i in 248..378 { s.push(bytes.u8(ref d, i)); }
+    for b in "M.K.".bytes() { s.push(b); }
+    let n = grande(ref d, 378);
+    let base = 382 + n * 8;
+    // Un MOD lleva los compases hasta el mayor que se nombra en el orden.
+    let mut hasta: U64 = 0;
+    for i in 250..378 { let v: U64 = bytes.u8(ref d, i); if v > hasta { hasta = v; } }
+    for p in 0..hasta + 1 {
+        for f in 0..64 {
+            for c in 0..4 {
+                let t = base + grande(ref d, 382 + p * 8 + c * 2);
+                let a: U64 = bytes.u8(ref d, t + (f >> 4));
+                let b: U64 = bytes.u8(ref d, t + a + (f >> 2 & 3));
+                let e: U64 = bytes.u8(ref d, t + b + (f & 3));
+                for k in 0..4 { s.push(bytes.u8(ref d, t + e * 2 + k)); }
+            }
+        }
+    }
+    for b in m { s.push(b); }
+    s
+}
