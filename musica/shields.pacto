@@ -1,0 +1,482 @@
+module musica.shields level 1
+
+use comun.bytes
+use comun.mates
+use maquinas.paula
+
+// La música de Paul Shields para Amiga ("Airball", "Goldrunner II", "Amnios"…). Cada voz lee su lista de trozos, y cada trozo es una tira
+// de notas y órdenes. El volumen y el tono de cada nota siguen dos envolventes de saltos. Hay tres versiones del formato, que se
+// distinguen por la cabeza del fichero: las dos nuevas y la vieja, con las órdenes numeradas de otra manera.
+//
+// Las reglas salen de nuade (licencia MIT), leído como documentación.
+
+pub type Voz {
+    chip: paula.Voz,
+    viva: Bool,
+    suelta: Bool,
+    directo: Bool,
+    pide: Bool,
+    mas: I32,
+    sube: I32,
+    sube_ficha: I32,
+    ficha: Ficha,
+    lista: U64,
+    va_lista: U64,
+    trozo: U64,
+    va: U64,
+    cada: I32,
+    cuenta: I32,
+    meta: I32,
+    volumen: I32,
+    manda: I32,
+    nivel: I32,
+    tono: I32,
+    resto: I64,
+    desliza: I64,
+    dura: I32,
+    veces: I32,
+    tonos: Tira,
+    fuerzas: Tira,
+}
+
+pub type Ficha { en: U64, largo: U64, vuelve: U64, vuelta: U64, sube: I32, volumen: I32 }
+
+pub type Tira { empieza: U64, va: U64, cada: I32, cuenta: I32 }
+
+pub type Shields {
+    d: List[U8],
+    clase: U64,
+    fichas: List[Ficha],
+    de_tonos: U64,
+    de_fuerzas: U64,
+    voces: List[Voz],
+    salida: F64,
+    falta: F64,
+    acabada: Bool,
+}
+
+fn uno(d: ref List[U8], p: U64) -> I32 { let n: I32 = bytes.u8(ref d, p); n }
+fn dos(d: ref List[U8], p: U64) -> U64 { let n: U64 = bytes.u16b(ref d, p); n }
+fn c8(n: I32) -> I32 { let k = n & 255; if k > 127 { k - 256 } else { k } }
+fn c16(n: I32) -> I32 { let k = n & 65535; if k > 32767 { k - 65536 } else { k } }
+
+/// Donde empieza la cabeza de la canción, detrás de las muestras de cada versión.
+fn cabeza(clase: U64) -> U64 { if clase == 0 { 160 } else { 512 } }
+fn parejas(clase: U64) -> U64 { if clase == 0 { 164 } else { if clase == 1 { 516 } else { 514 } } }
+
+/// La versión del formato, o 9 si no es de Paul Shields.
+fn clase(d: ref List[U8]) -> U64 {
+    if d.len() < 200 or d.len() > 4000000 { return 9; }
+    for i in 0..10 { if d[i] != 0 { return 9; } }
+    for c in 0..3 {
+        let p = parejas(c);
+        if p + 16 <= d.len() {
+            let v = dos(ref d, p);
+            if v == dos(ref d, p + 4) and v == dos(ref d, p + 8) and v == dos(ref d, p + 12) {
+                let en = if c == 2 { dos(ref d, p + 2) } else { dos(ref d, cabeza(c)) };
+                if en > 1 and en < 32768 and en & 1 == 0 and en + 4 <= d.len() {
+                    if c < 2 {
+                        let marca: U64 = bytes.u32b(ref d, en);
+                        if marca == (if c == 0 { 0x00b400b6 } else { 0x02140216 }) { return c; }
+                    } else {
+                        let antes = dos(ref d, en - 2);
+                        if antes == 0xffe8 or antes == 0xffec { return 2; }
+                    }
+                }
+            }
+        }
+    }
+    9
+}
+
+/// Donde acaban las listas y empiezan las muestras, o 0.
+fn muestras(d: ref List[U8], c: U64) -> U64 {
+    let mut ultima: U64 = 0;
+    for i in 0..4 { let n = dos(ref d, parejas(c) + 2 + i * 4); if n < 32768 and n > ultima { ultima = n; } }
+    if ultima < 2 or ultima + 2 > d.len() { return 0; }
+    let marca = dos(ref d, ultima - 2);
+    let mut p = ultima;
+    while p + 2 <= d.len() { if dos(ref d, p) == marca { return p + 2; } p += 2; }
+    0
+}
+
+fn mide(c: U64) -> U64 { if c == 0 { 10 } else { 32 } }
+fn sitio_largo(c: U64) -> U64 { if c == 0 { 2 } else { 22 } }
+
+/// ¿Es una canción de Paul Shields?
+pub fn es(d: ref List[U8]) -> Bool {
+    let c = clase(ref d);
+    if c == 9 { return false; }
+    let mut total = muestras(ref d, c);
+    if total == 0 { return false; }
+    for i in 0..16 { total += dos(ref d, i * mide(c) + sitio_largo(c)) * 2; }
+    total <= d.len()
+}
+
+fn sin_tira(donde: U64) -> Tira { Tira { empieza: donde, va: donde, cada: 0, cuenta: 0 } }
+
+fn copia(f: ref Ficha) -> Ficha { Ficha { en: f.en, largo: f.largo, vuelve: f.vuelve, vuelta: f.vuelta, sube: f.sube, volumen: f.volumen } }
+
+/// Prepara la canción para sonar a `salida` instantes por segundo.
+pub fn monta(d: ref List[U8], salida: U32) -> Option[Shields] effects { alloc } {
+    if not es(ref d) { return None; }
+    let c = clase(ref d);
+    let mut l = d.copy();
+    // Detrás del fichero van la orden y el paso de envolvente con que empieza cada voz, y las ondas propias del programa.
+    let quieta = l.len();
+    l.push(if c == 2 { 144 } else { 12 });
+    l.push(128);
+    if l.len() & 1 == 1 { l.push(0); }
+    let ondas = l.len();
+    // Cuadradas de tres notas, triángulos y dientes de sierra, de cuatro y de ocho puntos.
+    let forma: List[U8] = [
+        127, 127, 129, 129, 127, 127, 127, 127, 129, 129, 129, 129, 0, 127, 0, 129, 0, 89, 127, 89, 0, 167, 129, 167, 127, 42, 213, 128, 127, 90, 54,
+        17, 238, 201, 165, 128,
+    ];
+    for x in forma { l.push(x); }
+    let nada = l.len();
+    for i in 0..8 { let _i = i; l.push(0); }
+    let mut fichas: List[Ficha] = [];
+    let mut p = muestras(ref d, c);
+    for i in 0..16 {
+        let r = i * mide(c);
+        let s = r + sitio_largo(c);
+        let largo = dos(ref d, s) * 2;
+        let salto: I32 = dos(ref d, if c == 0 { r + 4 } else { r + 26 });
+        let vuelta = dos(ref d, if c == 0 { r + 6 } else { r + 28 });
+        let sube: I32 = dos(ref d, if c == 0 { r + 8 } else { r + 30 });
+        let base: I64 = p;
+        let vuelve = base + c16(salto);
+        let vale = vuelta > 1 and vuelve >= 0;
+        fichas.push(Ficha {
+            en: p, largo: largo, vuelve: if vale { vuelve } else { nada }, vuelta: if vale { vuelta * 2 } else { 4 }, sube: c16(sube),
+            volumen: if c == 0 { 0 } else { dos(ref d, r + 24) },
+        });
+        p += largo;
+    }
+    if c < 2 {
+        let sitios: Array[U64, 7] = [0, 4, 12, 16, 24, 28, 36];
+        let largos: Array[U64, 7] = [4, 8, 4, 8, 4, 8, 8];
+        for i in 0..7 { fichas.push(Ficha { en: ondas + sitios[i], largo: largos[i], vuelve: ondas + sitios[i], vuelta: largos[i], sube: 0, volumen: 0 }); }
+    }
+    let mut voces: List[Voz] = [];
+    for i in 0..4 {
+        let k = parejas(c) + (3 - i) * 4;
+        let lista = dos(ref d, k + 2);
+        voces.push(Voz {
+            chip: paula.nueva(), viva: true, suelta: false, directo: false, pide: false, mas: 0, sube: 0, sube_ficha: 0,
+            ficha: Ficha { en: nada, largo: 4, vuelve: nada, vuelta: 4, sube: 0, volumen: 0 }, lista: lista, va_lista: lista, trozo: 0, va: quieta,
+            cada: 0, cuenta: 0, meta: dos(ref d, k), volumen: dos(ref d, k), manda: 0, nivel: 0, tono: 0, resto: 0, desliza: 0, dura: 1, veces: 1,
+            tonos: sin_tira(quieta + 1), fuerzas: sin_tira(quieta + 1),
+        });
+    }
+    Some(Shields {
+        d: l, clase: c, fichas: fichas, de_tonos: dos(ref d, cabeza(c)), de_fuerzas: dos(ref d, cabeza(c) + 2), voces: voces,
+        salida: salida.to_f64(), falta: 0.0, acabada: false,
+    })
+}
+
+/// El periodo de un tono, en octavos de semitono.
+fn periodo(v: ref Voz, tono: I32, vieja: Bool) -> I32 {
+    let mut n = c16(tono + v.sube + v.sube_ficha);
+    if vieja and n < 0 { return 65535; }
+    if n < 0 { n = 0; }
+    let octava = n / 96;
+    let base: I32 = mates.redondea(27364.0 * mates.dos_a(0.0 - (n % 96).to_f64() / 96.0));
+    (if octava < 16 { base >> octava } else { 0 }) + v.mas & 65535
+}
+
+fn siguiente(x: mut Shields, i: U64) -> I32 requires i < x.voces.len() "la voz existe" {
+    let n = uno(ref x.d, x.voces[i].va);
+    x.voces[i].va += 1;
+    n
+}
+
+fn lee_dura(x: mut Shields, i: U64) requires i < x.voces.len() "la voz existe" {
+    let n = siguiente(mut x, i);
+    if n != 0 { x.voces[i].dura = n; return (); }
+    let a = siguiente(mut x, i);
+    let b = siguiente(mut x, i);
+    x.voces[i].dura = a * 256 + b;
+}
+
+fn pon_tira(d: ref List[U8], t: mut Tira, donde: U64) {
+    t.cada = uno(ref d, donde);
+    t.cuenta = t.cada;
+    t.empieza = donde + 1;
+    t.va = donde + 1;
+}
+
+/// El paso siguiente de una envolvente, o 0 si no toca.
+fn anda(d: ref List[U8], t: mut Tira) -> I32 {
+    t.cuenta = t.cuenta - 1 & 255;
+    if t.cuenta != 0 { return 0; }
+    let mut p = t.va;
+    for i in 0..256 {
+        let _i = i;
+        let n = uno(ref d, p);
+        if n == 128 { return 0; }
+        if n == 129 { p = t.empieza; } else {
+            t.cuenta = t.cada;
+            t.va = p + 1;
+            return c8(n);
+        }
+    }
+    0
+}
+
+fn empieza(x: mut Shields, i: U64) requires i < x.voces.len() "la voz existe" {
+    x.voces[i].nivel = if x.voces[i].manda != 0 { x.voces[i].manda } else { x.voces[i].ficha.volumen };
+    x.voces[i].fuerzas.cuenta = x.voces[i].fuerzas.cada;
+    x.voces[i].fuerzas.va = x.voces[i].fuerzas.empieza;
+    x.voces[i].tonos.cuenta = x.voces[i].tonos.cada;
+    x.voces[i].tonos.va = x.voces[i].tonos.empieza;
+    paula.apaga(mut x.voces[i].chip);
+    x.voces[i].chip.luego = x.voces[i].ficha.en;
+    x.voces[i].chip.luego_largo = x.voces[i].ficha.largo;
+    x.voces[i].pide = true;
+    x.voces[i].suelta = false;
+}
+
+/// Va de un tono a otro en lo que dura la nota.
+fn desliza(v: mut Voz, de: I32, a: I32) {
+    v.tono = de & 65535;
+    let lejos: I64 = c16(a - de);
+    v.desliza = if v.dura == 0 { 0 } else { lejos * 65536 / v.dura };
+}
+
+fn elige(x: mut Shields, i: U64, cual: U64) requires i < x.voces.len() "la voz existe" {
+    if cual >= x.fichas.len() { x.voces[i].viva = false; return (); }
+    let f = copia(ref x.fichas[cual]);
+    x.voces[i].sube_ficha = f.sube;
+    x.voces[i].ficha = f;
+}
+
+/// Lee la lista hasta el trozo siguiente. Da falso si la voz se para.
+fn lee_lista(x: mut Shields, i: U64) -> Bool requires i < x.voces.len() "la voz existe" {
+    let nuevas: Array[U64, 6] = [2, 4, 1, 0, 3, 5];
+    for vez in 0..1024 {
+        let _v = vez;
+        let p = x.voces[i].va_lista;
+        let n = dos(ref x.d, p);
+        let a: I32 = dos(ref x.d, p + 2);
+        let b: I32 = dos(ref x.d, p + 4);
+        x.voces[i].va_lista = p + 2;
+        if n < 65512 {
+            x.voces[i].veces = 1;
+            if n > 32767 { x.voces[i].veces = a; x.voces[i].va_lista = p + 4; }
+            x.voces[i].trozo = n & 32767;
+            x.voces[i].va = n & 32767;
+            return true;
+        }
+        let k = (n - 65512) / 4;
+        if n & 3 != 0 { x.voces[i].viva = false; return false; }
+        let que = if x.clase == 2 { k } else { nuevas[k] };
+        if que == 0 { x.voces[i].viva = false; x.acabada = true; return false; }
+        if que == 1 {
+            x.voces[i].va_lista = x.voces[i].lista;
+            if i == (if x.clase == 2 { 0 } else { 1 }) { x.acabada = true; }
+        }
+        if que == 2 {
+            x.voces[i].meta = a;
+            x.voces[i].cada = b;
+            x.voces[i].cuenta = b;
+            x.voces[i].va_lista = p + 6;
+        }
+        if que == 3 {
+            for j in 0..x.voces.len() { x.voces[j].meta = a; x.voces[j].cada = b; x.voces[j].cuenta = b; }
+            x.voces[i].va_lista = p + 6;
+        }
+        if que == 4 { x.voces[i].mas = c16(a); x.voces[i].va_lista = p + 4; }
+        if que == 5 { x.voces[i].sube = c16(a); x.voces[i].va_lista = p + 4; }
+    }
+    x.voces[i].viva = false;
+    false
+}
+
+fn otro_trozo(x: mut Shields, i: U64) -> Bool requires i < x.voces.len() "la voz existe" {
+    x.voces[i].veces = x.voces[i].veces - 1 & 65535;
+    if x.voces[i].veces != 0 { x.voces[i].va = x.voces[i].trozo; return true; }
+    lee_lista(mut x, i)
+}
+
+/// El tono de una nota escrita: ya convertido en periodo cuando la voz va directa.
+fn tono(x: ref Shields, i: U64, nota: I32) -> I32 requires i < x.voces.len() "la voz existe" {
+    if x.voces[i].directo { periodo(ref x.voces[i], nota * 8, false) } else { nota * 8 }
+}
+
+fn tira_de(x: ref Shields, tabla: U64, cual: I32) -> U64 { let k: U64 = cual; dos(ref x.d, tabla + k) }
+
+/// Lee órdenes hasta la nota o el silencio siguiente: 0 si la voz se para, 1 si hay nota y 2 si hay silencio.
+fn lee(x: mut Shields, i: U64) -> U64 requires i < x.voces.len() "la voz existe" {
+    for vez in 0..1024 {
+        let _v = vez;
+        let que = siguiente(mut x, i);
+        let mut sabe = false;
+        if que == 0 {
+            let n = siguiente(mut x, i);
+            x.voces[i].tono = tono(ref x, i, n);
+            lee_dura(mut x, i);
+            x.voces[i].desliza = 0;
+            empieza(mut x, i);
+            return 1;
+        }
+        if que == 4 { let n: U64 = siguiente(mut x, i); elige(mut x, i, n); if not x.voces[i].viva { return 0; } sabe = true; }
+        if que == 8 { x.voces[i].manda = siguiente(mut x, i); sabe = true; }
+        if que == 12 or que == 60 { if not otro_trozo(mut x, i) { return 0; } sabe = true; }
+        if que == 16 { x.voces[i].suelta = true; lee_dura(mut x, i); return 2; }
+        if que == 20 or que == 28 {
+            x.voces[i].directo = que == 20;
+            let n = siguiente(mut x, i);
+            let p = tira_de(ref x, x.de_tonos, n);
+            pon_tira(ref x.d, mut x.voces[i].tonos, p);
+            sabe = true;
+        }
+        if que == 24 {
+            let n = siguiente(mut x, i);
+            let p = tira_de(ref x, x.de_fuerzas, n);
+            pon_tira(ref x.d, mut x.voces[i].fuerzas, p);
+            sabe = true;
+        }
+        if que == 32 {
+            let a = siguiente(mut x, i);
+            let b = siguiente(mut x, i);
+            let de = tono(ref x, i, a);
+            let hasta = tono(ref x, i, b);
+            lee_dura(mut x, i);
+            desliza(mut x.voces[i], de, hasta);
+            empieza(mut x, i);
+            return 1;
+        }
+        if que == 44 {
+            x.voces[i].va_lista = x.voces[i].lista;
+            if i == 1 { x.acabada = true; }
+            if not lee_lista(mut x, i) { return 0; }
+            sabe = true;
+        }
+        if que == 48 { x.acabada = true; }
+        if not sabe { x.voces[i].viva = false; return 0; }
+    }
+    x.voces[i].viva = false;
+    0
+}
+
+/// Lo mismo para la versión vieja.
+fn lee_vieja(x: mut Shields, i: U64) -> U64 requires i < x.voces.len() "la voz existe" {
+    for vez in 0..1024 {
+        let _v = vez;
+        let que = siguiente(mut x, i);
+        let mut sabe = que == 148 or que == 152 or que == 156 or que == 164;
+        if que < 128 {
+            x.voces[i].tono = que * 8;
+            lee_dura(mut x, i);
+            x.voces[i].desliza = 0;
+            empieza(mut x, i);
+            return 1;
+        }
+        if que == 128 { x.voces[i].suelta = true; lee_dura(mut x, i); return 2; }
+        if que == 132 {
+            let a = siguiente(mut x, i);
+            let b = siguiente(mut x, i);
+            lee_dura(mut x, i);
+            desliza(mut x.voces[i], a * 8, b * 8);
+            empieza(mut x, i);
+            return 1;
+        }
+        if que == 136 or que == 176 or que == 180 {
+            let n = siguiente(mut x, i);
+            if que != 180 { x.voces[i].manda = n; }
+            x.voces[i].nivel = x.voces[i].nivel & 65280 | n;
+            sabe = true;
+        }
+        if que == 140 {
+            let n: U64 = siguiente(mut x, i);
+            let r = x.de_tonos + n;
+            let k = dos(ref x.d, r);
+            if k > 32767 or k & 15 != 0 { x.voces[i].viva = false; return 0; }
+            elige(mut x, i, k / 16);
+            if not x.voces[i].viva { return 0; }
+            let a = dos(ref x.d, r + 2);
+            let b = dos(ref x.d, r + 4);
+            pon_tira(ref x.d, mut x.voces[i].fuerzas, a);
+            pon_tira(ref x.d, mut x.voces[i].tonos, b);
+            sabe = true;
+        }
+        if que == 144 { if not otro_trozo(mut x, i) { return 0; } sabe = true; }
+        if not sabe { x.voces[i].viva = false; return 0; }
+    }
+    x.voces[i].viva = false;
+    0
+}
+
+fn voz(x: mut Shields, i: U64) requires i < x.voces.len() "la voz existe" {
+    if not x.voces[i].viva { return (); }
+    x.voces[i].cuenta = x.voces[i].cuenta - 1 & 65535;
+    if x.voces[i].cuenta == 0 and x.voces[i].volumen != x.voces[i].meta {
+        x.voces[i].volumen += if x.voces[i].volumen < x.voces[i].meta { 1 } else { -1 };
+        x.voces[i].cuenta = x.voces[i].cada;
+    }
+    let vieja = x.clase == 2;
+    x.voces[i].dura = x.voces[i].dura - 1 & 65535;
+    let mut nuevo = false;
+    if x.voces[i].dura == 0 {
+        let que = if vieja { lee_vieja(mut x, i) } else { lee(mut x, i) };
+        if que == 0 { return (); }
+        nuevo = que == 2;
+    }
+    if x.voces[i].suelta {
+        // En la vieja, el volumen no empieza a bajar hasta el golpe siguiente al silencio.
+        if not (vieja and nuevo) and c16(x.voces[i].nivel) >= 0 { x.voces[i].nivel = x.voces[i].nivel - 2 & 65535; }
+    } else {
+        let n = anda(ref x.d, mut x.voces[i].fuerzas);
+        x.voces[i].nivel = x.voces[i].nivel + n & 65535;
+    }
+    let va: I64 = x.voces[i].tono;
+    let suma = va * 65536 + x.voces[i].resto + x.voces[i].desliza & 4294967295;
+    x.voces[i].tono = suma >> 16;
+    x.voces[i].resto = suma & 65535;
+    let n = anda(ref x.d, mut x.voces[i].tonos);
+    x.voces[i].tono = x.voces[i].tono + n & 65535;
+    x.voces[i].chip.periodo = if x.voces[i].directo and not vieja { x.voces[i].tono } else { periodo(ref x.voces[i], x.voces[i].tono, vieja) };
+    let v = c16(x.voces[i].volumen + x.voces[i].nivel - 64);
+    x.voces[i].chip.volumen = if v < 0 { 0 } else { if v > 64 { 64 } else { v } };
+}
+
+fn paso(x: mut Shields) {
+    x.falta += x.salida / 50.0;
+    let mut vuelven: Array[Bool, 4] = [false, false, false, false];
+    for i in 0..4 {
+        if x.voces[i].pide { paula.enciende(mut x.voces[i].chip); vuelven[i] = true; }
+        x.voces[i].pide = false;
+    }
+    for k in 0..4 { voz(mut x, 3 - k); }
+    let mut quedan = false;
+    for i in 0..4 {
+        if vuelven[i] { x.voces[i].chip.luego = x.voces[i].ficha.vuelve; x.voces[i].chip.luego_largo = x.voces[i].ficha.vuelta; }
+        if x.voces[i].viva { quedan = true; }
+    }
+    if not quedan { x.acabada = true; }
+}
+
+/// Suma `n` instantes de música a `sale`.
+pub fn rellena(x: mut Shields, sale: mut List[F32], n: U64) requires sale.len() >= n * 2 "dos números por instante" {
+    let mut hecho: U64 = 0;
+    while hecho < n {
+        while x.falta < 1.0 { paso(mut x); }
+        let mut k: U64 = x.falta.to_i64();
+        if k > n - hecho { k = n - hecho; }
+        x.falta -= k.to_f64();
+        for i in 0..x.voces.len() {
+            let izquierda = i == 0 or i == 3;
+            paula.mezcla(mut x.voces[i].chip, ref x.d, mut sale, hecho, k, if izquierda { 1.0 } else { 0.4 }, if izquierda { 0.4 } else { 1.0 }, x.salida);
+        }
+        hecho += k;
+    }
+}
+
+/// Los instantes que dura, o `tope` si no acaba antes. La deja en su final.
+pub fn dura(x: mut Shields, tope: U64) -> U64 {
+    let mut n = 0.0;
+    while not x.acabada and n < tope.to_f64() { x.falta = 0.0; paso(mut x); n += x.falta; }
+    n.to_i64()
+}
