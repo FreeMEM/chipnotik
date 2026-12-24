@@ -1,0 +1,442 @@
+module musica.enlight level 1
+
+use comun.bytes
+use maquinas.paula
+
+// The Musical Enlightenment, de N. J. Luuring (Amiga, 1989). Cada posición da a cada voz una pista de 32 filas y dos cambios, de nota y
+// de instrumento. Un instrumento es una muestra con su envolvente de tres pasos y una lista de órdenes, que ponen en marcha dos ondas
+// lentas: una para el tono y otra para el volumen.
+//
+// Las reglas salen de nuade (licencia MIT), leído como documentación.
+
+pub type Ficha {
+    hay: Bool,
+    en: U64,
+    largo: U64,
+    vuelve: U64,
+    vuelta: U64,
+    volumen: I32,
+    tiempos: Array[U32, 3],
+    niveles: Array[I32, 3],
+    ordenes: U64,
+}
+
+/// Una onda lenta, que mueve el tono o el volumen. Su fondo y su prisa van poco a poco hasta donde les dicen.
+pub type Lenta {
+    base: I32,
+    sale: I32,
+    fondo: I32,
+    fondo_va: I32,
+    fondo_tarda: I32,
+    prisa: I32,
+    prisa_va: I32,
+    prisa_tarda: I32,
+    fase: U64,
+    onda: U64,
+}
+
+pub type Voz {
+    chip: paula.Voz,
+    usa: Bool,
+    ficha: Option[U64],
+    paso: U64,
+    sube_ficha: U32,
+    sube_nota: U32,
+    tono: Lenta,
+    volumen: Lenta,
+    orden: U64,
+    ordena: Bool,
+    espera: U32,
+    fase: U64,
+    tiempo: I32,
+    nivel: I32,
+    meta: I32,
+    escala: I32,
+    /// 2, hay que poner la muestra; 1, hay que poner su vuelta.
+    arranca: U32,
+    enciende: Bool,
+    nota: U32,
+    resbala: I32,
+    va_tarda: I32,
+    va_a: I32,
+    salta: Bool,
+    trio: U64,
+    trio_quedan: U32,
+    trio_una: Bool,
+    trio_repite: Bool,
+    trio_cuenta: U32,
+    trio_lento: U32,
+    trio_largo: U64,
+    trio_va: U64,
+}
+
+pub type Enlight {
+    d: List[U8],
+    pasos: U64,
+    listas: List[U64],
+    fichas: List[Ficha],
+    voces: List[Voz],
+    empieza: U64,
+    acaba: U64,
+    lento: U32,
+    puesto: U64,
+    quedan: U32,
+    tic: U32,
+    ultima: Bool,
+    salida: F64,
+    falta: F64,
+    acabada: Bool,
+}
+
+fn uno(d: ref List[U8], p: U64) -> U32 { let n: U32 = bytes.u8(ref d, p); n }
+fn dos(d: ref List[U8], p: U64) -> U64 { let n: U64 = bytes.u16b(ref d, p); n }
+fn cuatro(d: ref List[U8], p: U64) -> U64 { let n: U64 = bytes.u32b(ref d, p); n }
+fn c8(n: I32) -> I32 { let k = n & 255; if k > 127 { k - 256 } else { k } }
+fn c16(n: I32) -> I32 { let k = n & 65535; if k > 32767 { k - 65536 } else { k } }
+
+/// Dónde empieza cada lista de órdenes y, al final, dónde acaban todas. Vacía si no caben.
+fn listas(d: ref List[U8]) -> List[U64] effects { alloc } {
+    let mut l: List[U64] = [];
+    let mut p = 6826 + dos(ref d, 6788) * 12 + dos(ref d, 6790) * 6;
+    for i in 0..256 {
+        let _i = i;
+        l.push(p);
+        let mut sigue = true;
+        while sigue {
+            p += 4;
+            if p > d.len() { return []; }
+            sigue = uno(ref d, p - 4) != 0;
+        }
+    }
+    l.push(p);
+    l
+}
+
+fn cuantas(d: ref List[U8]) -> U64 {
+    let mut n: U64 = 0;
+    while n < 16 {
+        let a = uno(ref d, 4 + n * 4);
+        let b = uno(ref d, 5 + n * 4);
+        if a == 0 and b == 0 { return n; }
+        let tope: U32 = dos(ref d, 6788);
+        if a >= b or b > tope { return 0; }
+        n += 1;
+    }
+    n
+}
+
+/// ¿Es una canción de The Musical Enlightenment?
+pub fn es(d: ref List[U8]) -> Bool effects { alloc } {
+    if d.len() < 7000 or d.len() > 4000000 or uno(ref d, 0) != 0 { return false; }
+    let dice = cuatro(ref d, 0);
+    if dice == 0 or dice > d.len() or cuantas(ref d) == 0 { return false; }
+    let l = listas(ref d);
+    if l.len() < 257 { return false; }
+    let mut fin = l[256];
+    for i in 0..32 { if uno(ref d, 92 + i * 128) != 0 { fin += cuatro(ref d, 72 + i * 128); } }
+    if fin > d.len() + 4 { return false; }
+    if fin == dice { return true; }
+    if cuatro(ref d, 60) == 1295 and cuatro(ref d, 64) == 1295 { return true; }
+    cuatro(ref d, 4740) == 264977 and cuatro(ref d, 4488) == 404628265 and cuatro(ref d, 4748) == 792083521
+}
+
+fn quieta() -> Lenta { Lenta { base: 0, sale: 0, fondo: 0, fondo_va: 0, fondo_tarda: 0, prisa: 0, prisa_va: 0, prisa_tarda: 0, fase: 0, onda: 0 } }
+
+/// Prepara la canción `cual` para sonar a `salida` instantes por segundo.
+pub fn monta(d: ref List[U8], cual: U64, salida: U32) -> Option[Enlight] effects { alloc } {
+    if not es(ref d) or cual >= cuantas(ref d) { return None; }
+    let l = listas(ref d);
+    if l.len() < 257 { return None; }
+    let mut p = l[256];
+    let mut fichas: List[Ficha] = [];
+    for i in 0..32 {
+        let r = 68 + i * 128;
+        let hay = uno(ref d, r + 24) != 0;
+        let largo = dos(ref d, r + 10);
+        let vuelta = dos(ref d, r + 18);
+        fichas.push(Ficha {
+            hay: hay, en: p, largo: if largo == 0 { 131072 } else { largo * 2 }, vuelve: cuatro(ref d, r + 12) * 2,
+            vuelta: if vuelta == 0 { 131072 } else { vuelta * 2 }, volumen: c8(uno(ref d, r + 56)),
+            tiempos: [uno(ref d, r + 58), uno(ref d, r + 59), uno(ref d, r + 60)], niveles: [uno(ref d, r + 61), uno(ref d, r + 62), uno(ref d, r + 63)],
+            ordenes: r + 64,
+        });
+        if hay { p += cuatro(ref d, r + 4); }
+    }
+    let e = 4 + cual * 4;
+    let voces_usa = uno(ref d, e + 3);
+    let mut voces: List[Voz] = [];
+    for i in 0..4 {
+        voces.push(Voz {
+            chip: paula.nueva(), usa: voces_usa >> i & 1 == 1, ficha: None, paso: 0, sube_ficha: 0, sube_nota: 0, tono: quieta(), volumen: quieta(),
+            orden: 0, ordena: false, espera: 0, fase: 0, tiempo: 0, nivel: 0, meta: 0, escala: 0, arranca: 0, enciende: false, nota: 0, resbala: 0,
+            va_tarda: 0, va_a: 0, salta: false, trio: 0, trio_quedan: 0, trio_una: false, trio_repite: false, trio_cuenta: 0, trio_lento: 0,
+            trio_largo: 1, trio_va: 0,
+        });
+    }
+    let empieza: U64 = uno(ref d, e);
+    let mut x = Enlight {
+        d: d.copy(), pasos: 6826 + dos(ref d, 6788) * 12, listas: l, fichas: fichas, voces: voces, empieza: empieza, acaba: uno(ref d, e + 1),
+        lento: uno(ref d, e + 2), puesto: empieza, quedan: 0, tic: 0, ultima: false, salida: salida.to_f64(), falta: 0.0, acabada: false,
+    };
+    carga(mut x);
+    x.quedan = 33;
+    Some(x)
+}
+
+/// Los números de las canciones en las que se oye algo.
+pub fn canciones(d: ref List[U8]) -> List[U64] effects { alloc } {
+    let mut l: List[U64] = [];
+    for k in 0..cuantas(ref d) {
+        match monta(ref d, k, 8000) {
+            None => {},
+            Some(j) => {
+                let mut x = j;
+                let mut suena = false;
+                let mut n: U64 = 0;
+                while n < 1000 and not suena and not x.acabada {
+                    paso(mut x);
+                    for v in x.voces { if v.chip.suena and v.chip.volumen > 0 { suena = true; } }
+                    n += 1;
+                }
+                if suena { l.push(k); }
+            },
+        }
+    }
+    l
+}
+
+fn periodo(nota: U32) -> I32 {
+    let t: Array[I32, 39] = [
+        856, 808, 762, 720, 678, 640, 604, 570, 538, 508, 480, 453, 428, 404, 381, 360, 339, 320, 302, 285, 269, 254, 240, 226, 214, 202, 190, 180,
+        170, 160, 151, 143, 135, 127, 120, 113, 1, 2, 1,
+    ];
+    let k: U64 = nota;
+    if k < 39 { t[k] } else { 0 }
+}
+
+/// Pasa a la posición siguiente.
+fn carga(x: mut Enlight) {
+    if x.ultima { x.ultima = false; x.acabada = true; }
+    for i in 0..x.voces.len() {
+        let p = 6826 + x.puesto * 12 + i * 3;
+        let pista: U64 = uno(ref x.d, p);
+        x.voces[i].paso = x.pasos + pista * 192;
+        x.voces[i].sube_ficha = uno(ref x.d, p + 1);
+        x.voces[i].sube_nota = uno(ref x.d, p + 2);
+    }
+    x.puesto += 1;
+    if x.puesto >= x.acaba { x.puesto = x.empieza; x.ultima = true; }
+    x.quedan = 32;
+}
+
+/// Las órdenes de una voz: preparan las ondas lentas, esperan, saltan o acaban.
+fn ordena(x: mut Enlight, i: U64) requires i < x.voces.len() "la voz existe" {
+    if not x.voces[i].ordena { return (); }
+    if x.voces[i].espera > 0 { x.voces[i].espera -= 1; return (); }
+    x.voces[i].espera = 65535;
+    let mut n: U64 = 0;
+    while n < 4096 {
+        n += 1;
+        let p = x.voces[i].orden;
+        let que = uno(ref x.d, p);
+        let dato = uno(ref x.d, p + 1);
+        let otro: I32 = dos(ref x.d, p + 2);
+        let tarda = c16(otro + 1);
+        let cual: U64 = que & 15;
+        let onda = 4740 + cual * 128;
+        let orden = que >> 4;
+        if orden == 0 or orden > 8 { x.voces[i].ordena = false; return (); }
+        x.voces[i].orden = p + 4;
+        if orden == 1 { x.voces[i].tono.fondo = dato; x.voces[i].tono.fondo_tarda = tarda; x.voces[i].tono.onda = onda; }
+        if orden == 2 { x.voces[i].tono.prisa = dato; x.voces[i].tono.prisa_tarda = tarda; }
+        if orden == 3 { x.voces[i].volumen.fondo = dato; x.voces[i].volumen.fondo_tarda = tarda; x.voces[i].volumen.onda = onda; }
+        if orden == 4 { x.voces[i].volumen.prisa = dato; x.voces[i].volumen.prisa_tarda = tarda; }
+        if orden == 7 { x.voces[i].espera = otro; return (); }
+        if orden == 8 { let k: U64 = dato; if k < x.listas.len() { x.voces[i].orden = x.listas[k]; } }
+    }
+    // Una lista que salta a sí misma sin esperar no acabaría nunca.
+    x.voces[i].ordena = false;
+}
+
+fn otra_vez(v: mut Voz) {
+    v.fase = 0;
+    v.nivel = 0;
+    v.tiempo = 0;
+    v.arranca = 2;
+    if v.usa { v.enciende = true; paula.apaga(mut v.chip); }
+}
+
+fn toca(x: mut Enlight, i: U64) requires i < x.voces.len() "la voz existe" {
+    let p = x.voces[i].paso;
+    x.voces[i].paso = p + 6;
+    if x.voces[i].salta { x.voces[i].salta = false; return (); }
+    let escrita = uno(ref x.d, p);
+    let modo = uno(ref x.d, p + 4);
+    let dato = uno(ref x.d, p + 5);
+    let n = escrita & 127;
+    if n == 0 { return (); }
+    if n == 127 { if x.voces[i].usa { paula.apaga(mut x.voces[i].chip); } return (); }
+    if n == 126 { x.voces[i].fase = 2; return (); }
+    let sube = if modo & 4 == 0 { x.voces[i].sube_nota } else { 0 };
+    let nota = n + sube & 255;
+    if nota == 0 { return (); }
+    x.voces[i].nota = nota - 1;
+    x.voces[i].tono.base = periodo(nota - 1);
+    x.voces[i].resbala = if modo & 2 != 0 { c8(dato) } else { 0 };
+    x.voces[i].trio_quedan = 0;
+    x.voces[i].va_tarda = 0;
+    if modo & 16 != 0 {
+        // La nota a la que hay que llegar está en la fila siguiente, que no se toca.
+        let meta = (uno(ref x.d, p + 6) & 127) + sube & 255;
+        if meta != 0 { x.voces[i].va_a = periodo(meta - 1); x.voces[i].va_tarda = dato + 1; x.voces[i].salta = true; }
+    } else {
+        if modo & 1 != 0 {
+            let cual: U64 = dato;
+            let r = 4164 + cual * 9;
+            let como = uno(ref x.d, r);
+            x.voces[i].trio = r + 1;
+            x.voces[i].trio_una = modo & 32 != 0;
+            x.voces[i].trio_repite = modo & 64 != 0;
+            x.voces[i].trio_lento = como & 15;
+            x.voces[i].trio_cuenta = (como & 15) + 1;
+            x.voces[i].trio_largo = if como >> 4 == 0 { 8 } else { como >> 4 };
+            x.voces[i].trio_quedan = x.voces[i].trio_largo - 1;
+            x.voces[i].trio_va = 0;
+        }
+    }
+    if escrita < 128 {
+        let pide = uno(ref x.d, p + 1);
+        if pide != 0 {
+            let k = if modo & 8 == 0 { pide - 1 + x.voces[i].sube_ficha } else { pide - 1 };
+            x.voces[i].ficha = Some(k & 31);
+        }
+        otra_vez(mut x.voces[i]);
+        let lista: U64 = uno(ref x.d, p + 2);
+        let f = x.voces[i].ficha.unwrap_or(0);
+        if f >= x.fichas.len() or lista >= x.listas.len() { return (); }
+        x.voces[i].ficha = Some(f);
+        x.voces[i].orden = if lista != 0 { x.listas[lista] } else { x.fichas[f].ordenes };
+        x.voces[i].tono.fondo_va = 0;
+        x.voces[i].tono.prisa_va = 0;
+        x.voces[i].tono.fase = 0;
+        x.voces[i].volumen.fondo_va = 0;
+        x.voces[i].volumen.prisa_va = 0;
+        x.voces[i].volumen.fase = 0;
+        x.voces[i].ordena = true;
+        x.voces[i].espera = 0;
+    }
+    let f = x.voces[i].ficha.unwrap_or(0);
+    if f < x.fichas.len() { x.voces[i].escala = c8(x.fichas[f].volumen + c8(uno(ref x.d, p + 3))); }
+}
+
+fn mueve(o: mut Lenta, d: ref List[U8], corre: U32) {
+    if o.fondo == 0 { o.sale = o.base; return (); }
+    if o.fondo_tarda != 0 {
+        o.fondo_va = o.fondo_va + c8(o.fondo - o.fondo_va) / o.fondo_tarda & 255;
+        o.fondo_tarda = c16(o.fondo_tarda - 1);
+    }
+    if o.prisa_tarda != 0 {
+        o.prisa_va = o.prisa_va + c8(o.prisa - o.prisa_va) / o.prisa_tarda & 255;
+        o.prisa_tarda = c16(o.prisa_tarda - 1);
+    }
+    if o.onda == 0 { return (); }
+    let punto = c8(uno(ref d, o.onda + o.fase));
+    let mas = punto * o.fondo_va >> corre;
+    o.sale = o.base + mas & 65535;
+    let prisa: U64 = o.prisa_va;
+    o.fase = o.fase + prisa & 127;
+}
+
+fn trio(x: mut Enlight, i: U64) requires i < x.voces.len() "la voz existe" {
+    if x.voces[i].trio_cuenta == 0 {
+        x.voces[i].trio_va = if x.voces[i].trio_va + 1 >= x.voces[i].trio_largo { 0 } else { x.voces[i].trio_va + 1 };
+        x.voces[i].trio_cuenta = x.voces[i].trio_lento;
+        if x.voces[i].trio_una and x.voces[i].trio_quedan > 0 { x.voces[i].trio_quedan -= 1; }
+        if x.voces[i].trio_repite { otra_vez(mut x.voces[i]); }
+    } else { x.voces[i].trio_cuenta -= 1; }
+    let mas = uno(ref x.d, x.voces[i].trio + x.voces[i].trio_va);
+    x.voces[i].tono.base = periodo(x.voces[i].nota + mas & 255);
+}
+
+fn envuelve(v: mut Voz, f: ref Ficha) {
+    if v.tiempo != 0 {
+        v.nivel = v.nivel + (v.meta - v.nivel) / v.tiempo & 65535;
+        v.tiempo -= 1;
+        return ();
+    }
+    if v.fase < 3 {
+        v.tiempo = f.tiempos[v.fase] + 1;
+        v.meta = f.niveles[v.fase];
+        v.fase = if v.fase == 0 { 1 } else { 3 };
+    }
+}
+
+fn voz(x: mut Enlight, i: U64) requires i < x.voces.len() "la voz existe" {
+    let f = x.voces[i].ficha.unwrap_or(64);
+    if f >= x.fichas.len() { return (); }
+    x.voces[i].tono.base = x.voces[i].tono.base + x.voces[i].resbala & 65535;
+    if x.voces[i].va_tarda != 0 {
+        x.voces[i].tono.base = x.voces[i].tono.base + (x.voces[i].va_a - x.voces[i].tono.base) / x.voces[i].va_tarda & 65535;
+        x.voces[i].va_tarda -= 1;
+    } else { if x.voces[i].trio_quedan != 0 { trio(mut x, i); } }
+    mueve(mut x.voces[i].tono, ref x.d, 7);
+    envuelve(mut x.voces[i], ref x.fichas[f]);
+    x.voces[i].volumen.base = c16(x.voces[i].escala * c16(x.voces[i].nivel)) >> 8 & 65535;
+    mueve(mut x.voces[i].volumen, ref x.d, 9);
+    if x.voces[i].usa {
+        let p = c16(x.voces[i].tono.sale);
+        x.voces[i].chip.periodo = if p < 113 { 113 } else { p };
+        let v = if c16(x.voces[i].volumen.sale) > 64 { 64 } else { x.voces[i].volumen.sale & 127 };
+        x.voces[i].chip.volumen = if v > 64 { 64 } else { v };
+    }
+    if not x.fichas[f].hay { x.voces[i].arranca = 0; x.voces[i].enciende = false; return (); }
+    if x.voces[i].arranca == 1 {
+        x.voces[i].arranca = 0;
+        x.voces[i].chip.luego = par(x.fichas[f].en + x.fichas[f].vuelve);
+        x.voces[i].chip.luego_largo = x.fichas[f].vuelta;
+    }
+    if x.voces[i].arranca == 2 {
+        x.voces[i].arranca = 1;
+        x.voces[i].chip.luego = par(x.fichas[f].en);
+        x.voces[i].chip.luego_largo = x.fichas[f].largo;
+    }
+}
+
+/// El chip solo lee de sitios pares.
+fn par(p: U64) -> U64 { p / 2 * 2 }
+
+fn paso(x: mut Enlight) {
+    x.falta += x.salida / 50.0;
+    for i in 0..x.voces.len() { if x.voces[i].enciende { x.voces[i].enciende = false; paula.enciende(mut x.voces[i].chip); } }
+    if x.tic == 0 {
+        x.tic = x.lento;
+        x.quedan -= 1;
+        if x.quedan == 0 { carga(mut x); }
+        for i in 0..x.voces.len() { toca(mut x, i); }
+    } else { x.tic -= 1; }
+    for i in 0..x.voces.len() { ordena(mut x, i); }
+    for i in 0..x.voces.len() { voz(mut x, i); }
+}
+
+/// Suma `n` instantes de música a `sale`.
+pub fn rellena(x: mut Enlight, sale: mut List[F32], n: U64) requires sale.len() >= n * 2 "dos números por instante" {
+    let mut hecho: U64 = 0;
+    while hecho < n {
+        while x.falta < 1.0 { paso(mut x); }
+        let mut k: U64 = x.falta.to_i64();
+        if k > n - hecho { k = n - hecho; }
+        x.falta -= k.to_f64();
+        for i in 0..x.voces.len() {
+            let izquierda = i == 0 or i == 3;
+            paula.mezcla(mut x.voces[i].chip, ref x.d, mut sale, hecho, k, if izquierda { 1.0 } else { 0.4 }, if izquierda { 0.4 } else { 1.0 }, x.salida);
+        }
+        hecho += k;
+    }
+}
+
+/// Los instantes que dura, o `tope` si no acaba antes. La deja en su final.
+pub fn dura(x: mut Enlight, tope: U64) -> U64 {
+    let mut n = 0.0;
+    while not x.acabada and n < tope.to_f64() { x.falta = 0.0; paso(mut x); n += x.falta; }
+    n.to_i64()
+}
