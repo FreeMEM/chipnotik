@@ -1,0 +1,388 @@
+module musica.robotham level 1
+
+use comun.bytes
+use maquinas.paula
+
+// La música de Paul Robotham para "Ashes of Empire", "Dawn Patrol" y "Space 1889" de Amiga. Son dos ficheros: la partitura (`.dat`) y
+// las muestras (`.ssd`, o `mdtest.ssd` si las comparten varias). Cada voz lee una tira de notas y órdenes, con vueltas dentro de
+// vueltas; el volumen y la vibración salen de unas tablas.
+//
+// Las reglas salen de nuade (licencia MIT), leído como documentación.
+
+pub type Voz {
+    chip: paula.Voz,
+    lee: U64,
+    quedan: U32,
+    resto: U32,
+    vibra_pos: U32,
+    forma_pos: U32,
+    muestra: U64,
+    vibra: U64,
+    forma: U64,
+    volumen: U32,
+    vibra_paso: U32,
+    vibra_entre: I32,
+    vibrando: Bool,
+    periodo: I32,
+    meta: I32,
+    desliza: I32,
+    baja: Bool,
+    baja_volumen: I32,
+    baja_paso: I32,
+    ligada: Bool,
+    sigue_forma: Bool,
+    sigue_vibra: Bool,
+    cambio: Bool,
+    vuelve: U64,
+    vuelve_largo: U64,
+    vuelve_periodo: I32,
+    por_empezar: Bool,
+    por_volver: Bool,
+    suena: Bool,
+    parada: Bool,
+    acabo: Bool,
+    vueltas: List[U64],
+    veces: List[U32],
+}
+
+pub type Robotham {
+    d: List[U8],
+    muestras: U64,
+    voces: List[Voz],
+    tablas: U64,
+    formas: U64,
+    fichas: U64,
+    tiempo: U32,
+    general: U32,
+    general_meta: U32,
+    general_paso: U32,
+    general_cuenta: U32,
+    general_cada: U32,
+    salida: F64,
+    falta: F64,
+    acabada: Bool,
+}
+
+fn dos(d: ref List[U8], p: U64) -> U64 { let n: U64 = bytes.u16b(ref d, p); n }
+fn cuatro(d: ref List[U8], p: U64) -> U64 { let n: U64 = bytes.u32b(ref d, p); n }
+
+/// ¿Es la partitura de una de estas?
+pub fn es_partitura(d: ref List[U8]) -> Bool { cuadra(ref d, 0, d.len()) }
+
+/// ¿Cuadran las cuentas de la partitura que ocupa `n` octetos desde `en`?
+fn cuadra(d: ref List[U8], en: U64, n: U64) -> Bool {
+    if n < 300 or n > 1000000 { return false; }
+    let voces = dos(ref d, en);
+    let tablas = dos(ref d, en + 2);
+    let formas = dos(ref d, en + 4);
+    let hay = dos(ref d, en + 6);
+    if voces == 0 or voces > 4 or tablas == 0 or tablas > 255 or formas == 0 or formas > 255 or hay == 0 or hay > 255 { return false; }
+    for i in 0..voces + tablas + formas {
+        let p = cuatro(ref d, en + 8 + i * 4);
+        if p == 0 or p >= n { return false; }
+    }
+    // La primera tabla de volumen va detrás de las fichas de las muestras, y es siempre la misma: todo a tope.
+    let primera = 8 + (voces + tablas + formas) * 4 + hay * 12;
+    if cuatro(ref d, en + 8 + (voces + tablas) * 4) != primera or primera + 254 > n { return false; }
+    for i in 0..254 { if bytes.u8(ref d, en + primera + i) != 63 { return false; } }
+    true
+}
+
+/// ¿Es una partitura junto con sus muestras?
+pub fn es(d: ref List[U8]) -> Bool effects { alloc } { bytes.pone(ref d, 0, ref "PRBJ") }
+
+/// La partitura y sus muestras, en uno. Detrás van unos ceros, que son la vuelta de las muestras que no tienen.
+pub fn junta(d: ref List[U8], muestras: ref List[U8]) -> List[U8] effects { alloc } {
+    let mut l = "PRBJ".bytes();
+    for i in 0..4 { l.push((d.len() >> (24 - i * 8)) & 255); }
+    for x in d { l.push(x); }
+    for x in muestras { l.push(x); }
+    for i in 0..16 { l.push(0); }
+    l
+}
+
+/// Prepara la canción para sonar a `salida` instantes por segundo.
+pub fn monta(d: ref List[U8], salida: U32) -> Option[Robotham] effects { alloc } {
+    if not es(ref d) { return None; }
+    let n = cuatro(ref d, 4);
+    if n + 24 > d.len() or not cuadra(ref d, 8, n) { return None; }
+    let voces = dos(ref d, 8);
+    let tablas = 16 + voces * 4;
+    let formas = tablas + dos(ref d, 10) * 4;
+    let mut x = Robotham {
+        d: d.copy(), muestras: 8 + n, voces: [], tablas: tablas, formas: formas, fichas: formas + dos(ref d, 12) * 4, tiempo: 1000, general: 63,
+        general_meta: 63, general_paso: 0, general_cuenta: 0, general_cada: 1, salida: salida.to_f64(), falta: 0.0, acabada: false,
+    };
+    for v in 0..voces {
+        x.voces.push(Voz {
+            chip: paula.nueva(), lee: 0, quedan: 0, resto: 0, vibra_pos: 0, forma_pos: 0, muestra: 0, vibra: 0, forma: 0, volumen: 0,
+            vibra_paso: 1, vibra_entre: 10000, vibrando: false, periodo: 0, meta: 0, desliza: 0, baja: false, baja_volumen: 0, baja_paso: 0,
+            ligada: false, sigue_forma: false, sigue_vibra: false, cambio: false, vuelve: 0, vuelve_largo: 0, vuelve_periodo: 0,
+            por_empezar: false, por_volver: false, suena: false, parada: false, acabo: false, vueltas: [], veces: [],
+        });
+    }
+    empieza(mut x);
+    Some(x)
+}
+
+/// Pone las voces al principio de sus tiras.
+fn empieza(x: mut Robotham) {
+    let vibra = 8 + cuatro(ref x.d, x.tablas);
+    let forma = 8 + cuatro(ref x.d, x.formas);
+    for i in 0..x.voces.len() {
+        x.voces[i].lee = 8 + cuatro(ref x.d, 16 + i * 4);
+        x.voces[i].quedan = 10;
+        x.voces[i].resto = 0;
+        x.voces[i].vibra_pos = 0;
+        x.voces[i].forma_pos = 3;
+        x.voces[i].muestra = 0;
+        x.voces[i].vibra = vibra;
+        x.voces[i].forma = forma;
+        x.voces[i].volumen = 0;
+        x.voces[i].vibra_paso = 1;
+        x.voces[i].vibra_entre = 10000;
+        x.voces[i].vibrando = false;
+        x.voces[i].desliza = 0;
+        x.voces[i].baja = false;
+        x.voces[i].ligada = false;
+        x.voces[i].sigue_forma = false;
+        x.voces[i].sigue_vibra = false;
+        x.voces[i].cambio = false;
+        x.voces[i].parada = false;
+        x.voces[i].acabo = false;
+        x.voces[i].vueltas = [];
+        x.voces[i].veces = [];
+    }
+    x.general = 63;
+    x.general_meta = 63;
+}
+
+fn tono(n: U64) -> I32 {
+    let t: Array[I32, 60] = [
+        856, 808, 762, 720, 678, 640, 604, 570, 538, 508, 480, 452, 428, 404, 381, 360, 339, 320, 302, 285, 269, 254, 240, 226, 214, 202, 190, 180,
+        169, 160, 151, 142, 134, 127, 120, 113, 107, 101, 95, 90, 84, 80, 75, 71, 67, 63, 60, 56, 53, 50, 47, 45, 42, 40, 37, 35, 33, 31, 30, 28,
+    ];
+    if n < 60 { t[n] } else { 28 }
+}
+
+fn mide(palabras: U64) -> U64 { if palabras == 0 { 131072 } else { palabras * 2 } }
+
+/// Empieza una nota. Si va ligada a la anterior, la muestra nueva entra por su vuelta.
+fn toca(x: mut Robotham, i: U64, nota: U64) requires i < x.voces.len() "la voz existe" {
+    let m = x.fichas + x.voces[i].muestra * 12;
+    let vuelta = dos(ref x.d, m + 10);
+    let ligada = x.voces[i].ligada;
+    let periodo = if ligada and vuelta == 0 { 256 } else { tono(nota) };
+    paula.apaga(mut x.voces[i].chip);
+    x.voces[i].suena = false;
+    x.voces[i].cambio = false;
+    x.voces[i].vuelve = if vuelta == 0 { x.d.len() - 16 } else { x.muestras + (cuatro(ref x.d, m + 6) & 4294967294) };
+    x.voces[i].vuelve_largo = if vuelta == 0 { 16 } else { vuelta * 2 };
+    x.voces[i].vuelve_periodo = periodo;
+    x.voces[i].meta = periodo;
+    if ligada {
+        x.voces[i].chip.volumen = 0;
+        x.voces[i].chip.luego = x.voces[i].vuelve;
+        x.voces[i].chip.luego_largo = x.voces[i].vuelve_largo;
+    } else {
+        x.voces[i].baja = false;
+        x.voces[i].baja_volumen = 0;
+        x.voces[i].chip.luego = x.muestras + (cuatro(ref x.d, m) & 4294967294);
+        x.voces[i].chip.luego_largo = mide(dos(ref x.d, m + 4));
+    }
+    x.voces[i].por_empezar = true;
+}
+
+/// Hace una orden. Da los octetos que la siguen, y mueve la lectura si es una vuelta.
+fn manda(x: mut Robotham, i: U64, orden: U32) -> U64 effects { alloc } requires i < x.voces.len() "la voz existe" {
+    let p = x.voces[i].lee;
+    let dato: U32 = bytes.u8(ref x.d, p);
+    if orden == 1 {
+        x.voces[i].vueltas.push(p + 1);
+        x.voces[i].veces.push(dato);
+        return 1;
+    }
+    if orden == 2 {
+        let n = x.voces[i].veces.len();
+        if n == 0 { return 0; }
+        let quedan = x.voces[i].veces[n - 1];
+        // Con 100 o 255 vueltas quiere decir "sin fin": al dar la primera, la canción ya se ha oído entera.
+        if quedan == 255 or quedan == 100 or quedan == 0 { x.voces[i].acabo = true; }
+        if quedan == 1 {
+            let _a = x.voces[i].veces.pop();
+            let _b = x.voces[i].vueltas.pop();
+        } else {
+            x.voces[i].veces[n - 1] = if quedan == 0 { 65535 } else { quedan - 1 };
+            x.voces[i].lee = x.voces[i].vueltas[n - 1];
+        }
+        return 0;
+    }
+    if orden == 7 { x.voces[i].vibrando = dato > 0; if dato > 0 { x.voces[i].vibra_entre = 10000 / dato; } return 1; }
+    if orden == 8 { x.voces[i].vibra_paso = dato; return 1; }
+    if orden == 9 { x.voces[i].desliza = dato * 4; return 1; }
+    if orden == 11 { x.voces[i].vibra = 8 + cuatro(ref x.d, x.tablas + dos(ref x.d, p) / 256 * 4); return 1; }
+    if orden == 12 { x.voces[i].forma = 8 + cuatro(ref x.d, x.formas + dos(ref x.d, p) / 256 * 4); return 1; }
+    if orden == 13 { x.voces[i].volumen = dato; return 1; }
+    if orden == 14 { x.tiempo = dato * 16; return 1; }
+    if orden == 15 { x.voces[i].muestra = dato; x.voces[i].ligada = false; x.voces[i].cambio = true; return 1; }
+    if orden == 19 {
+        x.voces[i].ligada = dato & 1 != 0;
+        x.voces[i].sigue_forma = dato & 2 != 0;
+        x.voces[i].sigue_vibra = dato & 4 != 0;
+        return 1;
+    }
+    if orden == 20 or orden == 21 { return 1; }
+    if orden == 22 {
+        let cada: U32 = bytes.u8(ref x.d, p + 1);
+        x.general_meta = dato;
+        x.general_paso = if cada == 0 { 0 } else { 1 };
+        if cada == 0 { x.general = dato; }
+        x.general_cada = cada;
+        return 2;
+    }
+    if orden == 23 { x.voces[i].baja_volumen = x.voces[i].volumen; x.voces[i].baja = true; }
+    if orden == 24 { x.voces[i].baja_paso = dato; return 1; }
+    0
+}
+
+fn calla(v: mut Voz) { v.parada = true; v.acabo = true; v.suena = false; paula.apaga(mut v.chip); }
+
+/// Lee hasta la nota siguiente. Da verdadero si la nota de antes sigue sonando.
+fn lee(x: mut Robotham, i: U64) -> Bool effects { alloc } requires i < x.voces.len() "la voz existe" {
+    let mut n: U64 = 0;
+    while n < 5000 {
+        n += 1;
+        let p = x.voces[i].lee;
+        let q: U64 = if p < x.muestras { bytes.u8(ref x.d, p) } else { 0 };
+        if q == 0 or (q > 59 and q < 127) { calla(mut x.voces[i]); return false; }
+        x.voces[i].lee = p + 1;
+        if q > 127 {
+            let sigue = manda(mut x, i, q & 31);
+            x.voces[i].lee += sigue;
+        } else {
+            let ata = q == 127;
+            if not ata {
+                if x.voces[i].ligada and not x.voces[i].cambio { x.voces[i].meta = tono(q); } else { toca(mut x, i, q); }
+                if not x.voces[i].sigue_vibra { x.voces[i].vibra_pos = 0; }
+                if not x.voces[i].sigue_forma { x.voces[i].forma_pos = 3; }
+            }
+            let largo: U32 = bytes.u8(ref x.d, p + 1);
+            let total = ((largo & 31) << (largo >> 5)) * x.tiempo + x.voces[i].resto;
+            x.voces[i].quedan = total / 10800;
+            x.voces[i].resto = total % 10800;
+            x.voces[i].lee = p + 2;
+            return ata;
+        }
+    }
+    calla(mut x.voces[i]);
+    false
+}
+
+/// El periodo que toca: hacia su meta, de paso en paso, y con la vibración encima.
+fn afina(x: mut Robotham, i: U64) requires i < x.voces.len() "la voz existe" {
+    let meta = x.voces[i].meta;
+    let paso = x.voces[i].desliza;
+    let falta = meta - x.voces[i].periodo;
+    let mut p = meta;
+    if paso > 0 and falta > paso { p = x.voces[i].periodo + paso; }
+    if paso > 0 and falta < 0 - paso { p = x.voces[i].periodo - paso; }
+    x.voces[i].periodo = p;
+    if x.voces[i].vibrando {
+        let onda: I32 = bytes.u8(ref x.d, x.voces[i].vibra + x.voces[i].vibra_pos);
+        p += p * (if onda > 127 { onda - 256 } else { onda }) / (if x.voces[i].vibra_entre == 0 { 1 } else { x.voces[i].vibra_entre });
+    }
+    x.voces[i].chip.periodo = if p <= 0 { 65535 } else { p };
+}
+
+/// El volumen que toca: el de la voz, el de su tabla y el general.
+fn regula(x: mut Robotham, i: U64) requires i < x.voces.len() "la voz existe" {
+    let mut nivel: U32 = 0;
+    if x.voces[i].volumen > 0 {
+        let mut n: U64 = 0;
+        let mut sigue = true;
+        while sigue and n < 256 {
+            nivel = bytes.u8(ref x.d, x.voces[i].forma + x.voces[i].forma_pos);
+            // De 128 en adelante es un salto atrás, de cuatro en cuatro.
+            if nivel < 128 { sigue = false; } else {
+                let atras = (259 - nivel) & 508;
+                x.voces[i].forma_pos = x.voces[i].forma_pos + 256 - atras & 255;
+                nivel = 0;
+            }
+            n += 1;
+        }
+        let mut base = x.voces[i].volumen;
+        if x.voces[i].baja {
+            let menos = x.voces[i].baja_volumen - x.voces[i].baja_paso;
+            x.voces[i].baja_volumen = if menos < 0 { 0 } else { menos };
+            base = x.voces[i].baja_volumen;
+        }
+        nivel = (nivel & 63) * (base & 63) / 63;
+        if x.general != 63 { nivel = nivel * x.general / 63 & 63; }
+    }
+    x.voces[i].chip.volumen = nivel;
+}
+
+fn voz(x: mut Robotham, i: U64) effects { alloc } requires i < x.voces.len() "la voz existe" {
+    x.voces[i].vibra_pos = x.voces[i].vibra_pos + x.voces[i].vibra_paso & 255;
+    x.voces[i].forma_pos = x.voces[i].forma_pos + 4 & 255;
+    let sigue = if x.voces[i].quedan == 0 { lee(mut x, i) } else { true };
+    if x.voces[i].parada { return (); }
+    if sigue {
+        // La nota nueva empieza un tiempo después, y su vuelta se pone en el otro.
+        if x.voces[i].por_empezar {
+            x.voces[i].por_empezar = false;
+            x.voces[i].por_volver = true;
+            x.voces[i].suena = true;
+            paula.enciende(mut x.voces[i].chip);
+        } else {
+            if x.voces[i].por_volver {
+                x.voces[i].por_volver = false;
+                x.voces[i].chip.luego = x.voces[i].vuelve;
+                x.voces[i].chip.luego_largo = x.voces[i].vuelve_largo;
+            }
+        }
+    }
+    afina(mut x, i);
+    x.voces[i].quedan = if x.voces[i].quedan == 0 { 65535 } else { x.voces[i].quedan - 1 };
+    if x.voces[i].suena { regula(mut x, i); }
+}
+
+fn paso(x: mut Robotham) effects { alloc } {
+    x.falta += x.salida / 50.0;
+    for i in 0..x.voces.len() { if not x.voces[i].parada { voz(mut x, i); } }
+    x.general_cuenta += 1;
+    if x.general_cuenta >= x.general_cada {
+        x.general_cuenta = 0;
+        if x.general_paso > 0 and x.general < x.general_meta { x.general += 1; } else {
+            if x.general_paso > 0 and x.general > x.general_meta { x.general -= 1; } else { x.general_paso = 0; }
+        }
+    }
+    let mut todas = true;
+    let mut paradas = true;
+    for v in x.voces { if not v.acabo { todas = false; } if not v.parada { paradas = false; } }
+    if todas { x.acabada = true; }
+    if paradas { empieza(mut x); }
+}
+
+/// Suma `n` instantes de música a `sale`.
+pub fn rellena(x: mut Robotham, sale: mut List[F32], n: U64) effects { alloc } requires sale.len() >= n * 2 "dos números por instante" {
+    let mut hecho: U64 = 0;
+    while hecho < n {
+        while x.falta < 1.0 { paso(mut x); }
+        let mut k: U64 = x.falta.to_i64();
+        if k > n - hecho { k = n - hecho; }
+        x.falta -= k.to_f64();
+        for i in 0..x.voces.len() {
+            let izquierda = i == 0 or i == 3;
+            paula.mezcla(mut x.voces[i].chip, ref x.d, mut sale, hecho, k, if izquierda { 1.0 } else { 0.4 }, if izquierda { 0.4 } else { 1.0 }, x.salida);
+        }
+        hecho += k;
+    }
+}
+
+/// Los instantes que dura, o `tope` si no acaba antes. La deja en su final.
+pub fn dura(x: mut Robotham, tope: U64) -> U64 effects { alloc } {
+    let mut n = 0.0;
+    while not x.acabada and n < tope.to_f64() { x.falta = 0.0; paso(mut x); n += x.falta; }
+    n.to_i64()
+}

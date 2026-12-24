@@ -21,6 +21,7 @@ use musica.page
 use musica.pierre
 use musica.pokeynoise
 use musica.quartet
+use musica.robotham
 use musica.sonix
 use musica.soundplayer
 use musica.juegos_amiga
@@ -55,6 +56,14 @@ fn de_muestras(ruta: ref Text) -> Text effects { alloc } {
 
 /// El nombre de un fichero, sin su carpeta.
 fn ultimo(ruta: ref Text) -> Text effects { alloc } { let partes = ruta.split("/"); partes[partes.len() - 1].copy() }
+
+/// El nombre en minúsculas, con otro final de cuatro letras.
+fn con_final(nombre: ref Text, final: ref Text) -> List[U8] effects { alloc } {
+    let mut l = minusculas(ref nombre);
+    if l.len() > 4 { for i in 0..4 { let _x = l.pop(); } }
+    for x in final.bytes() { l.push(x); }
+    l
+}
 
 /// Las muestras de un MOD de Magnetic Fields: `smp.nombre` para `mfp.nombre`.
 fn de_empaquetado(ruta: ref Text) -> Text effects { alloc } {
@@ -395,6 +404,12 @@ pub fn lee(leer: ref Key[FsRead], ruta: ref Text) -> Result[List[U8], Text] effe
                 let mejor = suyo(ref leer, ref ruta, minusculas(ref nombre));
                 let otra = if mejor.len() > 0 { mejor } else { suyo(ref leer, ref ruta, "smp.set".bytes()) };
                 return if otra.len() == 0 { Err("faltan sus muestras, " + nombre) } else { Ok(maximo.junta(ref d, ref otra)) };
+            }
+            if robotham.es_partitura(ref d) {
+                let sola = ultimo(ref ruta);
+                let mejor = suyo(ref leer, ref ruta, con_final(ref sola, ref ".ssd"));
+                let otra = if mejor.len() > 0 { mejor } else { suyo(ref leer, ref ruta, "mdtest.ssd".bytes()) };
+                return if otra.len() == 0 { Err("faltan sus muestras, mdtest.ssd") } else { Ok(robotham.junta(ref d, ref otra)) };
             }
             if soundplayer.es_partitura(ref d) {
                 let otra = de_soundplayer(ref ruta);
