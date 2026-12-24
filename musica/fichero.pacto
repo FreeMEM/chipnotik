@@ -1,6 +1,7 @@
 module musica.fichero level 1
 
 use musica.deli
+use musica.dream
 use musica.eup
 use musica.fmp
 use musica.goat
@@ -56,6 +57,15 @@ fn de_muestras(ruta: ref Text) -> Text effects { alloc } {
 
 /// El nombre de un fichero, sin su carpeta.
 fn ultimo(ruta: ref Text) -> Text effects { alloc } { let partes = ruta.split("/"); partes[partes.len() - 1].copy() }
+
+/// Las muestras de `max.nombre` o `sdr.nombre`: `smp.nombre` o, si no las tiene suyas, las que comparten varias, `smp.set`.
+fn de_smp(leer: ref Key[FsRead], ruta: ref Text) -> Result[List[U8], Text] effects { alloc, fs.read } {
+    let sola = ultimo(ref ruta);
+    let nombre = "smp." + sin_principio(ref sola);
+    let mejor = suyo(ref leer, ref ruta, minusculas(ref nombre));
+    let otra = if mejor.len() > 0 { mejor } else { suyo(ref leer, ref ruta, "smp.set".bytes()) };
+    if otra.len() == 0 { Err("faltan sus muestras, " + nombre) } else { Ok(otra) }
+}
 
 /// El nombre en minúsculas, con otro final de cuatro letras.
 fn con_final(nombre: ref Text, final: ref Text) -> List[U8] effects { alloc } {
@@ -397,14 +407,8 @@ pub fn lee(leer: ref Key[FsRead], ruta: ref Text) -> Result[List[U8], Text] effe
                 let otra = de_soundplayer(ref ruta);
                 if otra != "" { return match leer.read_bytes(otra.copy()) { Err(_) => Err("faltan sus muestras, " + otra), Ok(m) => Ok(page.junta(ref d, ref m)), }; }
             }
-            if maximo.es_partitura(ref d) {
-                // Tiene las suyas o usa las que comparten varias.
-                let sola = ultimo(ref ruta);
-                let nombre = "smp." + sin_principio(ref sola);
-                let mejor = suyo(ref leer, ref ruta, minusculas(ref nombre));
-                let otra = if mejor.len() > 0 { mejor } else { suyo(ref leer, ref ruta, "smp.set".bytes()) };
-                return if otra.len() == 0 { Err("faltan sus muestras, " + nombre) } else { Ok(maximo.junta(ref d, ref otra)) };
-            }
+            if maximo.es_partitura(ref d) { let otra = de_smp(ref leer, ref ruta)?; return Ok(maximo.junta(ref d, ref otra)); }
+            if dream.es_partitura(ref d) { let otra = de_smp(ref leer, ref ruta)?; return Ok(dream.junta(ref d, ref otra)); }
             if robotham.es_partitura(ref d) {
                 let sola = ultimo(ref ruta);
                 let mejor = suyo(ref leer, ref ruta, con_final(ref sola, ref ".ssd"));

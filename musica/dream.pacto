@@ -1,0 +1,461 @@
+module musica.dream level 1
+
+use comun.bytes
+use comun.mates
+use maquinas.paula
+
+// Synth Dream, de Laurens Tummers y John Tonnard, para el Amiga ("Monster Business", "No Buddies Land"). Son dos ficheros: la
+// partitura (`sdr.nombre`) y las muestras (`smp.nombre`, o `smp.set` si las comparten varias). Cada nota va siguiendo cuatro
+// tablas: volumen, tono, arpegio y, si no usa una muestra, la forma de una onda cuadrada que se va deformando.
+//
+// Las reglas salen de nuade (licencia MIT), leído como documentación.
+
+/// Por dónde va una nota en una de sus tablas.
+pub type Paso { en: U64, quedan: U32, veces: U32, largo: U32 }
+
+/// Un cambio de tabla que llega más tarde.
+pub type Salto { a: U64, espera: U32 }
+
+pub type Ficha { muda: Bool, fija: Bool, afina: I32, volumen: U64, tono: U64, arpegio: U64, onda: U64, empieza: U64, largo: U32, vuelve: U64, vuelve_largo: U32 }
+
+pub type Voz {
+    chip: paula.Voz,
+    parada: Bool,
+    acabo: Bool,
+    sujeta: Bool,
+    principio: U64,
+    sigue: U64,
+    tira: U64,
+    lee: U64,
+    sube: U32,
+    repite: U32,
+    cambia: U32,
+    por: U32,
+    baja: U32,
+    quedan: U32,
+    dura: U32,
+    nota: U32,
+    corte: U32,
+    silencio: Bool,
+    ficha: Ficha,
+    volumen: Paso,
+    tono: Paso,
+    arpegio: Paso,
+    onda: Paso,
+    salta_volumen: Salto,
+    salta_tono: Salto,
+    suma: U32,
+    lleva: U32,
+    cada: U32,
+    espera: U32,
+}
+
+pub type Dream {
+    d: List[U8],
+    n: U64,
+    fichas: U64,
+    cambios_volumen: U64,
+    cambios_tono: U64,
+    /// Los periodos de las notas y, detrás, las razones que los acortan y las que los alargan.
+    tabla: List[U32],
+    voces: List[Voz],
+    salida: F64,
+    falta: F64,
+    acabada: Bool,
+}
+
+fn dos(d: ref List[U8], p: U64) -> U64 { let n: U64 = bytes.u16b(ref d, p); n }
+fn cuatro(d: ref List[U8], p: U64) -> U64 { let n: U64 = bytes.u32b(ref d, p); n }
+
+/// ¿Es la partitura de una de estas?
+pub fn es_partitura(d: ref List[U8]) -> Bool { cuadra(ref d, 0, d.len()) }
+
+/// ¿Cuadran las cuentas de la partitura que ocupa `n` octetos desde `en`?
+fn cuadra(d: ref List[U8], en: U64, n: U64) -> Bool {
+    if n < 60 or n > 1000000 { return false; }
+    let fichas = cuatro(ref d, en);
+    let cambios = cuatro(ref d, en + 4);
+    let tonos = cuatro(ref d, en + 8);
+    if fichas < 40 or fichas >= n or fichas % 2 == 1 or dos(ref d, en + fichas - 2) != 65535 { return false; }
+    if cambios < 28 or cambios % 4 != 0 or cambios > 32767 or cambios + 8 > n or tonos == 0 or tonos % 4 != 0 or tonos > 32767 { return false; }
+    for v in 0..4 {
+        let p = cuatro(ref d, en + 12 + v * 4);
+        if p < 28 or p > 32767 or p % 2 == 1 or p >= n { return false; }
+        // Delante de cada voz está el final de la anterior.
+        let antes = dos(ref d, en + p - 2);
+        if p != 40 and antes != 65279 and antes != 65535 { return false; }
+    }
+    true
+}
+
+/// ¿Es una partitura junto con sus muestras?
+pub fn es(d: ref List[U8]) -> Bool effects { alloc } { bytes.pone(ref d, 0, ref "SDRJ") }
+
+/// A las de "No Buddies Land" que circulan les cambiaron muchos ceros por 252, un número que en una sana casi no aparece.
+fn estropeada(d: ref List[U8]) -> Bool {
+    let mut n: U64 = 0;
+    for x in d { if x == 252 { n += 1; } }
+    n * 100 > d.len()
+}
+
+/// La partitura y sus muestras, en uno. Detrás va el sitio de las ondas de las cuatro voces.
+pub fn junta(d: ref List[U8], muestras: ref List[U8]) -> List[U8] effects { alloc } {
+    let mut l = "SDRJ".bytes();
+    for i in 0..4 { l.push((d.len() >> (24 - i * 8)) & 255); }
+    let mala = estropeada(ref d);
+    let mut antes: U8 = 0;
+    for x in d {
+        // Detrás de un 255 sí puede ser suyo: es un número negativo pequeño.
+        l.push(if mala and x == 252 and antes != 255 { 0 } else { x });
+        antes = x;
+    }
+    for x in muestras { l.push(x); }
+    for i in 0..64 { l.push(0); }
+    l
+}
+
+fn nuevo() -> Paso { Paso { en: 0, quedan: 0, veces: 0, largo: 0 } }
+
+fn sin_ficha() -> Ficha {
+    Ficha { muda: false, fija: false, afina: 0, volumen: 0, tono: 0, arpegio: 0, onda: 0, empieza: 0, largo: 0, vuelve: 0, vuelve_largo: 0 }
+}
+
+/// Prepara la canción para sonar a `salida` instantes por segundo.
+pub fn monta(d: ref List[U8], salida: U32) -> Option[Dream] effects { alloc } {
+    if not es(ref d) { return None; }
+    let n = cuatro(ref d, 4);
+    if n + 72 > d.len() or not cuadra(ref d, 8, n) { return None; }
+    let mut t: List[U32] = [];
+    for i in 0..144 { t.push((53420.8 * mates.dos_a((0 - i).to_f64() / 12.0) + 0.5).to_i64()); }
+    for i in 0..400 { t.push((8192.0 * mates.dos_a((0 - i).to_f64() / 4800.0) + 0.5).to_i64()); }
+    for i in 0..400 { t.push((8192.0 * mates.dos_a(i.to_f64() / 4800.0) + 0.5).to_i64()); }
+    let mut x = Dream {
+        d: d.copy(), n: n, fichas: cuatro(ref d, 8), cambios_volumen: cuatro(ref d, 12), cambios_tono: cuatro(ref d, 16), tabla: t, voces: [],
+        salida: salida.to_f64(), falta: 0.0, acabada: false,
+    };
+    for i in 0..4 {
+        let p = cuatro(ref d, 20 + i * 4);
+        let vacia = bytes.u8(ref d, 8 + p) == 255;
+        x.voces.push(Voz {
+            chip: paula.nueva(), parada: vacia, acabo: vacia, sujeta: false, principio: p, sigue: p, tira: 0, lee: 0, sube: 0, repite: 0,
+            cambia: 0, por: 0, baja: 0, quedan: 0, dura: 0, nota: 0, corte: 0, silencio: false, ficha: sin_ficha(), volumen: nuevo(), tono: nuevo(),
+            arpegio: nuevo(), onda: nuevo(), salta_volumen: Salto { a: 0, espera: 0 }, salta_tono: Salto { a: 0, espera: 0 }, suma: 0, lleva: 0,
+            cada: 0, espera: 0,
+        });
+        entrada(mut x, i);
+    }
+    Some(x)
+}
+
+/// Lo que hay en la partitura. Más allá de su final no hay nada.
+fn uno(x: ref Dream, p: U64) -> U32 { if p < x.n { bytes.u8(ref x.d, 8 + p) } else { 0 } }
+fn par(x: ref Dream, p: U64) -> U32 { uno(ref x, p) * 256 + uno(ref x, p + 1) }
+fn largo(x: ref Dream, p: U64) -> U64 { let a: U64 = par(ref x, p); let b: U64 = par(ref x, p + 2); a * 65536 + b }
+
+fn con_signo(n: U32) -> I32 { let k: I32 = n & 65535; if k > 32767 { k - 65536 } else { k } }
+
+/// Una palabra de las tablas, contando desde el principio de una de ellas: 0, periodos; 144, acortan; 544, alargan.
+fn de_tabla(x: ref Dream, desde: I32, cual: I32) -> U32 {
+    let k = desde + cual;
+    if k < 0 { return 0; }
+    let i: U64 = k;
+    if i < x.tabla.len() { x.tabla[i] } else { 0 }
+}
+
+/// Lee la entrada siguiente de la voz.
+fn entrada(x: mut Dream, i: U64) requires i < x.voces.len() "hay cuatro voces" {
+    let p = x.voces[i].sigue;
+    let tira = largo(ref x, p);
+    let sube = uno(ref x, p + 4);
+    let repite = uno(ref x, p + 5);
+    let cambia = uno(ref x, p + 6);
+    let por = uno(ref x, p + 7);
+    let baja = uno(ref x, p + 9);
+    x.voces[i].tira = tira;
+    x.voces[i].lee = tira;
+    x.voces[i].sube = sube;
+    x.voces[i].repite = repite;
+    x.voces[i].cambia = cambia;
+    x.voces[i].por = por;
+    x.voces[i].baja = baja;
+    x.voces[i].sigue = p + 12;
+}
+
+fn palabra(x: mut Dream, i: U64) -> U32 requires i < x.voces.len() "hay cuatro voces" {
+    let n = par(ref x, x.voces[i].lee);
+    x.voces[i].lee += 2;
+    n
+}
+
+/// La ficha de un instrumento. Las que caen delante de la partitura no son nada, y su nota no suena.
+fn ficha(x: ref Dream, cual: U32) -> Ficha {
+    let base: I64 = x.fichas;
+    let mas: I64 = con_signo(cual << 5 & 65535);
+    let mut f = sin_ficha();
+    if base + mas < 0 { f.muda = true; return f; }
+    let p: U64 = base + mas;
+    f.fija = uno(ref x, p + 1) != 0;
+    f.afina = con_signo(par(ref x, p + 2));
+    f.volumen = largo(ref x, p + 4);
+    f.tono = largo(ref x, p + 8);
+    f.arpegio = largo(ref x, p + 12);
+    f.onda = largo(ref x, p + 16);
+    f.empieza = largo(ref x, p + 20);
+    f.largo = par(ref x, p + 24);
+    f.vuelve = largo(ref x, p + 26);
+    f.vuelve_largo = par(ref x, p + 30);
+    f
+}
+
+fn desliza(x: mut Dream, i: U64, alarga: Bool, espera: U32, cuanto: I32) requires i < x.voces.len() "hay cuatro voces" {
+    let cada = de_tabla(ref x, if alarga { 544 } else { 144 }, cuanto);
+    x.voces[i].espera = espera;
+    x.voces[i].cada = cada;
+    x.voces[i].lleva = 8192;
+}
+
+/// Una nota. La orden dice qué datos trae; los que faltan son los de la nota de antes.
+fn toca(x: mut Dream, i: U64, orden: U32) -> Bool requires i < x.voces.len() "hay cuatro voces" {
+    let n = orden / 2;
+    let resbala = n == 12 or n > 15;
+    if n == 15 { x.voces[i].silencio = true; }
+    if n == 1 or n == 5 or n == 6 or n == 7 or n == 10 or n == 11 or n == 12 or n > 13 { let k = palabra(mut x, i); x.voces[i].dura = k; }
+    x.voces[i].quedan = x.voces[i].dura;
+    if n == 2 or n == 5 or (n > 7 and n < 15) or n > 15 { let k = palabra(mut x, i); x.voces[i].nota = k; }
+    if resbala {
+        let modo = palabra(mut x, i);
+        let cuanto = palabra(mut x, i);
+        let espera = palabra(mut x, i);
+        let entre = x.voces[i].dura + 65536 - espera & 65535;
+        if entre == 0 { return false; }
+        desliza(mut x, i, modo == 64768, espera, cuanto / entre);
+    }
+    if n == 3 or n == 6 or n == 8 or n == 10 or n == 13 or n == 14 { let k = palabra(mut x, i); x.voces[i].corte = k; }
+    if n == 4 or n == 7 or n == 9 or n == 11 or n == 13 or n == 14 or n > 15 {
+        let mut k = palabra(mut x, i);
+        if k & 255 == x.voces[i].cambia { k = (k & 65280) + x.voces[i].por; }
+        x.voces[i].ficha = ficha(ref x, k);
+    } else { if x.voces[i].ficha.muda and n != 15 { return false; } }
+    x.voces[i].volumen.en = x.voces[i].ficha.volumen;
+    x.voces[i].tono.en = x.voces[i].ficha.tono;
+    x.voces[i].arpegio.en = x.voces[i].ficha.arpegio;
+    x.voces[i].onda.en = x.voces[i].ficha.onda;
+    true
+}
+
+/// Un añadido a la nota.
+fn anade(x: mut Dream, i: U64, orden: U32) requires i < x.voces.len() "hay cuatro voces" {
+    x.voces[i].lee += 2;
+    if orden == 38 { x.voces[i].sujeta = false; }
+    if orden == 40 { x.voces[i].sujeta = true; }
+    if orden == 38 or orden == 40 { return (); }
+    let espera = palabra(mut x, i);
+    let cual = con_signo(palabra(mut x, i));
+    if orden == 42 or orden == 44 { desliza(mut x, i, orden == 44, espera, cual / 2); return (); }
+    let base: I64 = if orden == 36 { x.cambios_volumen } else { x.cambios_tono };
+    let p = base + cual;
+    let a = if p < 0 { 0 } else { largo(ref x, p) };
+    if orden == 36 { x.voces[i].salta_volumen.espera = espera; x.voces[i].salta_volumen.a = a; } else {
+        x.voces[i].salta_tono.espera = espera;
+        x.voces[i].salta_tono.a = a;
+    }
+}
+
+/// Las órdenes de una nota. Da falso si hay alguna que no existe.
+fn ordenes(x: mut Dream, i: U64) -> Bool requires i < x.voces.len() "hay cuatro voces" {
+    let primera = palabra(mut x, i);
+    if primera % 2 == 1 or primera > 47 { return false; }
+    if primera < 36 { if not toca(mut x, i, primera) { return false; } } else { anade(mut x, i, primera); }
+    let mut n: U64 = 0;
+    while n < 1000 {
+        let k = par(ref x, x.voces[i].lee);
+        if k < 36 or k > 32803 { return true; }
+        if k % 2 == 1 or k > 47 { return false; }
+        anade(mut x, i, k);
+        n += 1;
+    }
+    false
+}
+
+fn limpia(p: mut Paso) { p.quedan = 0; p.veces = 0; }
+
+/// Busca la nota siguiente. Da falso si la voz ha acabado.
+fn busca(x: mut Dream, i: U64) -> Bool requires i < x.voces.len() "hay cuatro voces" {
+    let mut n: U64 = 0;
+    while n < 4096 {
+        n += 1;
+        x.voces[i].lleva = 0;
+        x.voces[i].suma = 0;
+        x.voces[i].silencio = false;
+        limpia(mut x.voces[i].volumen);
+        limpia(mut x.voces[i].tono);
+        limpia(mut x.voces[i].arpegio);
+        limpia(mut x.voces[i].onda);
+        if uno(ref x, x.voces[i].lee) != 255 {
+            if ordenes(mut x, i) { return true; }
+            n = 5000;
+        } else {
+            if x.voces[i].repite > 0 {
+                // Con 255 quiere decir que es un fondo sin fin: la canción no lo espera.
+                if x.voces[i].repite == 255 { x.voces[i].acabo = true; }
+                x.voces[i].repite -= 1;
+                x.voces[i].lee = x.voces[i].tira;
+            } else {
+                x.voces[i].salta_volumen.a = 0;
+                x.voces[i].salta_tono.a = 0;
+                let marca = uno(ref x, x.voces[i].sigue);
+                if marca == 255 { n = 5000; } else {
+                    if marca == 254 { x.voces[i].sigue = x.voces[i].principio; x.voces[i].acabo = true; }
+                    entrada(mut x, i);
+                }
+            }
+        }
+    }
+    x.voces[i].parada = true;
+    x.voces[i].acabo = true;
+    false
+}
+
+/// El sitio del dato siguiente de una tabla. Va por tramos, que dicen cuántos datos tienen y cuántas veces se repiten.
+fn avanza(d: ref List[U8], n: U64, p: mut Paso, tabla: U64, ancho: U64) -> U64 {
+    if p.quedan == 0 {
+        let atras: U64 = p.largo * ancho;
+        if p.veces > 0 {
+            p.en = if p.en >= atras { p.en - atras } else { tabla };
+            p.quedan = p.largo;
+            p.veces -= 1;
+        } else {
+            if p.en < n and bytes.u8(ref d, 8 + p.en) == 255 { p.en = tabla; }
+            p.largo = if p.en < n { bytes.u8(ref d, 8 + p.en) } else { 0 };
+            p.veces = if p.en + 1 < n { bytes.u8(ref d, 9 + p.en) } else { 0 };
+            p.quedan = p.largo;
+            p.en += 2;
+        }
+    }
+    let k = p.en;
+    p.en += ancho;
+    p.quedan = p.quedan + 255 & 255;
+    k
+}
+
+fn salta(s: mut Salto, p: mut Paso) {
+    if s.a == 0 { return (); }
+    if s.espera == 0 { p.en = s.a; s.a = s.a & 65535; limpia(mut p); }
+    s.espera = s.espera + 65535 & 65535;
+}
+
+fn escala(periodo: U32, razon: U32) -> U32 { let a: U64 = periodo; let b: U64 = razon; a * b >> 13 & 65535 }
+
+fn volumen(x: mut Dream, i: U64) -> U32 requires i < x.voces.len() "hay cuatro voces" {
+    let mut v: U32 = 64;
+    if x.voces[i].ficha.volumen != 0 {
+        let p = avanza(ref x.d, x.n, mut x.voces[i].volumen, x.voces[i].ficha.volumen, 1);
+        v = uno(ref x, p);
+    }
+    v = v + 512 - (x.voces[i].corte & 255) - x.voces[i].baja & 255;
+    if v > 127 { 0 } else { if v > 64 { 64 } else { v } }
+}
+
+fn periodo(x: mut Dream, i: U64) -> U32 requires i < x.voces.len() "hay cuatro voces" {
+    let mas = x.voces[i].suma + (if x.voces[i].ficha.fija { 0 } else { x.voces[i].sube });
+    let nota = (x.voces[i].nota & 65280) + (x.voces[i].nota + mas & 255);
+    let mut p = de_tabla(ref x, 0, nota & 32767);
+    if x.voces[i].ficha.tono != 0 {
+        let k = avanza(ref x.d, x.n, mut x.voces[i].tono, x.voces[i].ficha.tono, 2);
+        let dobla = con_signo(par(ref x, k));
+        p = escala(p, if dobla >= 0 { de_tabla(ref x, 544, dobla) } else { de_tabla(ref x, 144, 0 - dobla) });
+    }
+    if x.voces[i].lleva != 0 {
+        if x.voces[i].espera != 0 { x.voces[i].espera -= 1; } else {
+            x.voces[i].lleva = escala(x.voces[i].lleva, x.voces[i].cada);
+            p = escala(p, x.voces[i].lleva);
+        }
+    }
+    p
+}
+
+/// La onda de una voz: cuadrada, más o menos ancha, y con un octeto rebajado.
+fn onda(x: mut Dream, i: U64) requires i < x.voces.len() "hay cuatro voces" {
+    let p = avanza(ref x.d, x.n, mut x.voces[i].onda, x.voces[i].ficha.onda, 2);
+    let ancha: U64 = uno(ref x, p);
+    let menos = uno(ref x, p + 1);
+    if ancha > 15 { return (); }
+    let en = x.d.len() - 64 + i * 16;
+    for k in 0..16 {
+        let mut v: U32 = if k < ancha { 129 } else { 127 };
+        if k == ancha { v = v + 256 - menos & 255; }
+        x.d[en + k] = v;
+    }
+}
+
+fn mide(palabras: U32) -> U64 { let n: U64 = palabras; if n == 0 { 131072 } else { n * 2 } }
+
+fn pone(x: mut Dream, i: U64, vuelta: Bool) requires i < x.voces.len() "hay cuatro voces" {
+    if x.voces[i].ficha.onda != 0 {
+        x.voces[i].chip.luego = x.d.len() - 64 + i * 16;
+        x.voces[i].chip.luego_largo = 16;
+        return ();
+    }
+    x.voces[i].chip.luego = 8 + x.n + ((if vuelta { x.voces[i].ficha.vuelve } else { x.voces[i].ficha.empieza }) & 4294967294);
+    x.voces[i].chip.luego_largo = mide(if vuelta { x.voces[i].ficha.vuelve_largo } else { x.voces[i].ficha.largo });
+}
+
+fn voz(x: mut Dream, i: U64) requires i < x.voces.len() "hay cuatro voces" {
+    if x.voces[i].quedan == 0 and not busca(mut x, i) { return (); }
+    let quedan = x.voces[i].quedan;
+    x.voces[i].quedan = quedan + 65535 & 65535;
+    if x.voces[i].silencio { paula.apaga(mut x.voces[i].chip); return (); }
+    salta(mut x.voces[i].salta_volumen, mut x.voces[i].volumen);
+    salta(mut x.voces[i].salta_tono, mut x.voces[i].tono);
+    if x.voces[i].ficha.muda { paula.apaga(mut x.voces[i].chip); return (); }
+    let v = volumen(mut x, i);
+    if x.voces[i].ficha.arpegio != 0 {
+        let p = avanza(ref x.d, x.n, mut x.voces[i].arpegio, x.voces[i].ficha.arpegio, 1);
+        let k = uno(ref x, p);
+        x.voces[i].suma = k;
+    }
+    let mut p = periodo(mut x, i);
+    if x.voces[i].ficha.onda != 0 { onda(mut x, i); }
+    let afina = x.voces[i].ficha.afina;
+    if afina > 0 { p = escala(p, de_tabla(ref x, 544, afina / 2)); }
+    if afina < 0 { p = escala(p, de_tabla(ref x, 144, (0 - afina) / 2)); }
+    x.voces[i].chip.periodo = if p == 0 { 65535 } else { p };
+    x.voces[i].chip.volumen = v;
+    // En el primer tiempo de la nota empieza la muestra; en el segundo se pone su vuelta, y en el último se corta.
+    let primero = x.voces[i].dura + 65535 & 65535;
+    if quedan >= primero { pone(mut x, i, quedan == primero); }
+    if quedan == 1 and primero > 1 { if not x.voces[i].sujeta { paula.apaga(mut x.voces[i].chip); } } else {
+        if not x.voces[i].chip.suena { paula.enciende(mut x.voces[i].chip); }
+    }
+}
+
+fn paso(x: mut Dream) {
+    x.falta += x.salida / 50.0;
+    for i in 0..x.voces.len() { if not x.voces[i].parada { voz(mut x, i); } }
+    let mut todas = true;
+    for v in x.voces { if not v.acabo { todas = false; } }
+    if todas { x.acabada = true; for i in 0..x.voces.len() { if not x.voces[i].parada { x.voces[i].acabo = false; } } }
+}
+
+/// Suma `n` instantes de música a `sale`.
+pub fn rellena(x: mut Dream, sale: mut List[F32], n: U64) requires sale.len() >= n * 2 "dos números por instante" {
+    let mut hecho: U64 = 0;
+    while hecho < n {
+        while x.falta < 1.0 { paso(mut x); }
+        let mut k: U64 = x.falta.to_i64();
+        if k > n - hecho { k = n - hecho; }
+        x.falta -= k.to_f64();
+        for i in 0..x.voces.len() {
+            let izquierda = i == 0 or i == 3;
+            paula.mezcla(mut x.voces[i].chip, ref x.d, mut sale, hecho, k, if izquierda { 1.0 } else { 0.4 }, if izquierda { 0.4 } else { 1.0 }, x.salida);
+        }
+        hecho += k;
+    }
+}
+
+/// Los instantes que dura, o `tope` si no acaba antes. La deja en su final.
+pub fn dura(x: mut Dream, tope: U64) -> U64 {
+    let mut n = 0.0;
+    while not x.acabada and n < tope.to_f64() { x.falta = 0.0; paso(mut x); n += x.falta; }
+    n.to_i64()
+}
