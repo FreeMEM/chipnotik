@@ -100,7 +100,7 @@ fn marca(d: ref List[U8]) -> U64 effects { alloc } {
 }
 
 /// Carga un programa del sistema con sus trozos seguidos, y ajusta las direcciones. Da dónde acaba, o 0 si no se puede.
-fn carga(m: mut Maquina, d: ref List[U8], sitio: U32) -> U32 effects { alloc } {
+pub fn carga(m: mut Maquina, d: ref List[U8], sitio: U32) -> U32 effects { alloc } {
     let mut p: U64 = 4;
     while bytes.u32b(ref d, p) != 0 { if p > 64 { return 0; } p += 4; }
     let cuantos: U64 = bytes.u32b(ref d, p + 4);

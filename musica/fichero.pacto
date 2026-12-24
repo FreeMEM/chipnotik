@@ -9,6 +9,7 @@ use musica.hipst
 use musica.infogrames
 use musica.joseph
 use musica.fst
+use musica.hatlelid
 use musica.loriciel
 use musica.mbm
 use musica.maxtrax
@@ -363,6 +364,10 @@ pub fn lee(leer: ref Key[FsRead], ruta: ref Text) -> Result[List[U8], Text] effe
             if soundplayer.es_partitura(ref d) {
                 let otra = de_soundplayer(ref ruta);
                 if otra != "" { return match leer.read_bytes(otra.copy()) { Err(_) => Err("faltan sus sonidos, " + otra), Ok(m) => Ok(soundplayer.junta(ref d, ref m)), }; }
+            }
+            if hatlelid.pide(ref d) {
+                let otra = suyo(ref leer, ref ruta, "songplay".bytes());
+                return if otra.len() == 0 { Err("falta el programa que la toca, songplay") } else { Ok(hatlelid.junta(ref d, ref otra)) };
             }
             if juegos_amiga.pide_muestras(ref d) {
                 let otra = de_soundplayer(ref ruta);

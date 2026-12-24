@@ -103,12 +103,12 @@ fn vacia() -> Voz {
 pub fn monta(d: ref List[U8], cual: U64, salida: U32) -> Option[InStereo] effects { alloc } {
     if not es(ref d) or cual >= 64 or cual >= bytes.u32b(ref d, 12) { return None; }
     let c = 16 + cual * 10;
-    let posiciones = 16 + bytes.u32b(ref d, 12) * 10 + 8;
+    let posiciones: U64 = 16 + bytes.u32b(ref d, 12) * 10 + 8;
     if not bytes.pone(ref d, posiciones - 8, ref "OVTB") { return None; }
-    let cuantas = bytes.u32b(ref d, posiciones - 4);
+    let cuantas: U64 = bytes.u32b(ref d, posiciones - 4);
     let filas = posiciones + cuantas * 16 + 8;
     if cuantas == 0 or filas > d.len() or not bytes.pone(ref d, filas - 8, ref "NTBL") { return None; }
-    let cuantas_filas = bytes.u32b(ref d, filas - 4);
+    let cuantas_filas: U64 = bytes.u32b(ref d, filas - 4);
     let muestras = filas + cuantas_filas * 4 + 8;
     if muestras > d.len() or not bytes.pone(ref d, muestras - 8, ref "SAMP") { return None; }
     let cuantas_muestras = bytes.u32b(ref d, muestras - 4);

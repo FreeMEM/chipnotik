@@ -863,8 +863,8 @@ fn davies(d: ref List[U8]) -> Option[Puertas] effects { alloc } {
     if t >= e + 1024 { return None; }
     let a = match busca(ref d, i, 64, 16889) { Some(x) => x, None => { return None; }, };
     let b = match busca(ref d, a, 32, 45564) { Some(x) => x, None => { return None; }, };
-    let de = l(ref d, a + 2);
-    let fin = l(ref d, b + 2);
+    let de: U64 = l(ref d, a + 2);
+    let fin: U64 = l(ref d, b + 2);
     if fin < de + 16 or fin > de + 1024 { return None; }
     let mut p = vacias("Mike Davies", e, t);
     p.en = en;
@@ -980,7 +980,7 @@ pub fn es(d: ref List[U8]) -> Bool effects { alloc } { puertas(ref d).is_some() 
 /// Copia el programa a la memoria y ajusta las direcciones que lleve escritas.
 fn carga(b: mut St, d: ref List[U8], en: U32) {
     let de = inicio(ref d);
-    let n: U64 = if con_cabecera(ref d) { bytes.u32b(ref d, 28) * 4 } else { d.len() - de };
+    let n: U64 = if con_cabecera(ref d) { (bytes.u32b(ref d, 28) & 1048575) * 4 } else { d.len() - de };
     let a: U64 = en;
     for i in 0..n { if a + i < b.ram.len() { b.ram[a + i] = bytes.u8(ref d, de + i); } }
     if not con_cabecera(ref d) { return (); }
@@ -1015,7 +1015,8 @@ fn llama(m: mut Maquina, donde: U32) {
 /// Llama a una rutina y espera a que vuelva, como mucho unos segundos.
 pub fn espera(m: mut Maquina, donde: U32, d0: U32) effects { alloc } requires m.bus.amiga.len() > 0 "es un Amiga" { espera_con(mut m, donde, d0, 0); }
 
-fn espera_con(m: mut Maquina, donde: U32, d0: U32, d1: U32) effects { alloc } requires m.bus.amiga.len() > 0 "es un Amiga" {
+/// Lo mismo, con un número también en D1.
+pub fn espera_con(m: mut Maquina, donde: U32, d0: U32, d1: U32) effects { alloc } requires m.bus.amiga.len() > 0 "es un Amiga" {
     for i in 0..m.so.len() { amigaos.cambia(mut m.cpu, mut m.so[i], 0); }
     m.apurada = true;
     m.cpu.r[0] = d0;

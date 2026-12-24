@@ -126,6 +126,7 @@ use musica.dss
 use musica.elof
 use musica.ftm
 use musica.graftgold
+use musica.hatlelid
 use musica.musixx
 use musica.psgtracker
 use musica.sndh
@@ -1613,6 +1614,18 @@ fn abre_deli(d: ref List[U8], cual: U64, salida: U32, numeros: ref List[U64]) ->
     }
 }
 
+fn abre_hatlelid(d: ref List[U8], cual: U64, salida: U32, numeros: ref List[U64]) -> Option[Cancion] effects { alloc } requires salida > 0 "instantes por segundo" {
+    let valen = if numeros.len() > 0 { numeros.copy() } else { hatlelid.canciones(ref d) };
+    if valen.len() == 0 { return None; }
+    let mut c = vacia("Kris Hatlelid", "");
+    c.canciones = valen.len();
+    c.cual = if cual < valen.len() { cual } else { 0 };
+    match hatlelid.monta(ref d, valen[c.cual], salida) {
+        None => None,
+        Some(m) => { c.con_juego.push(m); c.numeros = valen; Some(c) },
+    }
+}
+
 fn abre_sndh(d: ref List[U8], cual: U64, salida: U32) -> Option[Cancion] effects { alloc } {
     let f = sndh.ficha(ref d);
     let elegida = if cual < f.canciones { cual } else { f.primera };
@@ -1780,6 +1793,7 @@ pub fn abre_con(d: ref List[U8], cual: U64, salida: U32, numeros: ref List[U64])
     if adlib.es(ref d) { return Some(abre_adlib(ref d, cual, salida)); }
     if midi.es(ref d) { return abre_midi(ref d, salida); }
     if deli.es(ref d) { return abre_deli(ref d, cual, salida, ref numeros); }
+    if hatlelid.es(ref d) { return abre_hatlelid(ref d, cual, salida, ref numeros); }
     if juegos_amiga.es(ref d) { return abre_juego(ref d, cual, salida, ref numeros); }
     if fxm.es(ref d) { return Some(abre_fxm(ref d, salida)); }
     if zx.es(ref d) { return Some(abre_zx(ref d, cual, salida)); }
@@ -2239,7 +2253,7 @@ pub fn avanza(c: mut Cancion, borrador: mut List[F32], n: U64) effects { extern,
 /// Los segundos que dura, o 0 si no se puede saber: un SID es un programa y no lo dice.
 pub fn segundos(d: ref List[U8], cual: U64) -> U64 effects { par, extern, alloc } {
     if c64.es(ref d) { return 0; }
-    if kss.es(ref d) or sam.es(ref d) or juegos_amiga.es(ref d) or deli.es(ref d) or doda.es(ref d) or suntronic.es(ref d) { return 0; }
+    if kss.es(ref d) or sam.es(ref d) or juegos_amiga.es(ref d) or deli.es(ref d) or hatlelid.es(ref d) or doda.es(ref d) or suntronic.es(ref d) { return 0; }
     if zx.es(ref d) { return zx.segundos(ref d, cual); }
     if sap.es(ref d) {
         let f = sap.ficha(ref d);

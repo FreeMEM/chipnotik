@@ -1,0 +1,149 @@
+module musica.hatlelid level 1
+
+use comun.bytes
+use maquinas.bus_st
+use maquinas.m68000
+use musica.deli
+use musica.juegos_amiga
+use musica.juegos_amiga.{Maquina}
+
+// Kris Hatlelid. Un programa del Amiga con las canciones y, casi siempre aparte, otro que las toca y se llama "songplay". Este
+// se maneja con un número en D0: 0, prepararse; 1, preparar una canción; 2, empezarla. Lo primero se lo pediría al sistema, y
+// aquí se le deja hecho: sus dos interrupciones, la del reloj y la del sonido.
+
+fn sitio() -> U32 { 262144 }
+
+/// Dónde va la interrupción del reloj.
+fn reloj() -> U32 { 2093072 }
+
+/// Un programa del sistema de tres trozos, con lo que tiene que haber al empezar el primero.
+fn de_tres(d: ref List[U8]) -> Bool { bytes.u32b(ref d, 0) == 1011 and bytes.u32b(ref d, 4) == 0 and bytes.u32b(ref d, 8) == 3 and bytes.u32b(ref d, 32) == 1001 and d.len() < 1048576 }
+
+/// Lleva dentro el programa que toca.
+fn entero(d: ref List[U8]) -> Bool { de_tres(ref d) and bytes.u32b(ref d, 40) == 1610612758 and bytes.u32b(ref d, 64) == 2960916480 }
+
+/// Dónde, contando desde el principio del programa, dice dónde está la lista de canciones. Un 0 es que no lo dice.
+fn lista(d: ref List[U8]) -> U32 {
+    if bytes.u16b(ref d, 40) == 16889 and bytes.u16b(ref d, 46) == 20085 { return 2; }
+    if bytes.u32b(ref d, 40) == 1610612758 and bytes.u16b(ref d, 64) == 16889 and bytes.u16b(ref d, 70) == 20085 { return 26; }
+    0
+}
+
+/// ¿Es de los que necesitan el otro fichero?
+pub fn pide(d: ref List[U8]) -> Bool { de_tres(ref d) and lista(ref d) > 0 }
+
+/// Los dos ficheros en uno.
+pub fn junta(d: ref List[U8], programa: ref List[U8]) -> List[U8] effects { alloc } {
+    let mut l = "KHAD".bytes();
+    for i in 0..4 { l.push((programa.len() >> (24 - i * 8)) & 255); }
+    for x in programa { l.push(x); }
+    for x in d { l.push(x); }
+    l
+}
+
+fn juntos(d: ref List[U8]) -> Bool { bytes.u32b(ref d, 0) == 1263026500 }
+
+/// ¿Es una de estas canciones, ya con lo que la toca?
+pub fn es(d: ref List[U8]) -> Bool { juntos(ref d) or entero(ref d) }
+
+/// A dónde apunta el LEA que va delante de estas dos palabras. Un 0 es que no están.
+fn apunta(b: ref bus_st.St, que: U32) -> U32 {
+    for i in 0..1600 {
+        let q: U32 = sitio() + i * 2;
+        let x = m68000.mira4(ref b, q);
+        if x >> 16 == 17402 and m68000.mira4(ref b, q +% 4) == que { return q + 2 +% (x & 65535) -% (if x & 32768 != 0 { 65536 } else { 0 }); }
+    }
+    0
+}
+
+type Montado {
+    m: Maquina,
+    tabla: U32,
+}
+
+fn abre(d: ref List[U8], salida: U32) -> Option[Montado] effects { alloc } requires salida > 0 "instantes por segundo" {
+    let mut m = juegos_amiga.vacia(salida);
+    if m.bus.amiga.len() == 0 { return None; }
+    if not juntos(ref d) {
+        if deli.carga(mut m, ref d, sitio()) == 0 { return None; }
+        return Some(Montado { m: m, tabla: 0 });
+    }
+    let n: U64 = bytes.u32b(ref d, 4);
+    let mut programa: List[U8] = [];
+    let mut suyo: List[U8] = [];
+    for i in 8..d.len() { if i < n + 8 { programa.push(d[i]); } else { suyo.push(d[i]); } }
+    if not de_tres(ref programa) or not pide(ref suyo) { return None; }
+    let fin = deli.carga(mut m, ref programa, sitio());
+    if fin == 0 { return None; }
+    if deli.carga(mut m, ref suyo, fin) == 0 { return None; }
+    let tabla = m68000.mira4(ref m.bus, fin + lista(ref suyo));
+    Some(Montado { m: m, tabla: tabla })
+}
+
+/// Empieza la canción `cual`.
+fn arranca(x: mut Montado, cual: U32) effects { alloc } {
+    if x.m.bus.amiga.len() == 0 { return (); }
+    let toca = apunta(ref x.m.bus, 558432274);
+    let suena = apunta(ref x.m.bus, 566820976);
+    if toca == 0 or suena == 0 { return (); }
+    x.m.cpu.r[2] = x.tabla;
+    juegos_amiga.espera_con(mut x.m, sitio(), 1, cual);
+    m68000.pon4(mut x.m.bus, 112, suena);
+    m68000.pon4(mut x.m.bus, 104, reloj());
+    // TST.B del aviso del CIA, que lo borra; JSR; MOVE.W #8,INTREQ; RTE.
+    let q: Array[U32, 11] = [19001, 191, 60673, 20153, toca >> 16, toca & 65535, 13308, 8, 223, 61596, 20083];
+    for i in 0..11 { let s: U32 = reloj() + i * 2; m68000.pon2(mut x.m.bus, s, q[i]); }
+    // Mientras la canción no diga otra cosa, 50 veces por segundo.
+    bus_st.pon_chip(mut x.m.bus, 12575745, 107);
+    bus_st.pon_chip(mut x.m.bus, 12576001, 55);
+    bus_st.pon_chip(mut x.m.bus, 12578049, 129);
+    bus_st.pon_chip(mut x.m.bus, 12578305, 1);
+    bus_st.pon_chip(mut x.m.bus, 14676122, 51080);
+    juegos_amiga.espera_con(mut x.m, sitio(), 2, 0);
+    // El reloj del primer CIA avisa en el nivel 2.
+    x.m.cpu.tapa = 0;
+}
+
+/// Los números de las canciones que se oyen.
+pub fn canciones(d: ref List[U8]) -> List[U64] effects { alloc } {
+    let mut valen: List[U64] = [];
+    let mut n: U64 = 1;
+    let mut k: U64 = 0;
+    while k < n and k < 64 {
+        match abre(ref d, 8000) {
+            None => { n = 0; },
+            Some(y) => {
+                let mut x = y;
+                // La lista acaba en un cero o donde empieza lo primero que nombra.
+                if x.tabla > 0 {
+                    n = 0;
+                    let una = m68000.mira4(ref x.m.bus, x.tabla);
+                    while n < 64 {
+                        let q: U32 = n * 4;
+                        if m68000.mira4(ref x.m.bus, x.tabla +% q) == 0 or (n > 0 and x.tabla +% q == una) { n += 100; } else { n += 1; }
+                    }
+                    n = if n >= 100 { n - 100 } else { 64 };
+                }
+                if k < n {
+                    arranca(mut x, k & 255);
+                    if juegos_amiga.se_oye(mut x.m) { valen.push(k); }
+                }
+            },
+        }
+        k += 1;
+    }
+    valen
+}
+
+/// Lista para tocar la canción de número `cual`.
+pub fn monta(d: ref List[U8], cual: U64, salida: U32) -> Option[Maquina] effects { alloc } requires salida > 0 "instantes por segundo" {
+    match abre(ref d, salida) {
+        None => None,
+        Some(y) => {
+            let mut x = y;
+            arranca(mut x, cual & 255);
+            let Montado { m, tabla: _ } = x;
+            Some(m)
+        },
+    }
+}
