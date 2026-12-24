@@ -9,6 +9,7 @@ use musica.goat
 use musica.opl_breves
 use musica.opl_juegos
 use musica.rol
+use musica.sierra
 use musica.sidplayer
 use musica.hipc
 use musica.hipst
@@ -497,6 +498,19 @@ pub fn lee(leer: ref Key[FsRead], ruta: ref Text) -> Result[List[U8], Text] effe
                 let otra = if mejor.len() > 0 { mejor } else { rol.junta(ref d, ref comunes) };
                 return if otra.len() == 0 { Err("faltan sus sonidos, standard.bnk") } else { Ok(otra) };
             }
+            if sierra.es_partitura(ref d) {
+                // Los sonidos del juego: `patch.003`, o con las tres letras del juego delante, como las canciones.
+                let sola = ultimo(ref ruta);
+                let letras = sola.bytes();
+                let mut con: List[U8] = [];
+                for i in 0..3 { if i < letras.len() { con.push(letras[i]); } }
+                for b in "patch.003".bytes() { con.push(b); }
+                let nombre = con.utf8().unwrap_or("");
+                let suyos = suyo(ref leer, ref ruta, minusculas(ref nombre));
+                let otra = if sierra.es_banco(ref suyos) { suyos } else { suyo(ref leer, ref ruta, "patch.003".bytes()) };
+                return if sierra.es_banco(ref otra) { Ok(sierra.junta(ref d, ref otra)) } else { Err("faltan los sonidos de su juego, patch.003") };
+            }
+            if sierra.es_banco(ref d) { return Err("son los sonidos de un juego, no una canción"); }
             if opl_breves.es_partitura(ref d) {
                 let una = suyo(ref leer, ref ruta, "insts.dat".bytes());
                 return if una.len() < 8448 { Err("faltan sus sonidos, insts.dat") } else { Ok(opl_breves.junta(ref d, ref una)) };

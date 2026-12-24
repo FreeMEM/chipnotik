@@ -1,0 +1,296 @@
+module musica.sierra level 1
+
+use comun.bytes
+use comun.mates
+use maquinas.opl
+
+// Las músicas para AdLib de las aventuras de Sierra con SCI ("Conquests of Camelot", "Codename: ICEMAN", "The Colonel's Bequest"
+// y el "King's Quest" rehecho). Cada una es un MIDI de una sola pista que dice, para cada tarjeta de entonces, qué canales le
+// tocan y cuántas voces usa cada uno. Los sonidos son los mismos para todo el juego y están en `patch.003`.
+// Las reglas salen de leer, como documentación, el reproductor de ScummVM y el de AdPlug.
+
+type Canal {
+    sonido: U64, rueda: I32, pedal: Bool,
+    /// Si la fuerza la pone la nota, y no el sonido.
+    con_fuerza: Bool,
+    ultima: U64,
+}
+
+type Voz {
+    /// El canal que puede usarla y el que la usa; 16 es ninguno.
+    suya: U64, canal: U64,
+    nota: U32, suena: Bool, colgada: Bool,
+    fuerza: U32, edad: U32,
+    /// El sonido que tiene puesto; 999 al principio.
+    puesto: U64,
+}
+
+pub type Sierra {
+    d: List[U8],
+    p: U64, orden: U32, falta: U32,
+    canales: List[Canal], voces: List[Voz],
+    /// El número que pide el chip en cada cuarto de semitono.
+    tonos: Array[U32, 48],
+    /// A dónde se vuelve al acabar, si la canción lo dice.
+    marca: U64,
+}
+
+/// Lo que ocupan los sonidos en lo que hace `junta`: cuatro letras y noventa y seis sonidos de veintiocho números.
+fn cabeza() -> U64 { 2692 }
+
+fn octeto(d: ref List[U8], i: U64) -> U32 { bytes.u8(ref d, i) }
+
+/// Si el canal `c` es para una AdLib; `p` es dónde empieza la partitura.
+fn es_suyo(d: ref List[U8], p: U64, c: U64) -> Bool { (octeto(ref d, p + 4 + c * 2) & 4) > 0 }
+
+/// Las voces que pide.
+fn pide(d: ref List[U8], p: U64, c: U64) -> U32 { if es_suyo(ref d, p, c) { octeto(ref d, p + 3 + c * 2) & 127 } else { 0 } }
+
+/// ¿Es una partitura? La marca es corta, así que se recorre entera: tiene que acabar bien y llevar notas para esta tarjeta.
+pub fn es_partitura(d: ref List[U8]) -> Bool {
+    if d.len() < 40 or octeto(ref d, 0) != 132 or octeto(ref d, 1) != 0 or octeto(ref d, 2) > 2 { return false; }
+    let mut p: U64 = 35;
+    let mut orden: U32 = 0;
+    let mut notas: U64 = 0;
+    while p < d.len() {
+        if octeto(ref d, p) == 248 { p += 1; } else {
+            p += 1;
+            let b = octeto(ref d, p);
+            if b == 252 { return notas > 0; }
+            if b > 127 { orden = b; p += 1; }
+            if orden < 128 or orden > 239 { return false; }
+            if orden >> 4 == 9 and es_suyo(ref d, 0, orden & 15) { notas += 1; }
+            p += largo(orden);
+        }
+    }
+    false
+}
+
+/// Los datos que lleva cada orden.
+fn largo(orden: U32) -> U64 { let c = orden >> 4; if c == 12 or c == 13 { 1 } else { 2 } }
+
+/// ¿Son los sonidos de un juego? Delante llevan una marca, y a veces hay una segunda tanda detrás de otra.
+pub fn es_banco(d: ref List[U8]) -> Bool { (d.len() == 1346 or d.len() == 2692) and octeto(ref d, 0) == 137 and octeto(ref d, 1) == 0 }
+
+/// La partitura con sus sonidos delante, que es como la leen las demás.
+pub fn junta(d: ref List[U8], sonidos: ref List[U8]) -> List[U8] effects { alloc } {
+    let mut s: List[U8] = [83, 67, 73, 48];
+    for i in 0..1344 { s.push(bytes.u8(ref sonidos, 2 + i)); }
+    for i in 0..1344 { s.push(bytes.u8(ref sonidos, 1348 + i)); }
+    for b in d { s.push(b); }
+    s
+}
+
+/// ¿Es una de estas, ya con sus sonidos?
+pub fn es(d: ref List[U8]) -> Bool { d.len() > cabeza() + 40 and bytes.u32b(ref d, 0) == 1396918576 and octeto(ref d, cabeza()) == 132 }
+
+/// Preparada para tocar desde el principio.
+pub fn monta(d: ref List[U8]) -> Sierra effects { alloc } {
+    let mut tonos: Array[U32, 48] = Array.fill(0);
+    for i in 0..48 { let k: U64 = i; tonos[i] = mates.redondea(342.851 * mates.dos_a(k.to_f64() / 48.0)); }
+    let mut x = Sierra { d: d.copy(), p: 0, orden: 0, falta: 0, canales: [], voces: [], tonos: tonos, marca: 0 };
+    for _i in 0..16 { x.canales.push(Canal { sonido: 13, rueda: 8192, pedal: false, con_fuerza: false, ultima: 0 }); }
+    for _i in 0..9 { x.voces.push(Voz { suya: 16, canal: 16, nota: 0, suena: false, colgada: false, fuerza: 0, edad: 0, puesto: 999 }); }
+    empieza(mut x);
+    x
+}
+
+fn empieza(x: mut Sierra) {
+    x.p = cabeza() + 35;
+    x.orden = 0;
+    x.marca = 0;
+    for i in 0..16 {
+        x.canales[i].sonido = 13;
+        x.canales[i].rueda = 8192;
+        x.canales[i].pedal = false;
+        x.canales[i].con_fuerza = false;
+        x.canales[i].ultima = 0;
+    }
+    for i in 0..9 { x.voces[i].suya = 16; }
+    for c in 0..16 { let n = pide(ref x.d, cabeza(), c); reparte(mut x, c, n); }
+    espera(mut x);
+}
+
+/// Da al canal `c` otras `n` voces de las que no son de nadie.
+fn reparte(x: mut Sierra, c: U64, n: U32) {
+    let mut faltan = n;
+    for i in 0..9 {
+        if faltan > 0 and x.voces[i].suya == 16 { x.voces[i].suya = c; faltan -= 1; }
+    }
+}
+
+/// El canal `c` pasa a tener `n` voces. Al quitarle, primero las que callan.
+fn cambia(x: mut Sierra, o: mut opl.Opl, c: U64, n: U32) {
+    let mut tiene: U32 = 0;
+    for i in 0..9 { if x.voces[i].suya == c { tiene += 1; } }
+    if n > tiene { reparte(mut x, c, n - tiene); }
+    for vuelta in 0..2 {
+        for i in 0..9 {
+            if tiene > n and x.voces[i].suya == c and (vuelta == 1 or not x.voces[i].suena) {
+                calla(mut x, mut o, i);
+                x.voces[i].suya = 16;
+                tiene -= 1;
+            }
+        }
+    }
+}
+
+/// Lee cuánto falta para la orden siguiente, en sesentavos de segundo.
+fn espera(x: mut Sierra) {
+    let mut n: U32 = 0;
+    while octeto(ref x.d, x.p) == 248 { n += 240; x.p += 1; }
+    x.falta = n + octeto(ref x.d, x.p);
+    x.p += 1;
+}
+
+fn afina(x: ref Sierra, o: mut opl.Opl, v: U64) {
+    let c = x.voces[v].canal;
+    if c > 15 { return (); }
+    let nota: I32 = x.voces[v].nota;
+    let rueda = x.canales[c].rueda - 8192;
+    let mueve = if rueda < 0 { 0 - (0 - rueda) / 171 } else { rueda / 171 };
+    let mut k = nota * 4 + mueve;
+    if k < 0 { k = 0; }
+    if k > 508 { k = 508; }
+    let i: U64 = k;
+    let mut octava: U32 = i / 48;
+    if octava > 0 { octava -= 1; }
+    let f = x.tonos[i % 48];
+    let r: U32 = v;
+    opl.escribe(mut o, 160 + r, f & 255);
+    opl.escribe(mut o, 176 + r, (if x.voces[v].suena { 32 } else { 0 }) | octava << 2 | f >> 8);
+}
+
+/// Lo que suena la onda `k` de la voz: lo que dice su sonido o, si el canal lo pide, la fuerza de la nota.
+fn fuerza(x: ref Sierra, o: mut opl.Opl, v: U64, k: U64) {
+    let c = x.voces[v].canal;
+    if c > 15 { return (); }
+    let en = 4 + x.voces[v].puesto * 28 + k * 13;
+    let suyo = if x.canales[c].con_fuerza { x.voces[v].fuerza } else { 63 - (octeto(ref x.d, en + 8) & 63) };
+    let r: U32 = v;
+    let cual: U32 = k * 3;
+    opl.escribe(mut o, 64 + opl.sitio(r) + cual, (octeto(ref x.d, en) & 3) << 6 | 63 - suyo);
+}
+
+fn viste(x: mut Sierra, o: mut opl.Opl, v: U64, sonido: U64) {
+    let s = if sonido > 95 { 0 } else { sonido };
+    x.voces[v].puesto = s;
+    let r: U32 = v;
+    for k in 0..2 {
+        let en = 4 + s * 28 + k * 13;
+        let cual: U32 = k * 3;
+        let sitio = opl.sitio(r) + cual;
+        let mut modo = octeto(ref x.d, en + 1) & 15;
+        if octeto(ref x.d, en + 9) > 0 { modo += 128; }
+        if octeto(ref x.d, en + 10) > 0 { modo += 64; }
+        if octeto(ref x.d, en + 5) > 0 { modo += 32; }
+        if octeto(ref x.d, en + 11) > 0 { modo += 16; }
+        opl.escribe(mut o, 32 + sitio, modo);
+        opl.escribe(mut o, 64 + sitio, (octeto(ref x.d, en) & 3) << 6 | octeto(ref x.d, en + 8) & 63);
+        opl.escribe(mut o, 96 + sitio, (octeto(ref x.d, en + 3) & 15) << 4 | octeto(ref x.d, en + 6) & 15);
+        opl.escribe(mut o, 128 + sitio, (octeto(ref x.d, en + 4) & 15) << 4 | octeto(ref x.d, en + 7) & 15);
+        opl.escribe(mut o, 224 + sitio, octeto(ref x.d, 4 + s * 28 + 26 + k) & 3);
+    }
+    let suma: U32 = if suma_ondas(ref x, s) { 1 } else { 0 };
+    opl.escribe(mut o, 192 + r, (octeto(ref x.d, 4 + s * 28 + 2) & 7) << 1 | suma);
+}
+
+/// Si las dos ondas del sonido suenan a la vez, en vez de mover una a la otra.
+fn suma_ondas(x: ref Sierra, s: U64) -> Bool { octeto(ref x.d, 4 + s * 28 + 12) == 0 }
+
+fn calla(x: mut Sierra, o: mut opl.Opl, v: U64) {
+    if not x.voces[v].suena { return (); }
+    x.voces[v].suena = false;
+    x.voces[v].colgada = false;
+    afina(ref x, mut o, v);
+}
+
+fn toca(x: mut Sierra, o: mut opl.Opl, c: U64, nota: U32, con: U32) {
+    if nota < 12 or nota > 107 { return (); }
+    let mut v: U64 = 9;
+    for i in 0..9 { if v == 9 and x.voces[i].suena and x.voces[i].canal == c and x.voces[i].nota == nota { v = i; } }
+    if v == 9 {
+        // Por turno entre las suyas que callan; si todas suenan, la más vieja que no empezase ahora mismo.
+        let mut vieja: U64 = 9;
+        let mut edad: U32 = 1;
+        for i in 0..9 {
+            let k: U64 = (x.canales[c].ultima + i + 1) % 9;
+            if v == 9 and x.voces[k].suya == c {
+                if not x.voces[k].suena { v = k; } else { if x.voces[k].edad >= edad { edad = x.voces[k].edad; vieja = k; } }
+            }
+        }
+        if v == 9 { v = vieja; }
+        if v == 9 { return (); }
+        x.canales[c].ultima = v;
+    }
+    calla(mut x, mut o, v);
+    x.voces[v].canal = c;
+    let sonido = x.canales[c].sonido;
+    if x.voces[v].puesto != sonido { viste(mut x, mut o, v, sonido); }
+    x.voces[v].nota = nota;
+    x.voces[v].fuerza = con / 2;
+    x.voces[v].edad = 0;
+    x.voces[v].suena = true;
+    if suma_ondas(ref x, x.voces[v].puesto) { fuerza(ref x, mut o, v, 0); }
+    fuerza(ref x, mut o, v, 1);
+    afina(ref x, mut o, v);
+}
+
+fn suelta(x: mut Sierra, o: mut opl.Opl, c: U64, nota: U32) {
+    for i in 0..9 {
+        if x.voces[i].suena and x.voces[i].canal == c and x.voces[i].nota == nota {
+            if x.canales[c].pedal { x.voces[i].colgada = true; } else { calla(mut x, mut o, i); }
+            return ();
+        }
+    }
+}
+
+fn mando(x: mut Sierra, o: mut opl.Opl, c: U64, cual: U32, vale: U32) {
+    if cual == 64 {
+        x.canales[c].pedal = vale > 0;
+        if vale == 0 { for i in 0..9 { if x.voces[i].canal == c and x.voces[i].colgada { calla(mut x, mut o, i); } } }
+    }
+    if cual == 75 { cambia(mut x, mut o, c, vale); }
+    if cual == 78 { x.canales[c].con_fuerza = vale > 0; }
+    if cual == 123 { for i in 0..9 { if x.voces[i].canal == c { calla(mut x, mut o, i); } } }
+}
+
+/// Hace lo que toque en este sesentavo de segundo. Dice si la canción ha acabado.
+pub fn paso(x: mut Sierra, o: mut opl.Opl) -> Bool {
+    for i in 0..9 { x.voces[i].edad += 1; }
+    let mut quedan: U64 = 4096;
+    while x.falta == 0 and quedan > 0 {
+        quedan -= 1;
+        let b = octeto(ref x.d, x.p);
+        if b == 252 or x.p >= x.d.len() {
+            for i in 0..9 { calla(mut x, mut o, i); }
+            if x.marca == 0 { empieza(mut x); } else { x.p = x.marca; espera(mut x); }
+            x.falta += 1;
+            return true;
+        }
+        if b > 127 { x.orden = b; x.p += 1; }
+        let c: U64 = x.orden & 15;
+        let uno = octeto(ref x.d, x.p) & 127;
+        let dos = octeto(ref x.d, x.p + 1) & 127;
+        let que = x.orden >> 4;
+        x.p += largo(x.orden);
+        if c == 15 {
+            // El último canal no suena: lleva avisos para el juego y la marca de por dónde repetir.
+            if que == 12 and uno == 127 { x.marca = x.p; }
+        } else {
+            if es_suyo(ref x.d, cabeza(), c) {
+                if que == 8 or que == 9 and dos == 0 { suelta(mut x, mut o, c, uno); }
+                if que == 9 and dos > 0 { toca(mut x, mut o, c, uno, dos); }
+                if que == 11 { mando(mut x, mut o, c, uno, dos); }
+                if que == 12 { x.canales[c].sonido = uno; }
+                if que == 14 {
+                    x.canales[c].rueda = dos << 7 | uno;
+                    for i in 0..9 { if x.voces[i].suena and x.voces[i].canal == c { afina(ref x, mut o, i); } }
+                }
+            }
+        }
+        espera(mut x);
+    }
+    if x.falta > 0 { x.falta -= 1; }
+    false
+}

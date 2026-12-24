@@ -38,7 +38,7 @@ fn entero(d: ref Dato) -> I64 {
 }
 
 /// Súbelo al añadir un formato o arreglar un lector.
-fn sabe() -> I64 { 2 }
+fn sabe() -> I64 { 3 }
 
 /// Abre la base de datos de la carpeta, y la crea si no está.
 pub fn abrir(leer: ref Key[FsRead], escribir: ref Key[FsWrite]) -> Result[Db, Fallo] effects { extern, alloc, fs.read, fs.write } {
