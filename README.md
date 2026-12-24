@@ -40,6 +40,7 @@ It reads the files of that folder and writes one, `coleccion.db`, with your favo
 | Control + F | favorite |
 | Control + L | your lists |
 | Control + S, R, G | shuffle, repeat, same loudness for all |
+| Control + P | show or hide the patterns, like in a tracker (songs made with one) |
 | F11, Control + Q | full screen, quit |
 
 It also answers to the media keys of your desktop.

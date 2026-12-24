@@ -110,6 +110,8 @@ pub type Estado {
     salta_orden: I64,
     salta_fila: I64,
     vuelve_fila: I64,
+    /// La fila que suena, como la junta `partitura`.
+    oye: U64,
     visto: List[Bool],
     acabada: Bool,
     quedan: U64,
@@ -154,7 +156,7 @@ pub fn nuevo(m: ref Modulo, salida: U32) -> Estado effects { alloc } {
     for i in 0..256 { seno.push(mates.redondea(mates.seno(i.to_f64() * mates.pi() / 128.0) * 64.0)); }
     let mut e = Estado {
         canales: canales, notas: notas, orden: 0, fila: 0, tic: 0, velocidad: m.velocidad, tempo: m.tempo, global: m.global, espera: 0,
-        espera_tics: 0, salta_orden: -1, salta_fila: -1, vuelve_fila: -1, visto: visto, acabada: false, quedan: 0, resto: 0.0,
+        espera_tics: 0, salta_orden: -1, salta_fila: -1, vuelve_fila: -1, oye: 0, visto: visto, acabada: false, quedan: 0, resto: 0.0,
         recorta: false, salida: salida, ancho: 0.6, seno: seno, chip: [],
     };
     if m.adlib.len() > 0 {
@@ -807,6 +809,7 @@ fn empieza_fila(m: ref Modulo, e: mut Estado) {
         if e.visto[k] { e.acabada = true; }
         e.visto[k] = true;
     }
+    e.oye = e.orden << 40 | (o & 1048575) << 16 | e.fila & 65535;
     for i in 0..m.canales {
         let q = p.inicio + (e.fila * m.canales + i) * 5;
         e.canales[i].c_nota = m.celdas[q];

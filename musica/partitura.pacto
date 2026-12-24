@@ -1,0 +1,133 @@
+module musica.partitura level 1
+
+use comun.bytes
+use musica.cancion
+use musica.cancion.{Cancion}
+
+// La partitura de lo que suena, para enseñarla como en un tracker: filas que bajan, y en cada canal la nota, el sonido, el volumen
+// y el efecto. Solo la tienen las canciones hechas con uno; un SID o un juego son un programa, y no la hay.
+
+/// Por dónde va: el lugar en la lista de compases, el compás y la fila.
+pub type Sitio { orden: U64, compas: U64, fila: U64 }
+
+/// Lo que hay en una casilla. La nota va del 1 (do de la octava 0) en adelante; 0 es nada, 254 cortarla y 255 soltarla.
+pub type Casilla { nota: U32, sonido: U32, volumen: Text, efecto: Text }
+
+/// El sitio en un número, para recordar muchos sin gastar.
+pub fn junta(orden: U64, compas: U64, fila: U64) -> U64 { orden << 40 | (compas & 1048575) << 16 | fila & 65535 }
+
+/// Lo contrario de `junta`.
+pub fn abre(n: U64) -> Sitio { Sitio { orden: n >> 40, compas: n >> 16 & 1048575, fila: n & 65535 } }
+
+/// ¿Tiene partitura que enseñar?
+pub fn hay(c: ref Cancion) -> Bool {
+    if c.modulo.len() > 0 { return c.con_xm.len() + c.con_it.len() > 0 and c.modulo[0].patrones.len() > 0; }
+    for a in c.con_adlib { return a.con_hsc.len() + a.con_a2m.len() + a.con_pistas.len() > 0; }
+    false
+}
+
+/// La fila que suena ahora mismo.
+pub fn ahora(c: ref Cancion) -> U64 {
+    for e in c.con_xm { return e.oye; }
+    for e in c.con_it { return e.oye; }
+    for a in c.con_adlib {
+        for h in a.con_hsc { return h.oye; }
+        for h in a.con_a2m { return h.oye; }
+        for h in a.con_pistas { return h.oye; }
+    }
+    0
+}
+
+/// Cuántos canales tiene. A veces son más de los que se dibujan como ondas.
+pub fn canales(c: ref Cancion) -> U64 { cancion.canales(ref c) }
+
+/// Cuántas filas tiene un compás.
+pub fn filas(c: ref Cancion, compas: U64) -> U64 {
+    for m in c.modulo { return if compas < m.patrones.len() { m.patrones[compas].filas } else { 0 }; }
+    for a in c.con_adlib {
+        for h in a.con_a2m { return h.a.filas; }
+        for h in a.con_pistas { return h.filas; }
+    }
+    64
+}
+
+fn cifra(n: U32) -> Text effects { alloc } { let l = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "A", "B", "C", "D", "E", "F"]; l[n & 15].copy() }
+
+/// Dos cifras de las que usan los trackers, en base 16.
+pub fn dos(n: U32) -> Text effects { alloc } { cifra(n >> 4) + cifra(n) }
+
+/// La nota como se escribe: C-4, D#5…
+pub fn nombre(nota: U32) -> Text effects { alloc } {
+    if nota == 0 { return "···"; }
+    if nota == 255 { return "==="; }
+    if nota == 254 { return "^^^"; }
+    let l = ["C-", "C#", "D-", "D#", "E-", "F-", "F#", "G-", "G#", "A-", "A#", "B-"];
+    let octava = (nota - 1) / 12;
+    l[(nota - 1) % 12] + (if octava > 9 { "+" } else { octava.to_text() })
+}
+
+/// La letra número `n` del 1 en adelante, como en Scream Tracker; pasada la Z, un asterisco.
+fn letra(n: U32) -> Text effects { alloc } {
+    if n == 0 or n > 26 { return "*"; }
+    let b: List[U8] = [64 + n];
+    b.utf8().unwrap_or("*")
+}
+
+fn vacia() -> Casilla { Casilla { nota: 0, sonido: 0, volumen: "", efecto: "" } }
+
+/// Lo que dice una casilla.
+pub fn casilla(c: ref Cancion, compas: U64, fila: U64, canal: U64) -> Casilla effects { alloc } {
+    for m in c.modulo {
+        if compas >= m.patrones.len() or canal >= m.canales or fila >= m.patrones[compas].filas { return vacia(); }
+        let i = m.patrones[compas].inicio + (fila * m.canales + canal) * 5;
+        if i + 4 >= m.celdas.len() { return vacia(); }
+        let nota: U32 = m.celdas[i];
+        let v: U32 = m.celdas[i + 2];
+        let e: U32 = m.celdas[i + 3];
+        let n: U32 = m.celdas[i + 4];
+        if c.con_xm.len() > 0 {
+            // Los efectos de FastTracker: del 0 a la F y luego letras. En el Amiga las octavas se cuentan dos más abajo.
+            let baja: U32 = if m.es_mod and nota > 24 and nota < 97 { 24 } else { 0 };
+            return Casilla {
+                nota: if nota == 97 { 255 } else { if nota > 97 { 0 } else { nota - baja } }, sonido: m.celdas[i + 1],
+                volumen: if v > 15 and v < 81 { dos(v - 16) } else { if v > 80 { dos(v) } else { "" } },
+                efecto: if e == 0 and n == 0 { "" } else { (if e < 16 { cifra(e) } else { letra(e - 9) }) + dos(n) },
+            };
+        }
+        return Casilla {
+            nota: if nota > 120 { if nota == 255 and not m.es_s3m { 255 } else { if nota > 252 { 254 } else { 0 } } } else { nota }, sonido: m.celdas[i + 1],
+            volumen: if v == 0 { "" } else { dos(v - 1) }, efecto: if e == 0 { "" } else { letra(e) + dos(n) },
+        };
+    }
+    for a in c.con_adlib {
+        for h in a.con_hsc {
+            let p = 1587 + compas * 1152 + fila * 18 + canal * 2;
+            let nota: U32 = bytes.u8(ref h.d, p);
+            let e: U32 = bytes.u8(ref h.d, p + 1);
+            if nota > 127 { return Casilla { nota: 0, sonido: e + 1, volumen: "", efecto: "" }; }
+            return Casilla { nota: if nota == 127 { 255 } else { nota }, sonido: 0, volumen: "", efecto: if e == 0 { "" } else { " " + dos(e) } };
+        }
+        for h in a.con_a2m {
+            if canal >= h.a.canales or fila >= h.a.filas { return vacia(); }
+            let i = ((compas * h.a.canales + canal) * h.a.filas + fila) * 6;
+            let nota: U32 = bytes.u8(ref h.a.notas, i);
+            let e: U32 = bytes.u8(ref h.a.notas, i + 2);
+            let n: U32 = bytes.u8(ref h.a.notas, i + 3);
+            return Casilla {
+                nota: if nota == 255 { 255 } else { if nota > 144 and nota < 242 { nota - 144 } else { if nota > 97 { 0 } else { nota } } },
+                sonido: bytes.u8(ref h.a.notas, i + 1), volumen: "",
+                efecto: if e == 0 and n == 0 { "" } else { (if e < 10 { cifra(e) } else { letra(e - 9) }) + dos(n) },
+            };
+        }
+        for h in a.con_pistas {
+            let hueco = compas * 9 + canal;
+            let pista: U64 = if hueco < h.compases.len() { h.compases[hueco] } else { 0 };
+            if pista == 0 or (pista - 1) * h.filas + fila >= h.quien.len() { return vacia(); }
+            let i = (pista - 1) * h.filas + fila;
+            let nota = h.quien[i] & 255;
+            let e = h.quien[i] >> 16;
+            return Casilla { nota: if nota == 127 { 255 } else { nota }, sonido: h.quien[i] >> 8 & 255, volumen: "", efecto: if e == 0 { "" } else { cifra(e) + dos(h.cuanto[i]) } };
+        }
+    }
+    vacia()
+}

@@ -1,0 +1,48 @@
+module pruebas.partitura level 1
+
+use musica.cancion
+use musica.partitura
+
+// Lee rutas por la entrada y, en cada canción que tenga partitura, la sigue dos minutos sin sonido y lee todas las casillas de
+// los compases por los que pasa. Dice cuántos compases y cuántas notas ha visto.
+
+fn main(c: Key[Console], leer: Key[FsRead]) effects { par, extern, console.print, console.read, alloc, fs.read } {
+    let mut borrador: List[F32] = [];
+    for _i in 0..4096 { borrador.push(0.0); }
+    let mut sigue = true;
+    while sigue {
+        let ruta = c.read_line().unwrap_or("");
+        if ruta == "" { sigue = false; } else {
+            let d = match leer.read_bytes(ruta) { Ok(b) => b, Err(_) => [], };
+            c.print("va " + ruta);
+            match cancion.abre(ref d, 0, 48000) {
+                None => c.print("  no se abre"),
+                Some(q) => {
+                    let mut x = q;
+                    if not partitura.hay(ref x) { c.print("  sin partitura"); } else {
+                        let canales = cancion.canales(ref x);
+                        let mut antes: U64 = 1 << 62;
+                        let mut compases: U64 = 0;
+                        let mut notas: U64 = 0;
+                        for _i in 0..2800 {
+                            cancion.avanza(mut x, mut borrador, 2048);
+                            let va = partitura.abre(partitura.ahora(ref x));
+                            if va.orden * 1048576 + va.compas != antes {
+                                antes = va.orden * 1048576 + va.compas;
+                                compases += 1;
+                                for f in 0..partitura.filas(ref x, va.compas) {
+                                    for k in 0..canales {
+                                        let q = partitura.casilla(ref x, va.compas, f, k);
+                                        if q.nota > 0 { notas += 1; }
+                                        let _n = partitura.nombre(q.nota) + partitura.dos(q.sonido);
+                                    }
+                                }
+                            }
+                        }
+                        c.print("  compases " + compases.to_text() + " notas " + notas.to_text());
+                    }
+                },
+            }
+        }
+    }
+}

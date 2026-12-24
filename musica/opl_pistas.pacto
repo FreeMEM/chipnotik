@@ -40,6 +40,8 @@ pub type Pistas {
     fijo: F64, clase: U32,
     tempo: U32, velocidad: U32,
     falta: U32, lugar: U64, fila: U64, tiembla: U32,
+    /// La fila que suena, como la junta `partitura`.
+    oye: U64,
     parada: Bool, fin: Bool,
 }
 
@@ -72,7 +74,7 @@ fn vacia() -> Pistas effects { alloc } {
     for _i in 0..64 * 13 { sonidos.push(0); }
     Pistas {
         canales: canales, sonidos: sonidos, arpegio: [], arpegio_que: [], compases: [], quien: [], cuanto: [], orden: [], vuelve: 0, filas: 64,
-        activos: 511, fijo: 50.0, clase: 0, tempo: 0, velocidad: 6, falta: 0, lugar: 0, fila: 0, tiembla: 0, parada: false, fin: false,
+        activos: 511, fijo: 50.0, clase: 0, tempo: 0, velocidad: 6, falta: 0, lugar: 0, fila: 0, tiembla: 0, oye: 0, parada: false, fin: false,
     }
 }
 
@@ -574,6 +576,7 @@ fn manda(x: mut Pistas, o: mut opl.Opl, c: U64, nota: U32) {
 
 fn lee(x: mut Pistas, o: mut opl.Opl) {
     let compas = x.orden[x.lugar];
+    x.oye = x.lugar << 40 | (compas & 1048575) << 16 | x.fila & 65535;
     let mut salta: Option[U64] = None;
     let mut a_fila: U64 = 0;
     for c in 0..9 {

@@ -1,0 +1,78 @@
+module ventana.rejilla level 1
+
+use ventana.lienzo
+use ventana.lienzo.{Lienzo}
+use ventana.estilo
+use ventana.estilo.{Letras, fondo, panel, claro, medio, tenue, realce, ambar, blanco}
+use musica.partitura
+use musica.tocador
+use musica.tocador.{Tocador}
+
+// La partitura de la canción, como en un tracker: baja fila a fila, con la que suena en el centro. En cada canal, la nota, el
+// sonido, el volumen y el efecto; si no caben, se quitan por detrás.
+
+fn alto_fila() -> I32 { 17 }
+
+/// Cuántas letras ocupa una casilla: entera, sin volumen, sin efecto o con la nota sola.
+fn letras_de(caben: I32, canales: I32) -> I32 {
+    let anchos: Array[I32, 4] = [13, 10, 6, 3];
+    for i in 0..4 { if (anchos[i] + 1) * canales <= caben { return anchos[i]; } }
+    3
+}
+
+fn campo(l: mut Lienzo, t: mut Letras, x: I32, y: I32, dice: ref Text, vacio: ref Text, color: U32) effects { extern, alloc } {
+    if dice == "" { let _v = lienzo.escribe(mut l, mut t.fija, x, y, 200, ref vacio, realce()); } else { let _d = lienzo.escribe(mut l, mut t.fija, x, y, 200, ref dice, color); }
+}
+
+/// Dibuja la partitura. `atras` son los puntos de onda que aún no han salido por los altavoces.
+pub fn pinta(l: mut Lienzo, t: mut Letras, s: ref Tocador, atras: U64, color: U32, x: I32, y: I32, an: I32, al: I32) effects { extern, alloc } {
+    let filas = (al - 26) / alto_fila();
+    if filas < 3 or an < 80 { return (); }
+    let va = partitura.abre(tocador.fila(ref s, atras));
+    let hay: I64 = partitura.filas(ref s.c, va.compas);
+    let letra = lienzo.mide(mut t.fija, ref "0000000000");
+    let caben = (an - 16) * 10 / letra - 4;
+    let canales: I32 = partitura.canales(ref s.c);
+    let cada = letras_de(caben, canales);
+    let se_ven = estilo.menor(canales, caben / (cada + 1));
+    // Los canales se reparten el ancho, sin alejarse demasiado.
+    let x1 = x + 10 + 4 * letra / 10;
+    let paso = estilo.menor((x + an - 6 - x1) / estilo.mayor(se_ven, 1), (cada + 8) * letra / 10);
+    lienzo.redonda(mut l, x, y, an, al, 8, panel(), 255);
+    lienzo.recorta(mut l, x, y, an, al);
+    // Arriba, por dónde va y los números de los canales.
+    let x0 = x + 10;
+    let compas = partitura.dos(va.compas);
+    let _f = lienzo.escribe(mut l, mut t.fija, x0, y + 16, 60, ref compas, color);
+    for c in 0..se_ven {
+        let cx = x1 + c * paso;
+        let numero = (c + 1).to_text();
+        let _n = lienzo.escribe(mut l, mut t.fija, cx, y + 16, 60, ref numero, tenue());
+    }
+    if se_ven < canales { let _m = lienzo.escribe(mut l, mut t.fija, x + an - 22, y + 16, 30, ref "+" , medio()); }
+    let centro = filas / 2;
+    let va_por: I64 = va.fila;
+    lienzo.caja(mut l, x, y + 24 + centro * alto_fila(), an, alto_fila(), realce());
+    for k in 0..filas {
+        let f: I64 = va_por + k - centro;
+        if f >= 0 and f < hay {
+            let base = y + 24 + k * alto_fila() + 13;
+            let suena = k == centro;
+            let marca = if suena { ambar() } else { if f % 4 == 0 { medio() } else { tenue() } };
+            let numero = partitura.dos(f);
+            let _n = lienzo.escribe(mut l, mut t.fija, x0, base, 60, ref numero, marca);
+            for c in 0..se_ven {
+                let cx = x1 + c * paso;
+                let q = partitura.casilla(ref s.c, va.compas, f, c);
+                let nota = if q.nota == 0 { "" } else { partitura.nombre(q.nota) };
+                let clara = if suena { blanco() } else { claro() };
+                campo(mut l, mut t, cx, base, ref nota, ref "···", clara);
+                if cada > 5 { let n = if q.sonido == 0 { "" } else { partitura.dos(q.sonido) }; campo(mut l, mut t, cx + 4 * letra / 10, base, ref n, ref "··", color); }
+                if cada > 12 { campo(mut l, mut t, cx + 7 * letra / 10, base, ref q.volumen, ref "··", medio()); }
+                if cada > 9 { campo(mut l, mut t, cx + (if cada > 12 { 10 } else { 7 }) * letra / 10, base, ref q.efecto, ref "···", ambar()); }
+            }
+        }
+    }
+    for c in 1..se_ven { lienzo.caja(mut l, x1 + c * paso - letra * 6 / 100 - 1, y, 1, al, fondo()); }
+    lienzo.entero(mut l);
+}

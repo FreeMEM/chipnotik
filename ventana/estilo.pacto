@@ -25,11 +25,13 @@ pub fn ambar() -> U32 { 4294950733 }
 /// Los títulos.
 pub fn blanco() -> U32 { 4294967295 }
 
-/// Los tres tamaños de letra de la ventana.
+/// Las letras de letra de la ventana.
 pub type Letras {
     normal: Tipo,
     negrita: Tipo,
     grande: Tipo,
+    /// Todas las letras igual de anchas, para la partitura.
+    fija: Tipo,
 }
 
 /// El mayor de los dos.
@@ -60,7 +62,7 @@ fn tipo(nombre: ref Text, px: I32) -> Result[Tipo, Text] effects { extern, alloc
 
 /// Abre las letras.
 pub fn abre_letras() -> Result[Letras, Text] effects { extern, alloc } {
-    Ok(Letras { normal: tipo(ref "Noto Sans", 14)?, negrita: tipo(ref "Noto Sans:bold", 14)?, grande: tipo(ref "Noto Sans:bold", 28)? })
+    Ok(Letras { normal: tipo(ref "Noto Sans", 14)?, negrita: tipo(ref "Noto Sans:bold", 14)?, grande: tipo(ref "Noto Sans:bold", 28)?, fija: tipo(ref "Noto Sans Mono,monospace", 12)? })
 }
 
 /// Un botón redondo, más claro con el ratón encima.

@@ -57,6 +57,8 @@ pub type A2m {
     van: U32, desde: U32, rapidez: U32, ritmo: U32, por_golpe: U32, sub: U32, fino: U32,
     volumen: U32, modo: U32,
     cuatro: U32, bateria: Bool, escala: Bool, reinicia: Bool,
+    /// La fila que suena, como la junta `partitura`.
+    oye: U64,
     acabada: Bool, muda: Bool,
 }
 
@@ -723,6 +725,7 @@ fn cambia_tablas(x: mut A2m, c: U64, h: U64) {
 
 fn toca_fila(x: mut A2m, o: mut opl.Opl) {
     let hay = x.a.canales;
+    x.oye = x.orden << 40 | x.partitura << 16 | x.fila;
     for c in 0..hay {
         for h in 0..2 {
             let i = c * 2 + h;
@@ -1146,7 +1149,7 @@ pub fn monta(d: ref List[U8], o: mut opl.Opl) -> A2m effects { alloc } {
         van: 0, desde: 0, rapidez: 6, ritmo: 50, por_golpe: if golpes < 1 { 1 } else { if golpes > 100 { 100 } else { golpes } }, sub: 0, fino: 0,
         volumen: 63, modo: (modos >> 3 & 1) << 7 | (modos >> 4 & 1) << 6 | (modos >> 6 & 1) << 5,
         cuatro: cuatro,
-        bateria: modos >> 6 & 1 == 1, escala: modos >> 7 == 1, reinicia: modos & 1 == 1, acabada: false, muda: false,
+        bateria: modos >> 6 & 1 == 1, escala: modos >> 7 == 1, reinicia: modos & 1 == 1, oye: 0, acabada: false, muda: false,
     };
     onda_de_siempre(mut x);
     for c in 0..20 {
@@ -1191,6 +1194,9 @@ pub fn paso(x: mut A2m, o: mut opl.Opl) -> Bool {
     for c in 0..x.a.canales { tablas(mut x, mut o, c); }
     x.acabada
 }
+
+/// La voz del chip que toca un canal, de 0 a 17.
+pub fn voz(x: ref A2m, c: U64) -> U64 { let n: U64 = en_voz(ref x, if c > 19 { 19 } else { c }); if n == 255 { 0 } else { if n > 255 { n - 247 } else { n } } }
 
 /// Los segundos entre dos pasos.
 pub fn espera(x: ref A2m) -> F64 { let r = x.ritmo * x.por_golpe; 1.0 / r.to_f64() }

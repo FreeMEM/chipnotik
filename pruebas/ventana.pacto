@@ -23,7 +23,11 @@ fn main(c: Key[Console], leer: Key[FsRead], escribir: Key[FsWrite], tiempo: Key[
     retro.atiende(mut a, Evento.Pulsa(Tecla.Borrar, false, false), mut t, ref leer, ref s, ref db, ref v, 1120, 720);
     retro.atiende(mut a, Evento.Pulsa(Tecla.Intro, false, false), mut t, ref leer, ref s, ref db, ref v, 1120, 720);
     // Con "salta" en la tercera línea, salta 60 segundos, pasa a la siguiente canción de dentro y vuelve 10.
-    if c.read_line().unwrap_or("") == "salta" {
+    let salta = c.read_line().unwrap_or("") == "salta";
+    // En la cuarta, el ancho de la ventana.
+    let an: I32 = c.read_line().unwrap_or("1120").parse_int().unwrap_or(1120);
+    if an >= 640 and an <= 4000 { l = lienzo.nuevo(an, 720); }
+    if salta {
         for i in 0..6 { let _i = i; retro.atiende(mut a, Evento.Pulsa(Tecla.Derecha, false, false), mut t, ref leer, ref s, ref db, ref v, 1120, 720); }
         while a.sonando[0].pos < a.sonando[0].meta { retro.alimenta(mut a, ref leer, ref s, ref db); }
         retro.atiende(mut a, Evento.Pulsa(Tecla.Izquierda, false, false), mut t, ref leer, ref s, ref db, ref v, 1120, 720);

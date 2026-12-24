@@ -2,6 +2,7 @@ module musica.tocador level 1
 
 use musica.cancion
 use musica.cancion.{Cancion}
+use musica.partitura
 use musica.vueltas
 
 // Toca una canción: lleva la cuenta del tiempo, salta a donde se le pida, no deja que el sonido se pase de fuerte y
@@ -26,6 +27,8 @@ pub type Tocador {
     meta: U64,
     canales: U64,
     trazas: List[F32],
+    /// Y la fila de la partitura en cada punto.
+    filas: List[U64],
     puntos: U64,
     /// Instantes seguidos en silencio.
     callado: U64,
@@ -57,8 +60,10 @@ pub fn nuevo_con(datos: List[U8], cual: U64, segundos: U64, salida: U32, numeros
         Some(c) => {
             let s = if segundos > 0 { segundos } else { cancion.segundos(ref datos, c.cual) };
             let n = cancion.canales(ref c);
+            let mut filas: List[U64] = [];
+            for _i in 0..recuerda() { filas.push(0); }
             Some(Tocador {
-                c: c, datos: datos, salida: salida, pos: 0, dura: s * salida, baja: false, meta: 0, canales: n, trazas: ceros(n * recuerda()), puntos: 0,
+                c: c, datos: datos, salida: salida, pos: 0, dura: s * salida, baja: false, meta: 0, canales: n, trazas: ceros(n * recuerda()), filas: filas, puntos: 0,
                 callado: 0, freno: 1.0, ganancia: 1.0, pide: 1.0, borrador: ceros(8192), trozo: ceros(16),
             })
         },
@@ -74,6 +79,7 @@ pub fn toca(t: mut Tocador, fuera: mut List[I16], n: U64) effects { extern, allo
         cancion.rellena(mut t.c, mut t.trozo, cada());
         let k = t.puntos % recuerda();
         cancion.asoma(ref t.c, mut t.trazas, k * t.canales);
+        t.filas[k] = partitura.ahora(ref t.c);
         t.puntos += 1;
         let mut pico: F32 = 0.0;
         for i in 0..cada() * 2 { let x = t.trozo[i].abs(); if x > pico { pico = x; } }
@@ -130,6 +136,12 @@ pub fn pon_dura(t: mut Tocador, ms: U64, baja: Bool) {
 pub fn acabada(t: ref Tocador) -> Bool {
     if t.dura > 0 { return t.pos >= t.dura; }
     cancion.acabada(ref t.c) or t.callado > t.salida * 4
+}
+
+/// La fila de la partitura que sonó hace `hace` puntos, como la junta `partitura`.
+pub fn fila(t: ref Tocador, hace: U64) -> U64 {
+    if hace >= t.puntos or hace >= recuerda() { return partitura.ahora(ref t.c); }
+    t.filas[(t.puntos - 1 - hace) % recuerda()]
 }
 
 /// El punto de la onda de un canal que sonó hace `hace` puntos.

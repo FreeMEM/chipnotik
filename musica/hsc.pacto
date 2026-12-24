@@ -30,6 +30,8 @@ pub type Hsc {
     /// Las tres últimas voces son percusión.
     percusion: Bool,
     tambores: U32,
+    /// La fila que suena, como la junta `partitura`.
+    oye: U64,
     visto: List[Bool],
     fin: Bool,
 }
@@ -60,7 +62,7 @@ pub fn monta(d: ref List[U8], o: mut opl.Opl) -> Hsc effects { alloc } {
     for i in 0..9 { let _i = i; canales.push(Canal { ins: 0, paso: 0, desvio: 0, alto: 0 }); }
     let mut visto: List[Bool] = [];
     for i in 0..51 * 64 { let _i = i; visto.push(false); }
-    let mut h = Hsc { d: d.copy(), canales: canales, orden: 0, fila: 0, velocidad: 2, falta: 1, entra: 0, percusion: false, tambores: 0, visto: visto, fin: false };
+    let mut h = Hsc { d: d.copy(), canales: canales, orden: 0, fila: 0, velocidad: 2, falta: 1, entra: 0, percusion: false, tambores: 0, oye: 0, visto: visto, fin: false };
     for i in 0..9 { instrumento(mut h, i, i, mut o); }
     h
 }
@@ -171,6 +173,7 @@ pub fn paso(h: mut Hsc, o: mut opl.Opl) -> Bool requires h.canales.len() == 9 "h
     let aqui = (h.orden % 51) * 64 + h.fila % 64;
     if h.visto[aqui] { h.fin = true; }
     h.visto[aqui] = true;
+    h.oye = h.orden % 51 << 40 | compas << 16 | h.fila % 64;
     let mut corta = false;
     for i in 0..9 {
         let p = 1587 + compas * 1152 + (h.fila % 64) * 18 + i * 2;

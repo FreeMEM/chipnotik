@@ -40,6 +40,7 @@ Lee los ficheros de esa carpeta y escribe uno, `coleccion.db`, con tus favoritas
 | Control + F | favorita |
 | Control + L | tus listas |
 | Control + S, R, G | al azar, repetir, todas igual de fuerte |
+| Control + P | enseñar o quitar los patrones, como en un tracker (canciones hechas con uno) |
 | F11, Control + Q | pantalla completa, salir |
 
 También obedece a las teclas multimedia del escritorio.

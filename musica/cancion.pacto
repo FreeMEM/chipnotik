@@ -66,6 +66,7 @@ use musica.sam
 use musica.pokeynoise
 use musica.sap
 use musica.midi
+use musica.a2m
 use musica.adlib
 use musica.tfmx
 use musica.ahx
@@ -2270,7 +2271,7 @@ pub fn canales(c: ref Cancion) -> U64 {
     if c.modulo.len() > 0 { return c.modulo[0].canales; }
     if c.con_sap.len() > 0 { return c.con_sap[0].bus.pokeys.len() * 4; }
     if c.con_midi.len() > 0 { return c.con_midi[0].canales.len(); }
-    if c.con_adlib.len() > 0 { return 9; }
+    for a in c.con_adlib { for x in a.con_a2m { return x.a.canales; } return 9; }
     if c.con_sam.len() > 0 { return 6; }
     if c.con_kss.len() > 0 { return if c.con_kss[0].pac.len() + c.con_kss[0].audio.len() > 0 { 12 } else { 8 }; }
     if c.con_juego.len() > 0 or c.con_ahx.len() > 0 or c.con_fc.len() > 0 or c.con_bp.len() > 0 or c.con_puma.len() > 0 or c.con_jam.len() > 0 or c.con_sid2.len() > 0 or c.con_sonix.len() > 0 or c.con_sjs.len() > 0 or c.con_zound.len() > 0 or c.con_escultura.len() > 0 or c.con_verswyvelen.len() > 0 or c.con_shields.len() > 0 or c.con_fashion.len() > 0 or c.con_ems.len() > 0 or c.con_speedy.len() > 0 or c.con_gluemon.len() > 0 or c.con_dream.len() > 0 or c.con_robotham.len() > 0 or c.con_aprosys.len() > 0 or c.con_page.len() > 0 or c.con_digisonix.len() > 0 or c.con_silmarils.len() > 0 or c.con_enlight.len() > 0 or c.con_synthpack.len() > 0 or c.con_maximo.len() > 0 or c.con_lowe.len() > 0 or c.con_pap.len() > 0 or c.con_info.len() > 0 or c.con_quadra.len() > 0 or c.con_dss.len() > 0 { return 4; }
@@ -2449,7 +2450,7 @@ pub fn asoma(c: ref Cancion, sale: mut List[F32], donde: U64) effects { extern }
     for a in c.con_fc { for i in 0..4 { sale[donde + i] = a.voces[i].chip.ve; } }
     for a in c.con_bp { for i in 0..4 { sale[donde + i] = a.voces[i].chip.ve; } }
     for a in c.con_ahx { for i in 0..4 { sale[donde + i] = a.voces[i].ve; } }
-    for a in c.con_adlib { for i in 0..9 { sale[donde + i] = a.chip.ve[i]; } }
+    for a in c.con_adlib { for i in 0..cuantos { let v = if a.con_a2m.len() > 0 { a2m.voz(ref a.con_a2m[0], i) } else { i }; if v < 18 { sale[donde + i] = a.chip.ve[v]; } } }
     for m in c.con_c64 { for i in 0..3 { sale[donde + i] = m.bus.sid.ve[i]; } }
     for p in c.con_midi { for i in 0..cuantos { sale[donde + i] = sinte.asoma(ref p.s, p.canales[i]) * 4.0; } }
     for m in c.con_sap { for i in 0..cuantos { sale[donde + i] = m.bus.pokeys[i / 4].ve[i % 4]; } }
