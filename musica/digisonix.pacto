@@ -1,0 +1,186 @@
+module musica.digisonix level 1
+
+use comun.bytes
+use maquinas.paula
+
+// Digital Sonix & Chrome, de Amiga ("Dragon's Breath"): cuatro columnas de números de sonido, una por voz, que se leen por tramos. Cada
+// sonido trae ya su tono, su volumen y cuántas veces repite su vuelta. Un fichero puede llevar varias canciones.
+//
+// Las reglas salen de nuade (licencia MIT), leído como documentación.
+
+pub type Voz {
+    chip: paula.Voz,
+    /// Las vueltas que le quedan al sonido, y cuántas veces había acabado la voz cuando se miró.
+    quedan: U64,
+    vistas: U64,
+    vuelve: U64,
+    vuelta: U64,
+}
+
+pub type Digisonix {
+    d: List[U8],
+    lineas: U64,
+    altura: U64,
+    fichas: U64,
+    sonidos: U64,
+    primero: U64,
+    tramo: U64,
+    linea: U64,
+    fila: U64,
+    repite: U64,
+    lento: U32,
+    cuenta: U32,
+    voces: List[Voz],
+    salida: F64,
+    falta: F64,
+    acabada: Bool,
+}
+
+fn uno(d: ref List[U8], p: U64) -> U64 { let n: U64 = bytes.u8(ref d, p); n }
+fn dos(d: ref List[U8], p: U64) -> U64 { let n: U64 = bytes.u16b(ref d, p); n }
+fn cuatro(d: ref List[U8], p: U64) -> U64 { let n: U64 = bytes.u32b(ref d, p); n }
+
+/// ¿Es de Digital Sonix & Chrome?
+pub fn es(d: ref List[U8]) -> Bool {
+    let largo = d.len();
+    if largo < 60 or largo > 4000000 { return false; }
+    let sonidos = uno(ref d, 2);
+    let tramos = uno(ref d, 3);
+    let mide = cuatro(ref d, 4);
+    let altura = cuatro(ref d, 8);
+    let prisa = dos(ref d, 0);
+    if prisa == 0 or prisa > 3000 or sonidos == 0 or tramos < 2 or mide == 0 or mide & 1 == 1 or mide > 524288 { return false; }
+    if altura == 0 or altura > 131072 { return false; }
+    for i in 0..tramos - 1 { let n = cuatro(ref d, 12 + i * 6); if n > 131072 or n & 1 == 1 { return false; } }
+    let ultimo = 12 + (tramos - 1) * 6;
+    if cuatro(ref d, ultimo) != 0 or dos(ref d, ultimo + 4) != 0 { return false; }
+    let fichas = ultimo + 6 + altura * 4;
+    if fichas + sonidos * 18 >= largo { return false; }
+    let mut acaba: U64 = 0;
+    for i in 0..sonidos {
+        let n = cuatro(ref d, fichas + i * 18 + 2);
+        let en = cuatro(ref d, fichas + i * 18 + 12);
+        if n == 0 or n > mide or en > mide { return false; }
+        acaba = en + n;
+    }
+    acaba == mide
+}
+
+/// Las canciones que lleva: cada una acaba en un tramo sin repeticiones. Las vacías no cuentan.
+pub fn canciones(d: ref List[U8]) -> List[U64] effects { alloc } {
+    let mut r: List[U64] = [];
+    let mut n: U64 = 0;
+    let mut algo = false;
+    for i in 0..uno(ref d, 3) {
+        if uno(ref d, 16 + i * 6) == 0 {
+            if algo { r.push(n); }
+            n += 1;
+            algo = false;
+        } else { algo = true; }
+    }
+    r
+}
+
+/// Prepara una de sus canciones para sonar a `salida` instantes por segundo.
+pub fn monta(d: ref List[U8], cual: U64, salida: U32) -> Option[Digisonix] effects { alloc } {
+    if not es(ref d) { return None; }
+    let tramos = uno(ref d, 3);
+    let mut primero: U64 = 0;
+    let mut pasadas: U64 = 0;
+    for i in 0..tramos { if pasadas < cual and uno(ref d, 16 + i * 6) == 0 { pasadas += 1; primero = i + 1; } }
+    if pasadas < cual or primero >= tramos { return None; }
+    let altura = cuatro(ref d, 8);
+    let lineas = 12 + tramos * 6;
+    let mut voces: List[Voz] = [];
+    for _i in 0..4 { voces.push(Voz { chip: paula.nueva(), quedan: 0, vistas: 0, vuelve: 0, vuelta: 0 }); }
+    let prisa = dos(ref d, 0);
+    let lento = (prisa / 2 + 1500) / prisa & 255;
+    Some(Digisonix {
+        d: d.copy(), lineas: lineas, altura: altura, fichas: lineas + altura * 4, sonidos: uno(ref d, 2), primero: primero, tramo: primero,
+        linea: cuatro(ref d, 12 + primero * 6), fila: 0, repite: uno(ref d, 16 + primero * 6), lento: if lento == 0 { 1 } else { lento }, cuenta: 1,
+        voces: voces, salida: salida.to_f64(), falta: 0.0, acabada: uno(ref d, 16 + primero * 6) == 0,
+    })
+}
+
+/// Lo que el chip coge al acabar un trozo: otra vuelta, o nada tras la última.
+fn siguiente(v: mut Voz) {
+    if v.quedan == 0 { return (); }
+    v.quedan -= 1;
+    v.chip.luego = v.vuelve;
+    v.chip.luego_largo = if v.quedan == 0 { 0 } else { v.vuelta };
+}
+
+fn suena(x: mut Digisonix, i: U64, cual: U64) requires i < x.voces.len() "la voz existe" {
+    paula.apaga(mut x.voces[i].chip);
+    if cual >= x.sonidos { return (); }
+    let p = x.fichas + cual * 18;
+    let largo = cuatro(ref x.d, p + 2);
+    let vuelve = cuatro(ref x.d, p + 6);
+    let veces = dos(ref x.d, p + 10);
+    let en = x.fichas + x.sonidos * 18 + cuatro(ref x.d, p + 12);
+    let fuerza: I32 = uno(ref x.d, p + 16) & 127;
+    x.voces[i].chip.volumen = if fuerza > 64 { 64 } else { fuerza };
+    x.voces[i].chip.periodo = dos(ref x.d, p);
+    x.voces[i].chip.luego = en;
+    x.voces[i].chip.luego_largo = largo / 2 * 2;
+    paula.enciende(mut x.voces[i].chip);
+    x.voces[i].vuelve = en + vuelve;
+    x.voces[i].vuelta = if vuelve < largo { (largo - vuelve) / 2 * 2 } else { 0 };
+    x.voces[i].quedan = if x.voces[i].vuelta == 0 { 1 } else { veces + 1 };
+    x.voces[i].vistas = x.voces[i].chip.vueltas;
+    siguiente(mut x.voces[i]);
+}
+
+fn coge_tramo(x: mut Digisonix) {
+    x.linea = cuatro(ref x.d, 12 + x.tramo * 6);
+    x.repite = uno(ref x.d, 16 + x.tramo * 6);
+}
+
+fn fila(x: mut Digisonix) {
+    for i in 0..x.voces.len() {
+        let en = x.linea + i * x.altura;
+        let cual: U64 = if en < x.altura * 4 { uno(ref x.d, x.lineas + en) } else { 255 };
+        if cual != 255 { suena(mut x, i, cual); }
+    }
+    x.linea += 1;
+    x.fila += 1;
+    // La cuenta de filas es de un byte: cero son 256.
+    if x.fila & 255 != uno(ref x.d, 17 + x.tramo * 6) { return (); }
+    x.fila = 0;
+    if x.repite > 1 { x.repite -= 1; x.linea = cuatro(ref x.d, 12 + x.tramo * 6); return (); }
+    x.tramo += 1;
+    if uno(ref x.d, 16 + x.tramo * 6) == 0 { x.tramo = x.primero; x.acabada = true; }
+    coge_tramo(mut x);
+}
+
+fn paso(x: mut Digisonix) {
+    x.falta += x.salida / 50.0;
+    for i in 0..x.voces.len() {
+        while x.voces[i].vistas < x.voces[i].chip.vueltas { x.voces[i].vistas += 1; siguiente(mut x.voces[i]); }
+    }
+    x.cuenta -= 1;
+    if x.cuenta == 0 { x.cuenta = x.lento; fila(mut x); }
+}
+
+/// Suma `n` instantes de música a `sale`.
+pub fn rellena(x: mut Digisonix, sale: mut List[F32], n: U64) requires sale.len() >= n * 2 "dos números por instante" {
+    let mut hecho: U64 = 0;
+    while hecho < n {
+        while x.falta < 1.0 { paso(mut x); }
+        let mut k: U64 = x.falta.to_i64();
+        if k > n - hecho { k = n - hecho; }
+        x.falta -= k.to_f64();
+        for i in 0..x.voces.len() {
+            let izquierda = i == 0 or i == 3;
+            paula.mezcla(mut x.voces[i].chip, ref x.d, mut sale, hecho, k, if izquierda { 1.0 } else { 0.4 }, if izquierda { 0.4 } else { 1.0 }, x.salida);
+        }
+        hecho += k;
+    }
+}
+
+/// Los instantes que dura, o `tope` si no acaba antes. La deja en su final.
+pub fn dura(x: mut Digisonix, tope: U64) -> U64 {
+    let mut n = 0.0;
+    while not x.acabada and n < tope.to_f64() { x.falta = 0.0; paso(mut x); n += x.falta; }
+    n.to_i64()
+}
