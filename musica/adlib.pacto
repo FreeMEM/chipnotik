@@ -5,6 +5,7 @@ use maquinas.opl
 use musica.cmf
 use musica.d00
 use musica.hsc
+use musica.a2m
 use musica.imuse
 use musica.loudness
 use musica.opl_breves
@@ -32,14 +33,15 @@ pub type Tocada {
     con_breve: List[opl_breves.Breve],
     con_rol: List[rol.Rol],
     con_imuse: List[imuse.Imuse],
+    con_a2m: List[a2m.A2m],
     ritmo: F64,
     salida: F64,
     queda: F64,
     acabada: Bool,
 }
 
-/// ¿Es un D00, un RAD, un RAW de RdosPlay, un CMF, un IMF, un DRO, un Loudness, un RIX, un BAM, un MKJ, un KSM, un ROL, uno de LucasArts o de un tracker de AdLib? Los HSC no llevan marca: se miran aparte, cuando no es nada más.
-pub fn es(d: ref List[U8]) -> Bool effects { alloc } { d00.es(ref d) or rad.es(ref d) or opl_crudo.es(ref d) or cmf.es(ref d) or opl_juegos.es(ref d) or loudness.es(ref d) or rix.es(ref d) or opl_pistas.es(ref d) or opl_breves.es(ref d) or rol.es(ref d) or imuse.es(ref d) }
+/// ¿Es un D00, un RAD, un RAW de RdosPlay, un CMF, un IMF, un DRO, un Loudness, un RIX, un BAM, un MKJ, un KSM, un ROL, uno de LucasArts, un A2M o de un tracker de AdLib? Los HSC no llevan marca: se miran aparte, cuando no es nada más.
+pub fn es(d: ref List[U8]) -> Bool effects { alloc } { d00.es(ref d) or rad.es(ref d) or opl_crudo.es(ref d) or cmf.es(ref d) or opl_juegos.es(ref d) or loudness.es(ref d) or rix.es(ref d) or opl_pistas.es(ref d) or opl_breves.es(ref d) or rol.es(ref d) or imuse.es(ref d) or a2m.es(ref d) }
 
 /// Cómo se llama su formato.
 pub fn formato(d: ref List[U8]) -> Text effects { alloc } {
@@ -53,6 +55,7 @@ pub fn formato(d: ref List[U8]) -> Text effects { alloc } {
     if opl_breves.es(ref d) { return opl_breves.formato(ref d); }
     if rol.es(ref d) { return "Visual Composer"; }
     if imuse.es(ref d) { return "LucasArts"; }
+    if a2m.es(ref d) { return "AdLib Tracker 2"; }
     if cmf.es(ref d) { "CMF" } else { "HSC" }
 }
 
@@ -61,7 +64,7 @@ pub fn monta(d: ref List[U8], cual: U64, salida: U32) -> Tocada effects { alloc 
     let mut o = opl.nuevo(salida);
     // Deja usar las cuatro formas de onda.
     opl.escribe(mut o, 1, 32);
-    let mut t = Tocada { chip: o, con_d00: [], con_rad: [], con_hsc: [], con_crudo: [], con_cmf: [], con_lista: [], con_loud: [], con_rix: [], con_pistas: [], con_breve: [], con_rol: [], con_imuse: [], ritmo: 50.0, salida: salida.to_f64(), queda: 0.0, acabada: false };
+    let mut t = Tocada { chip: o, con_d00: [], con_rad: [], con_hsc: [], con_crudo: [], con_cmf: [], con_lista: [], con_loud: [], con_rix: [], con_pistas: [], con_breve: [], con_rol: [], con_imuse: [], con_a2m: [], ritmo: 50.0, salida: salida.to_f64(), queda: 0.0, acabada: false };
     if d00.es(ref d) {
         t.ritmo = d00.ritmo(ref d);
         t.con_d00.push(d00.monta(ref d, cual));
@@ -77,6 +80,11 @@ pub fn monta(d: ref List[U8], cual: U64, salida: U32) -> Tocada effects { alloc 
         t.ritmo = loudness.ritmo(ref d);
         let l = loudness.monta(ref d, mut t.chip);
         t.con_loud.push(l);
+        return t;
+    }
+    if a2m.es(ref d) {
+        let m = a2m.monta(ref d, mut t.chip);
+        t.con_a2m.push(m);
         return t;
     }
     if imuse.es(ref d) {
@@ -122,6 +130,7 @@ fn paso(t: mut Tocada) -> F64 {
     if t.con_cmf.len() > 0 { fin = cmf.paso(mut t.con_cmf[0], mut t.chip); segundos = t.con_cmf[0].espera; }
     if t.con_loud.len() > 0 { fin = loudness.paso(mut t.con_loud[0], mut t.chip); }
     if t.con_imuse.len() > 0 { fin = imuse.paso(mut t.con_imuse[0], mut t.chip); }
+    if t.con_a2m.len() > 0 { segundos = a2m.espera(ref t.con_a2m[0]); fin = a2m.paso(mut t.con_a2m[0], mut t.chip); }
     if t.con_rol.len() > 0 { fin = rol.paso(mut t.con_rol[0], mut t.chip); segundos = rol.espera(ref t.con_rol[0]); }
     if t.con_breve.len() > 0 { fin = opl_breves.paso(mut t.con_breve[0], mut t.chip); }
     if t.con_pistas.len() > 0 { fin = opl_pistas.paso(mut t.con_pistas[0], mut t.chip); segundos = opl_pistas.espera(ref t.con_pistas[0]); }
@@ -167,6 +176,7 @@ pub fn dice(d: ref List[U8], que: U32) -> Text effects { alloc } {
     }
     if cmf.es(ref d) { return cmf.dice(ref d, que); }
     if opl_juegos.es(ref d) { return opl_juegos.dice(ref d, que); }
+    if a2m.es(ref d) { return a2m.dice(ref d, que); }
     if opl_pistas.es(ref d) { return opl_pistas.dice(ref d, que); }
     if que != 2 { return ""; }
     if rad.es(ref d) { return rad.nota(ref d); }

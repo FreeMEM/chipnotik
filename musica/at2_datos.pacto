@@ -273,6 +273,13 @@ pub fn es(d: ref List[U8]) -> Bool {
     v == 1 or v == 4 or v == 5 or v > 7 and v < 15
 }
 
+/// Los primeros `n` números de sus ajustes: los nombres van delante.
+pub fn ajustes(d: ref List[U8], n: U64) -> List[U8] effects { alloc } {
+    let version: U32 = bytes.u8(ref d, 14);
+    let largo: U64 = if version > 8 { bytes.u32(ref d, 16) } else { bytes.u16(ref d, 16) };
+    abre(ref d, version, if version > 8 { 84 } else { if version < 5 { 26 } else { 34 } }, largo, n)
+}
+
 /// La abre entera.
 pub fn lee(d: ref List[U8]) -> Datos effects { alloc } {
     let version: U32 = bytes.u8(ref d, 14);

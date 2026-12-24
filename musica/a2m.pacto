@@ -1,0 +1,1206 @@
+module musica.a2m level 1
+
+use comun.bytes
+use comun.mates
+use maquinas.opl
+use musica.at2_datos
+
+// AdLib Tracker 2, de Stanislav Baranec: hasta veinte canales sobre el OPL3, con sonidos de cuatro ondas, batería, dos efectos por
+// nota y, desde la versión 9, tablas que cambian el sonido, la nota y la afinación mientras suena. Las reglas salen de leer, como
+// documentación, el lector de AdPlug.
+//
+// Los volúmenes van al revés, como en el chip: 0 es lo más fuerte y 63 es silencio. 255 quiere decir "este no se toca".
+
+/// Uno de los dos efectos de un canal.
+type Efecto {
+    /// El de la fila, el que está en marcha, el de antes y el que manda otro canal.
+    fila: U32, fila_n: U32, que: U32, n: U32, antes: U32, antes_n: U32, manda: U32, manda_n: U32,
+    resbala: U32,
+    arpegio: U32, arpegio_nota: U32, arpegio_1: U32, arpegio_2: U32,
+    meta: U32, prisa: U32,
+    vibra: U32, vibra_prisa: U32, vibra_hondo: U32, vibra_fino: Bool,
+    tiembla: U32, tiembla_prisa: U32, tiembla_hondo: U32, tiembla_fino: Bool,
+    repite: U32,
+    corta: I32, corta_una: U32, corta_otra: U32,
+}
+
+type Canal {
+    /// Los once números de su sonido, como van al chip.
+    fm: Array[U32, 11],
+    /// Su frecuencia; con 8192, la nota está pulsada.
+    hz: U32, hz_guardada: U32,
+    /// El sonido que tiene puesto y el último que se pidió.
+    sonido: U32, pedido: U32, nota: U32,
+    fila_nota: U32, fila_sonido: U32,
+    vacio: Bool, lado: U32, lado_fijo: Bool, fuerza_fija: Bool, tope_fijo: Bool, fuerza_de_cuatro: Bool, como_baja: U32,
+    afina: I32, retraso: U32, corte: U32, porta_nueva: Bool, macro_sigue: Bool, vuelta: U64,
+    una: U32, otra: U32,
+    // Las tres tablas de su sonido: por dónde va cada una.
+    m: U32, m_dura: U32, m_sonido: U32,
+    arp: U32, arp_cuenta: U32, arp_tabla: U32, arp_nota: U32,
+    vib: U32, vib_cuenta: U32, vib_tabla: U32, vib_hz: U32, vib_espera: U32, vib_quieto: Bool,
+}
+
+/// Dos canales que tocan juntos un sonido de cuatro ondas.
+type Cuatro { hay: Bool, uno: U64, dos: U64, son_1: U32, son_2: U32, como: U32 }
+
+pub type A2m {
+    a: at2_datos.Datos,
+    canales: List[Canal], efectos: List[Efecto],
+    /// Las vueltas que le quedan a cada fila de cada canal; 255 si no se ha pasado por ella.
+    vueltas: List[U32],
+    ondas: Array[U32, 256], ondas_n: U32, ondas_prisa: U32,
+    orden: U64, partitura: U64, fila: U64,
+    /// Adónde se salta al acabar la fila: 1 a otra fila, 2 atrás en esta partitura y 3 a otro sitio del orden.
+    salto: U32, salto_a: U64,
+    pausa: Bool, pausa_n: U32,
+    van: U32, desde: U32, rapidez: U32, ritmo: U32, por_golpe: U32, sub: U32, fino: U32,
+    volumen: U32, modo: U32,
+    cuatro: U32, bateria: Bool, escala: Bool, reinicia: Bool,
+    acabada: Bool, muda: Bool,
+}
+
+// Lo que dice el fichero.
+
+fn nueva(x: ref A2m) -> Bool { x.a.version > 8 }
+
+fn ajuste(x: ref A2m, i: U64) -> U32 { bytes.u8(ref x.a.ajustes, i) }
+
+fn en_orden(x: ref A2m, i: U64) -> U32 { if i > 127 { 128 } else { ajuste(ref x, i + (if nueva(ref x) { 1124381 } else { 11586 })) } }
+
+/// El número `i` del sonido `s`, del 1 en adelante.
+fn del_sonido(x: ref A2m, s: U32, i: U64) -> U32 {
+    let n: U64 = s;
+    if n == 0 { return 0; }
+    if nueva(ref x) { return ajuste(ref x, 11051 + (n - 1) * 14 + i); }
+    if n > 250 or i > 12 { 0 } else { ajuste(ref x, 8336 + (n - 1) * 13 + i) }
+}
+
+fn sin_sonido(x: ref A2m, s: U32) -> Bool { for i in 0..14 { if del_sonido(ref x, s, i) != 0 { return false; } } true }
+
+fn con_signo(v: U32) -> I32 { let n: I32 = v; if n > 127 { n - 256 } else { n } }
+
+/// Lo desafinado que está un sonido.
+fn afinado(x: ref A2m, s: U32) -> I32 { con_signo(del_sonido(ref x, s, 12)) }
+
+/// La tabla de un sonido, y las de arpegio y vibrato.
+fn de_tabla(x: ref A2m, s: U32, i: U64) -> U32 { let n: U64 = s; if n == 0 or not nueva(ref x) { 0 } else { ajuste(ref x, 14621 + (n - 1) * 3831 + i) } }
+
+fn de_arpegio(x: ref A2m, t: U32, i: U64) -> U32 { let n: U64 = t; if n == 0 or not nueva(ref x) { 0 } else { ajuste(ref x, 991526 + (n - 1) * 521 + i) } }
+
+fn de_vibrato(x: ref A2m, t: U32, i: U64) -> U32 { de_arpegio(ref x, t, i + 260) }
+
+fn quitada(x: ref A2m, s: U32, i: U64) -> Bool { let n: U64 = s; n > 0 and nueva(ref x) and ajuste(ref x, 1130042 + (n - 1) * 28 + i) & 1 == 1 }
+
+// Dónde está cada canal en el chip.
+
+fn en_voz(x: ref A2m, c: U64) -> U32 {
+    let sin: Array[U32, 20] = [3, 0, 4, 1, 5, 2, 6, 7, 8, 259, 256, 260, 257, 261, 258, 262, 263, 264, 255, 255];
+    let con: Array[U32, 20] = [3, 0, 4, 1, 5, 2, 262, 263, 264, 259, 256, 260, 257, 261, 258, 6, 7, 8, 8, 7];
+    if x.bateria { con[c] } else { sin[c] }
+}
+
+fn en_una(x: ref A2m, c: U64) -> U32 {
+    let sin: Array[U32, 20] = [8, 0, 9, 1, 10, 2, 16, 17, 18, 264, 256, 265, 257, 266, 258, 272, 273, 274, 255, 255];
+    let con: Array[U32, 20] = [8, 0, 9, 1, 10, 2, 272, 273, 274, 264, 256, 265, 257, 266, 258, 16, 20, 18, 21, 17];
+    if x.bateria { con[c] } else { sin[c] }
+}
+
+fn en_otra(x: ref A2m, c: U64) -> U32 {
+    let sin: Array[U32, 20] = [11, 3, 12, 4, 13, 5, 19, 20, 21, 267, 259, 268, 260, 269, 261, 275, 276, 277, 255, 255];
+    let con: Array[U32, 20] = [11, 3, 12, 4, 13, 5, 275, 276, 277, 267, 259, 268, 260, 269, 261, 19, 255, 255, 255, 255];
+    if x.bateria { con[c] } else { sin[c] }
+}
+
+fn manda(o: mut opl.Opl, base: U32, sitio: U32, v: U32) { if sitio != 255 { opl.escribe(mut o, base + sitio, v & 255); } }
+
+/// 0 si el canal va solo; 1 y 2, el primero y el segundo de una pareja de cuatro ondas.
+fn pareja(x: ref A2m, c: U64) -> U32 {
+    if c > 14 or c > 5 and c < 9 { return 0; }
+    let k = if c < 6 { c } else { c - 3 };
+    if x.cuatro >> (k / 2) & 1 == 0 { 0 } else { k % 2 + 1 }
+}
+
+// Las notas.
+
+/// La frecuencia de una nota, del 1 al 96. Las demás dan la más aguda.
+fn tono(n: U32) -> U32 {
+    let doce: Array[U32, 12] = [343, 363, 385, 408, 432, 458, 485, 514, 544, 577, 611, 647];
+    if n == 0 or n > 96 { 7854 } else { (n - 1) / 12 << 10 | doce[(n - 1) % 12] }
+}
+
+fn suma(f: U32, d: I32) -> U32 { let v: I32 = f; let n = v + d; if n < 0 { n + 65536 } else { n & 65535 } }
+
+fn nota_de(x: ref A2m, n: U32, s: U32) -> U32 { suma(tono(n), afinado(ref x, s)) }
+
+fn es_nota(n: U32) -> Bool { n > 0 and n < 98 }
+
+fn mas_agudo(f: U32, cuanto: U32) -> U32 {
+    let mut octava = f >> 10 & 7;
+    let mut n = (f & 1023) + cuanto;
+    if n >= 686 { if octava == 7 { n = 686; } else { octava += 1; n -= 344; } }
+    (octava << 10) + n & 65535
+}
+
+fn mas_grave(f: U32, cuanto: U32) -> U32 {
+    let mut octava = f >> 10 & 7;
+    let mut n = (f & 1023) + 65536 - (cuanto & 65535) & 65535;
+    if n <= 342 { if octava == 0 { n = 342; } else { octava -= 1; n += 344; } }
+    (octava << 10) + n & 65535
+}
+
+fn pon_hz(x: mut A2m, o: mut opl.Opl, canal: U64, f: U32) {
+    let mut c = canal;
+    if pareja(ref x, c) == 1 { x.canales[c + 1].hz = x.canales[c].hz; c += 1; }
+    let v = x.canales[c].hz & 57344 | f & 8191;
+    x.canales[c].hz = v;
+    let n = en_voz(ref x, c);
+    manda(mut o, 160, n, v);
+    manda(mut o, 176, n, v >> 8);
+    if pareja(ref x, c) == 2 { x.canales[c - 1].hz = v; }
+}
+
+fn vibrato_desde(x: mut A2m, c: U64, f: U32) {
+    x.canales[c].vib_cuenta = 1;
+    x.canales[c].vib = 0;
+    x.canales[c].vib_hz = f;
+    x.canales[c].vib_quieto = false;
+}
+
+/// Cambia la nota que suena, y su vibrato empieza de nuevo.
+fn cambia_hz(x: mut A2m, o: mut opl.Opl, c: U64, f: U32) {
+    pon_hz(mut x, mut o, c, f);
+    let p = pareja(ref x, c);
+    if p == 1 { vibrato_desde(mut x, c + 1, f); }
+    if p == 2 { vibrato_desde(mut x, c - 1, f); }
+    vibrato_desde(mut x, c, f);
+}
+
+fn levanta(x: ref A2m, o: mut opl.Opl, c: U64) { manda(mut o, 176, en_voz(ref x, if pareja(ref x, c) == 1 { c + 1 } else { c }), 0); }
+
+fn suelta(x: mut A2m, o: mut opl.Opl, c: U64) {
+    let f = x.canales[c].hz & 57343;
+    x.canales[c].hz = f;
+    cambia_hz(mut x, mut o, c, f);
+    x.canales[c].nota = x.canales[c].nota | 128;
+}
+
+/// Calla un sonido que no se apaga solo.
+fn calla(x: mut A2m, o: mut opl.Opl, c: U64) {
+    let a = en_una(ref x, c);
+    let b = en_otra(ref x, c);
+    manda(mut o, 64, a, 63);
+    manda(mut o, 64, b, 63);
+    for i in 4..10 { x.canales[c].fm[i] = 0; }
+    levanta(ref x, mut o, c);
+    manda(mut o, 96, a, 255);
+    manda(mut o, 96, b, 255);
+    manda(mut o, 128, a, 255);
+    manda(mut o, 128, b, 255);
+    suelta(mut x, mut o, c);
+    x.canales[c].pedido = 0;
+    x.canales[c].vacio = true;
+}
+
+// Los volúmenes.
+
+fn junta(v: U32, con: U32) -> U32 { let a = if v > 63 { 63 } else { v }; let b = if con > 63 { 63 } else { con }; 63 - ((63 - a) * (63 - b) + 31) / 63 }
+
+fn fuerza_una(x: mut A2m, o: mut opl.Opl, c: U64, v: U32, escala: Bool, entera: Bool) {
+    let mut n = v & 63;
+    let alto = x.canales[c].fm[2] & 192;
+    x.canales[c].fm[2] = alto | n;
+    if entera {
+        if escala { n = junta(del_sonido(ref x, x.canales[c].sonido, 2) & 63, n); }
+        n = junta(n, 63 - x.volumen);
+    }
+    manda(mut o, 64, en_una(ref x, c), n | alto);
+    x.canales[c].una = 63 - n;
+}
+
+fn fuerza_otra(x: mut A2m, o: mut opl.Opl, c: U64, v: U32, escala: Bool) {
+    let mut n = v & 63;
+    let alto = x.canales[c].fm[3] & 192;
+    x.canales[c].fm[3] = alto | n;
+    if escala { n = junta(del_sonido(ref x, x.canales[c].sonido, 3) & 63, n); }
+    n = junta(n, 63 - x.volumen);
+    manda(mut o, 64, en_otra(ref x, c), n | alto);
+    x.canales[c].otra = 63 - n;
+}
+
+/// ¿Suenan las dos ondas del sonido que tiene puesto, o la primera solo cambia a la segunda?
+fn suma_ondas(x: ref A2m, c: U64) -> Bool { del_sonido(ref x, x.canales[c].sonido, 10) & 1 == 1 }
+
+fn de_bateria(x: ref A2m, c: U64) -> Bool { x.bateria and c > 15 }
+
+/// Pone el volumen de las dos ondas; 255 deja la que sea como está.
+fn fuerza(x: mut A2m, o: mut opl.Opl, c: U64, una: U32, otra: U32) {
+    let escala = x.escala;
+    if una != 255 { let entera = suma_ondas(ref x, c) or de_bateria(ref x, c); fuerza_una(mut x, mut o, c, una, escala, entera); }
+    if otra != 255 { fuerza_otra(mut x, mut o, c, otra, escala); }
+}
+
+fn cuatro(x: ref A2m, c: U64) -> Cuatro {
+    let p = pareja(ref x, c);
+    if p == 0 { return Cuatro { hay: false, uno: 0, dos: 0, son_1: 0, son_2: 0, como: 0 }; }
+    let uno = if p == 1 { c } else { c - 1 };
+    let a = if x.canales[uno].pedido == 0 { x.canales[uno].sonido } else { x.canales[uno].pedido };
+    let b = if x.canales[uno + 1].pedido == 0 { x.canales[uno + 1].sonido } else { x.canales[uno + 1].pedido };
+    let como = (del_sonido(ref x, a, 10) & 1) << 1 | del_sonido(ref x, b, 10) & 1;
+    Cuatro { hay: a > 0 and b > 0 and x.canales[c].fuerza_de_cuatro, uno: uno, dos: uno + 1, son_1: a, son_2: b, como: como }
+}
+
+/// El volumen de un sonido de cuatro ondas: solo se tocan las que se oyen. Con 255, el que tenía cada una.
+fn fuerza_cuatro(x: mut A2m, o: mut opl.Opl, c: U64, v: U32) {
+    let q = cuatro(ref x, c);
+    if not q.hay { return (); }
+    if q.como == 3 { let n = if v == 255 { x.canales[q.uno].fm[2] & 63 } else { v }; fuerza_una(mut x, mut o, q.uno, n, true, true); }
+    let n = if v == 255 { x.canales[q.uno].fm[3] & 63 } else { v };
+    fuerza_otra(mut x, mut o, q.uno, n, true);
+    if q.como == 1 or q.como == 3 { let k = if v == 255 { x.canales[q.dos].fm[2] & 63 } else { v }; fuerza_una(mut x, mut o, q.dos, k, true, true); }
+    if q.como == 2 { let k = if v == 255 { x.canales[q.dos].fm[3] & 63 } else { v }; fuerza_otra(mut x, mut o, q.dos, k, true); }
+}
+
+fn fuerza_suya(x: mut A2m, o: mut opl.Opl, c: U64) {
+    let s = x.canales[c].sonido;
+    let mut a = del_sonido(ref x, s, 2) & 63;
+    let mut b = del_sonido(ref x, s, 3) & 63;
+    if x.escala { if suma_ondas(ref x, c) { a = 0; } b = 0; }
+    fuerza(mut x, mut o, c, a, b);
+}
+
+/// Vuelve a poner el volumen de todos, porque ha cambiado el general.
+fn fuerza_de_todos(x: mut A2m, o: mut opl.Opl) {
+    for c in 0..x.a.canales {
+        let q = cuatro(ref x, c);
+        if q.hay { fuerza_cuatro(mut x, mut o, c, 255); } else {
+            if x.canales[c].una > 0 or x.canales[c].otra > 0 {
+                let a = if suma_ondas(ref x, c) { x.canales[c].fm[2] & 63 } else { 255 };
+                let b = x.canales[c].fm[3] & 63;
+                fuerza(mut x, mut o, c, a, b);
+            }
+        }
+    }
+}
+
+/// Mueve el volumen de una de las ondas hacia más fuerte, sin pasar de `tope`, o hacia más flojo.
+fn mueve(x: mut A2m, o: mut opl.Opl, c: U64, otra: Bool, sube: Bool, cuanto: U32, tope: U32) {
+    let v = x.canales[c].fm[if otra { 3 } else { 2 }] & 63;
+    let n = if sube { if v >= tope + cuanto { v - cuanto } else { tope } } else { if v + cuanto > 63 { 63 } else { v + cuanto } };
+    if otra { fuerza(mut x, mut o, c, 255, n); } else { fuerza(mut x, mut o, c, n, 255); }
+}
+
+fn tope_de(x: ref A2m, c: U64, s: U32, i: U64) -> U32 { if x.canales[c].tope_fijo { del_sonido(ref x, s, i) & 63 } else { 0 } }
+
+fn mueve_todo(x: mut A2m, o: mut opl.Opl, c: U64, sube: Bool, cuanto: U32) {
+    let q = cuatro(ref x, c);
+    let como = x.canales[c].como_baja;
+    if como == 0 and q.hay {
+        let a = tope_de(ref x, q.uno, q.son_1, 3);
+        mueve(mut x, mut o, q.uno, true, sube, cuanto, a);
+        if q.como == 3 { let b = tope_de(ref x, q.uno, q.son_1, 2); mueve(mut x, mut o, q.uno, false, sube, cuanto, b); }
+        if q.como == 1 or q.como == 3 { let b = tope_de(ref x, q.dos, q.son_2, 2); mueve(mut x, mut o, q.dos, false, sube, cuanto, b); }
+        if q.como == 2 { let b = tope_de(ref x, q.dos, q.son_2, 3); mueve(mut x, mut o, q.dos, true, sube, cuanto, b); }
+        return ();
+    }
+    let s = x.canales[c].pedido;
+    let a = if q.hay { 0 } else { tope_de(ref x, c, s, 3) };
+    let b = if q.hay { 0 } else { tope_de(ref x, c, s, 2) };
+    if como != 2 { mueve(mut x, mut o, c, true, sube, cuanto, a); }
+    if como > 1 or como == 0 and (suma_ondas(ref x, c) or de_bateria(ref x, c)) { mueve(mut x, mut o, c, false, sube, cuanto, b); }
+}
+
+/// La mitad alta sube el volumen; la baja, si no, lo baja.
+fn desliza(x: mut A2m, o: mut opl.Opl, c: U64, n: U32) {
+    if n > 15 { mueve_todo(mut x, mut o, c, true, n >> 4); } else { if n > 0 { mueve_todo(mut x, mut o, c, false, n); } }
+}
+
+fn desliza_general(x: mut A2m, o: mut opl.Opl, sube: Bool, cuanto: U32) {
+    if sube { x.volumen = if x.volumen + cuanto > 63 { 63 } else { x.volumen + cuanto }; } else { x.volumen = if x.volumen > cuanto { x.volumen - cuanto } else { 0 }; }
+    fuerza_de_todos(mut x, mut o);
+}
+
+// Los sonidos.
+
+fn tablas_desde(x: mut A2m, c: U64, nota: U32, s: U32, f: U32) {
+    let arp = de_tabla(ref x, s, 4);
+    let vib = de_tabla(ref x, s, 5);
+    let espera = de_vibrato(ref x, vib, 2);
+    x.canales[c].m = 0;
+    x.canales[c].m_dura = 0;
+    x.canales[c].m_sonido = s;
+    x.canales[c].arp_cuenta = 1;
+    x.canales[c].arp = 0;
+    x.canales[c].arp_tabla = arp;
+    x.canales[c].arp_nota = nota;
+    x.canales[c].vib_tabla = vib;
+    x.canales[c].vib_espera = espera;
+    vibrato_desde(mut x, c, f);
+    x.canales[c].hz_guardada = 0;
+}
+
+fn lado(x: ref A2m, c: U64) -> U32 { let l = x.canales[c].lado; if l == 1 { 16 } else { if l == 2 { 32 } else { 48 } } }
+
+fn pon_sonido(x: mut A2m, o: mut opl.Opl, c: U64, s: U32) {
+    if s == 0 { return (); }
+    if sin_sonido(ref x, s) { calla(mut x, mut o, c); }
+    let otro = s != x.canales[c].pedido;
+    if otro or x.canales[c].vacio {
+        let l = if x.canales[c].lado_fijo { fijo(ref x, c) & 3 } else { del_sonido(ref x, s, 11) & 3 };
+        x.canales[c].lado = l;
+        for i in 0..11 { let v = del_sonido(ref x, s, i); let q = if i == 8 or i == 9 { v & 7 } else { if i == 10 { v & 15 } else { v } }; x.canales[c].fm[i] = q; }
+        for i in 0..5 {
+            let base: Array[U32, 5] = [32, 64, 96, 128, 224];
+            let q = if i == 1 { 63 } else { 0 };
+            manda(mut o, base[i], en_una(ref x, c), x.canales[c].fm[i * 2] | q);
+            manda(mut o, base[i], en_otra(ref x, c), x.canales[c].fm[i * 2 + 1] | q);
+        }
+        manda(mut o, 192, en_voz(ref x, c), x.canales[c].fm[10] | lado(ref x, c));
+        if x.canales[c].vacio { x.canales[c].sonido = s; fuerza_suya(mut x, mut o, c); x.canales[c].vacio = false; } else { x.canales[c].macro_sigue = false; }
+        let n = x.canales[c].nota & 127;
+        let f = x.canales[c].hz;
+        tablas_desde(mut x, c, if es_nota(n) { n } else { 0 }, s, f);
+    }
+    x.canales[c].sonido = s;
+    x.canales[c].pedido = s;
+    if not x.canales[c].fuerza_fija or otro { fuerza_suya(mut x, mut o, c); }
+}
+
+/// Lo que el fichero fija para un canal: su lado, si su volumen no cambia…
+fn fijo(x: ref A2m, c: U64) -> U32 { if nueva(ref x) { ajuste(ref x, 1124518 + c) } else { 0 } }
+
+fn pon_envolvente(x: ref A2m, o: mut opl.Opl, c: U64, otra: Bool) {
+    let s = if otra { en_otra(ref x, c) } else { en_una(ref x, c) };
+    let i: U64 = if otra { 1 } else { 0 };
+    manda(mut o, 96, s, x.canales[c].fm[4 + i]);
+    manda(mut o, 128, s, x.canales[c].fm[6 + i]);
+    manda(mut o, 224, s, x.canales[c].fm[8 + i]);
+}
+
+fn pon_lo_demas(x: mut A2m, o: mut opl.Opl, c: U64) {
+    manda(mut o, 32, en_una(ref x, c), x.canales[c].fm[0]);
+    manda(mut o, 32, en_otra(ref x, c), x.canales[c].fm[1]);
+    manda(mut o, 192, en_voz(ref x, c), x.canales[c].fm[10] | lado(ref x, c));
+    let a = x.canales[c].fm[2] & 63;
+    let b = x.canales[c].fm[3] & 63;
+    fuerza(mut x, mut o, c, a, b);
+}
+
+/// Cambia unos bits de uno de los once números de un canal.
+fn retoca(x: mut A2m, c: U64, i: U64, bits: U32, v: U32) { x.canales[c].fm[i] = x.canales[c].fm[i] & (255 - bits) | v & bits; }
+
+fn es_efecto(x: ref A2m, c: U64, h: U64, que: U32, n: U32) -> Bool { let e = ref x.efectos[c * 2 + h]; e.fila == que and e.fila_n == n }
+
+/// ¿Lleva la fila, en uno de los dos huecos, el que manda no volver a empezar?
+fn sin_empezar(x: ref A2m, c: U64) -> Bool { es_efecto(ref x, c, 0, 35, 255) or es_efecto(ref x, c, 1, 35, 255) }
+
+fn da_nota(x: mut A2m, o: mut opl.Opl, c: U64, nota: U32, s: U32, tablas: Bool, pulsa: Bool) {
+    if nota == 0 and x.canales[c].afina == 0 { return (); }
+    let mut f = x.canales[c].hz;
+    if es_nota(nota) {
+        f = nota_de(ref x, nota, s);
+        if pulsa { levanta(ref x, mut o, c); }
+        x.canales[c].hz = x.canales[c].hz | 8192;
+    }
+    let mas = x.canales[c].afina;
+    f = suma(f, mas);
+    cambia_hz(mut x, mut o, c, f);
+    if nota == 0 { return (); }
+    x.canales[c].nota = nota;
+    if pareja(ref x, c) > 0 and c > 0 { x.canales[c - 1].nota = nota; }
+    if tablas { if sin_empezar(ref x, c) { x.canales[c].arp_nota = nota; } else { tablas_desde(mut x, c, nota, s, f); } }
+}
+
+fn sube_tono(x: mut A2m, o: mut opl.Opl, c: U64, cuanto: U32, tope: U32) {
+    let f = x.canales[c].hz & 8191;
+    if f == 0 { return (); }
+    let n = mas_agudo(f, cuanto);
+    cambia_hz(mut x, mut o, c, if n <= tope { n } else { tope });
+}
+
+fn baja_tono(x: mut A2m, o: mut opl.Opl, c: U64, cuanto: U32, tope: U32) {
+    let f = x.canales[c].hz & 8191;
+    if f == 0 { return (); }
+    let n = mas_grave(f, cuanto);
+    cambia_hz(mut x, mut o, c, if n >= tope { n } else { tope });
+}
+
+fn sube_sin_mas(x: mut A2m, o: mut opl.Opl, c: U64, cuanto: U32) { sube_tono(mut x, mut o, c, cuanto, 7854); }
+
+fn baja_sin_mas(x: mut A2m, o: mut opl.Opl, c: U64, cuanto: U32) { baja_tono(mut x, mut o, c, cuanto, 343); }
+
+// Una fila.
+
+/// Los efectos que se siguen unos a otros: con un 0 detrás, repiten el número del anterior de su familia.
+fn familia(que: U32) -> U32 {
+    if que == 24 or que == 25 { return 1; }
+    if que > 26 and que < 35 { return 2; }
+    if que == 3 { return 3; }
+    if que == 4 or que == 43 { return 4; }
+    if que == 22 or que == 44 { return 5; }
+    if que == 6 or que == 17 { return 6; }
+    if que == 5 or que == 16 { return 7; }
+    if que == 21 or que == 26 { 8 } else { 0 }
+}
+
+/// Pone en marcha un efecto, con el número de antes si el suyo es 0.
+fn sigue_con(x: mut A2m, i: U64, que: U32, n: U32) {
+    let otra = familia(x.efectos[i].antes) == familia(que);
+    let antes = if otra { x.efectos[i].antes_n } else { 0 };
+    x.efectos[i].que = que;
+    x.efectos[i].n = if n > 0 { n } else { antes };
+}
+
+fn pon_efecto(x: mut A2m, i: U64, que: U32, n: U32) { x.efectos[i].que = que; x.efectos[i].n = n; }
+
+/// ¿Es el primer canal que manda repetir en esta fila?
+fn nadie_repite(x: ref A2m, c: U64) -> Bool {
+    for k in 0..c { let v = x.vueltas[k * 256 + x.fila]; if v != 0 and v != 255 { return false; } }
+    true
+}
+
+/// La onda del vibrato y del temblor que se dibuja con un solo número.
+fn otra_onda(x: mut A2m, v: U32) {
+    if v == 0 { onda_de_siempre(mut x); return (); }
+    if v < 240 {
+        x.ondas_n = 32;
+        for i in 0..256 { let k: U32 = i % 32; x.ondas[i] = ((if k > 16 { 32 - k } else { k }) * v + 8) / 16; }
+        return ();
+    }
+    x.ondas_prisa = (v - 240) % 4 + 1;
+    let mitad: U32 = 16 << ((v - 240) / 4);
+    x.ondas_n = mitad * 2;
+    for i in 0..256 { let k: U32 = i % (mitad * 2); x.ondas[i] = if k == 0 { 0 } else { (if k > mitad { mitad * 2 - k } else { k }) * (256 / mitad) - 1 }; }
+}
+
+fn onda_de_siempre(x: mut A2m) {
+    x.ondas_n = 32;
+    for i in 0..256 { let k = i % 32; let v = (255.0 * mates.seno(k.to_f64() * mates.pi() / 32.0) + 0.000001).to_i64(); x.ondas[i] = if v < 0 { 0 } else { v }; }
+}
+
+/// Un efecto al empezar la fila.
+fn empieza(x: mut A2m, o: mut opl.Opl, c: U64, h: U64) {
+    let i = c * 2 + h;
+    let que = x.efectos[i].fila;
+    let n = x.efectos[i].fila_n;
+    let nota = x.canales[c].fila_nota;
+    let pareja_que = x.efectos[c * 2 + 1 - h].fila;
+    let pareja_n = x.efectos[c * 2 + 1 - h].fila_n;
+    let s = x.canales[c].sonido;
+    let al_reves = if n > 63 { 0 } else { 63 - n };
+    if que == 128 or que == 42 or que == 24 or que == 25 {
+        // El arpegio.
+        let ultimo = x.efectos[i].antes;
+        if que == 128 or que == 42 { pon_efecto(mut x, i, que, n); } else { sigue_con(mut x, i, que, n); }
+        let suya = es_nota(nota & 127);
+        let antes = x.canales[c].nota & 127;
+        if suya or es_nota(antes) {
+            if suya or not (ultimo == 128 or ultimo == 42 or ultimo == 24 or ultimo == 25) { x.efectos[i].arpegio = 0; }
+            x.efectos[i].arpegio_nota = if suya { nota & 127 } else { antes };
+            if que == 128 or que == 42 { x.efectos[i].arpegio_1 = n >> 4; x.efectos[i].arpegio_2 = n & 15; }
+        } else { pon_efecto(mut x, i, 0, 0); }
+        return ();
+    }
+    if que == 1 or que == 2 or que == 7 or que == 8 { pon_efecto(mut x, i, que, n); x.efectos[i].resbala = n; return (); }
+    if que > 26 and que < 35 or que == 5 or que == 16 { sigue_con(mut x, i, que, n); return (); }
+    if que == 3 {
+        let seguia = x.efectos[i].antes == 3;
+        if es_nota(nota) or seguia {
+            sigue_con(mut x, i, 3, n);
+            x.efectos[i].prisa = x.efectos[i].n;
+            if es_nota(nota) { x.efectos[i].meta = nota_de(ref x, nota, x.canales[c].pedido); }
+        }
+        return ();
+    }
+    if que == 4 or que == 43 or que == 6 or que == 17 {
+        sigue_con(mut x, i, que, n);
+        if pareja_que == 35 and pareja_n == 253 { x.efectos[i].vibra_fino = true; }
+        if que == 4 or que == 43 { let v = x.efectos[i].n; x.efectos[i].vibra_prisa = v >> 4; x.efectos[i].vibra_hondo = v & 15; }
+        return ();
+    }
+    if que == 22 or que == 44 {
+        sigue_con(mut x, i, que, n);
+        if pareja_que == 35 and pareja_n == 254 { x.efectos[i].tiembla_fino = true; }
+        let v = x.efectos[i].n;
+        x.efectos[i].tiembla_prisa = v >> 4;
+        x.efectos[i].tiembla_hondo = v & 15;
+        return ();
+    }
+    if que == 18 { fuerza(mut x, mut o, c, 255, al_reves); return (); }
+    if que == 9 { fuerza(mut x, mut o, c, al_reves, 255); return (); }
+    if que == 12 or que == 40 {
+        if sin_sonido(ref x, s) { return (); }
+        let q = cuatro(ref x, c);
+        if que == 12 and q.hay { fuerza_cuatro(mut x, mut o, c, al_reves); return (); }
+        if de_bateria(ref x, c) { fuerza(mut x, mut o, c, al_reves, 255); return (); }
+        if suma_ondas(ref x, c) { fuerza(mut x, mut o, c, al_reves, al_reves); return (); }
+        let una = if que == 12 { 255 } else { junta(del_sonido(ref x, s, 2) & 63, al_reves) };
+        fuerza(mut x, mut o, c, una, al_reves);
+        return ();
+    }
+    if que == 11 { if nadie_repite(ref x, c) { x.salto = 3; x.salto_a = n; } return (); }
+    if que == 13 { if nadie_repite(ref x, c) { x.salto = 1; let f: U64 = n; x.salto_a = if f >= x.a.filas { x.a.filas - 1 } else { f }; } return (); }
+    if que == 15 { x.rapidez = n; return (); }
+    if que == 14 { if n > 0 { x.ritmo = n; } return (); }
+    if que == 19 {
+        if n >> 4 < 8 { x.canales[c].fm[9] = n >> 4; pon_envolvente(ref x, mut o, c, true); }
+        if n & 15 < 8 { x.canales[c].fm[8] = n & 15; pon_envolvente(ref x, mut o, c, false); }
+        return ();
+    }
+    if que == 10 or que == 20 { pon_efecto(mut x, i, que, n); return (); }
+    if que == 21 and n > 0 or que == 26 and n > 15 {
+        if familia(x.efectos[i].antes) != 8 { x.efectos[i].repite = 1; }
+        pon_efecto(mut x, i, que, n);
+        return ();
+    }
+    if que == 37 { x.volumen = if n > 63 { 63 } else { n }; fuerza_de_todos(mut x, mut o); return (); }
+    if que == 23 and n > 0 {
+        if x.efectos[i].antes != 23 { x.efectos[i].corta = 0; x.efectos[i].corta_una = x.canales[c].fm[2] & 63; x.efectos[i].corta_otra = x.canales[c].fm[3] & 63; }
+        pon_efecto(mut x, i, 23, n);
+        return ();
+    }
+    if que == 35 { especial(mut x, mut o, c, h, n); return (); }
+    if que == 36 { especial_2(mut x, c, i, n); return (); }
+    if que == 41 {
+        let cual: Array[U64, 13] = [10, 0, 2, 0, 0, 0, 0, 1, 3, 1, 1, 1, 1];
+        let bits: Array[U32, 13] = [1, 15, 192, 128, 64, 16, 32, 15, 192, 128, 64, 16, 32];
+        let sitio: Array[U32, 13] = [0, 0, 6, 7, 6, 4, 5, 0, 6, 7, 6, 4, 5];
+        let k: U64 = n >> 4;
+        if k < 13 { retoca(mut x, c, cual[k], bits[k], (n & 15) << sitio[k]); pon_lo_demas(mut x, mut o, c); }
+    }
+}
+
+fn especial(x: mut A2m, o: mut opl.Opl, c: U64, h: U64, n: U32) {
+    let v = n & 15;
+    let k: U64 = n >> 4;
+    if k < 2 {
+        let bit: U32 = if k == 0 { 128 } else { 64 };
+        if v < 2 { opl.escribe(mut o, 189, if v == 0 { x.modo & (255 - bit) } else { x.modo | bit }); }
+        return ();
+    }
+    if k < 10 {
+        // Lo que tarda en subir, en bajar, dónde se queda y lo que tarda en apagarse; primero de una onda y luego de la otra.
+        let j = (k - 2) % 4;
+        let otra = k > 5;
+        let i = (if j < 2 { 4 } else { 6 }) + (if otra { 1 } else { 0 });
+        if j % 2 == 0 { retoca(mut x, c, i, 240, v << 4); } else { retoca(mut x, c, i, 15, v); }
+        pon_envolvente(ref x, mut o, c, otra);
+        return ();
+    }
+    if k == 10 { retoca(mut x, c, 10, 14, v << 1); pon_lo_demas(mut x, mut o, c); return (); }
+    if k == 11 { x.canales[c].lado = v; pon_lo_demas(mut x, mut o, c); return (); }
+    if k == 12 or k == 13 {
+        if v == 0 { x.canales[c].vuelta = x.fila; return (); }
+        if x.canales[c].vuelta > 255 { return (); }
+        let i = c * 256 + x.fila;
+        if x.vueltas[i] == 255 { x.vueltas[i] = v; }
+        if x.vueltas[i] != 0 { x.salto = 2; x.salto_a = c; } else { if k == 13 { x.vueltas[i] = 255; } }
+        return ();
+    }
+    if k == 14 {
+        if v < 2 { x.canales[c].macro_sigue = v == 1; }
+        if v == 2 or v == 3 { x.canales[c].porta_nueva = v == 3; }
+        if v == 4 { levanta(ref x, mut o, c); let f = x.canales[c].hz; pon_hz(mut x, mut o, c, f); }
+        if v == 5 or v == 6 {
+            let p = pareja(ref x, c);
+            if p > 0 { x.canales[c].fuerza_de_cuatro = v == 6; x.canales[if p == 1 { c + 1 } else { c - 1 }].fuerza_de_cuatro = v == 6; }
+        }
+        return ();
+    }
+    if v == 0 { calla(mut x, mut o, c); }
+    if v == 1 { fuerza_suya(mut x, mut o, c); }
+    if v == 2 or v == 3 { x.canales[c].fuerza_fija = v == 2; }
+    if v == 4 or v == 5 { x.canales[c].tope_fijo = v == 4; }
+    if v == 6 { let las_dos = es_efecto(ref x, c, 1 - h, 35, 247); x.canales[c].como_baja = if las_dos { 3 } else { 2 }; }
+    if v == 7 { let las_dos = es_efecto(ref x, c, 1 - h, 35, 246); x.canales[c].como_baja = if las_dos { 3 } else { 1 }; }
+    if v == 8 { x.canales[c].como_baja = 0; }
+    if v == 9 or v == 10 { x.canales[c].lado_fijo = v == 9; }
+    if v == 11 { let f = x.canales[c].hz; cambia_hz(mut x, mut o, c, f); }
+    if v == 12 {
+        if pareja(ref x, c) > 0 { fuerza_cuatro(mut x, mut o, c, 255); } else {
+            let a = x.canales[c].fm[2] & 63;
+            let b = x.canales[c].fm[3] & 63;
+            fuerza(mut x, mut o, c, a, b);
+        }
+    }
+}
+
+fn especial_2(x: mut A2m, c: U64, i: U64, n: U32) {
+    let v = n & 15;
+    let k = n >> 4;
+    let mas: I32 = v;
+    if k < 2 { x.pausa = true; x.pausa_n = if k == 0 { v } else { x.rapidez * v }; return (); }
+    if k == 4 { x.canales[c].afina += mas; return (); }
+    if k == 5 { x.canales[c].afina -= mas; return (); }
+    pon_efecto(mut x, i, 36, n);
+    if k == 2 { x.canales[c].retraso = v; }
+    if k == 3 { x.canales[c].corte = v; }
+}
+
+/// El arpegio deja la nota en su sitio cuando se acaba.
+fn acaba_arpegio(x: mut A2m, o: mut opl.Opl, c: U64) {
+    for h in 0..2 {
+        let i = c * 2 + h;
+        let que = x.efectos[i].fila;
+        let n = x.efectos[i].arpegio_nota;
+        if que != 128 and que != 42 and n != 0 and x.efectos[i].arpegio != 1 {
+            x.efectos[i].arpegio = 1;
+            let f = nota_de(ref x, n, x.canales[c].pedido);
+            cambia_hz(mut x, mut o, c, f);
+        }
+    }
+}
+
+/// Dos efectos que resbalan la nota de este canal y la de los que tiene a la derecha.
+fn resbalan_todos(x: mut A2m, c: U64) {
+    for h in 0..2 {
+        let i = c * 2 + h;
+        let que = x.efectos[i].fila;
+        let n = x.efectos[i].fila_n;
+        // Con cierto efecto al lado cambiaba la velocidad del reloj entero, no las notas. Eso no se hace.
+        if (que == 46 or que == 47) and not es_efecto(ref x, c, 1 - h, 35, 231) {
+            let finisimo = es_efecto(ref x, c, 1 - h, 35, 254);
+            let fino = es_efecto(ref x, c, 1 - h, 35, 253);
+            let base: U32 = if fino { 7 } else { if finisimo { 48 } else { 1 } };
+            let v = base + que - 46;
+            pon_efecto(mut x, i, v, n);
+            for k in c..x.a.canales { let j = k * 2 + h; x.efectos[j].resbala = n; x.efectos[j].manda = v; x.efectos[j].manda_n = n; }
+        }
+    }
+}
+
+fn lleva_porta(x: ref A2m, c: U64) -> Bool {
+    for h in 0..2 { let q = x.efectos[c * 2 + h].fila; if q == 3 or q == 5 or q == 16 { return true; } }
+    false
+}
+
+fn lleva_retraso(x: ref A2m, c: U64) -> Bool {
+    for h in 0..2 { if x.efectos[c * 2 + h].fila == 36 and x.efectos[c * 2 + h].fila_n >> 4 == 2 { return true; } }
+    false
+}
+
+fn nota_de_fila(x: mut A2m, o: mut opl.Opl, c: U64) {
+    let nota = x.canales[c].fila_nota;
+    let s = x.canales[c].sonido;
+    if nota == 0 { if x.canales[c].afina != 0 { da_nota(mut x, mut o, c, 0, s, true, true); } return (); }
+    if nota > 127 { suelta(mut x, mut o, c); return (); }
+    let porta = lleva_porta(ref x, c);
+    if not porta and not lleva_retraso(ref x, c) {
+        let a = x.efectos[c * 2].fila;
+        let b = x.efectos[c * 2 + 1].fila;
+        let cambia_tabla = (b == 38 or b == 39) and es_efecto(ref x, c, 0, 35, 255) or (a == 38 or a == 39) and es_efecto(ref x, c, 1, 35, 255);
+        da_nota(mut x, mut o, c, nota, s, true, not cambia_tabla);
+        return ();
+    }
+    let vieja = x.canales[c].nota;
+    if porta and vieja > 127 { da_nota(mut x, mut o, c, vieja & 127, s, false, true); return (); }
+    if porta and x.canales[c].porta_nueva { let q = x.canales[c].fila_sonido; da_nota(mut x, mut o, c, nota, q, false, true); } else { x.canales[c].nota = nota; }
+}
+
+fn cambia_tablas(x: mut A2m, c: U64, h: U64) {
+    let que = x.efectos[c * 2 + h].fila;
+    let n = x.efectos[c * 2 + h].fila_n;
+    let sigue = es_efecto(ref x, c, 1 - h, 35, 255);
+    if que == 38 {
+        if sigue { let l = de_arpegio(ref x, n, 0); if x.canales[c].arp > l { x.canales[c].arp = l; } } else {
+            x.canales[c].arp_cuenta = 1;
+            x.canales[c].arp = 0;
+            x.canales[c].arp_nota = x.canales[c].nota;
+        }
+        x.canales[c].arp_tabla = n;
+    }
+    if que == 39 {
+        if sigue { let l = de_vibrato(ref x, n, 0); if x.canales[c].vib > l { x.canales[c].vib = l; } } else {
+            let espera = de_vibrato(ref x, x.canales[c].vib_tabla, 2);
+            x.canales[c].vib_cuenta = 1;
+            x.canales[c].vib = 0;
+            x.canales[c].vib_espera = espera;
+        }
+        x.canales[c].vib_tabla = n;
+    }
+    if que == 45 { otra_onda(mut x, n); }
+}
+
+fn toca_fila(x: mut A2m, o: mut opl.Opl) {
+    let hay = x.a.canales;
+    for c in 0..hay {
+        for h in 0..2 {
+            let i = c * 2 + h;
+            if x.efectos[i].que > 0 or x.efectos[i].n > 0 { x.efectos[i].antes = x.efectos[i].que; x.efectos[i].antes_n = x.efectos[i].n; }
+            if x.efectos[i].manda > 0 or x.efectos[i].manda_n > 0 { x.efectos[i].que = x.efectos[i].manda; x.efectos[i].n = x.efectos[i].manda_n; } else { x.efectos[i].que = 0; }
+        }
+        x.canales[c].afina = 0;
+        let p = ((x.partitura * hay + c) * x.a.filas + x.fila) * 6;
+        let mut nota: U32 = bytes.u8(ref x.a.notas, p);
+        if nota == 255 { nota = x.canales[c].nota | 128; } else { if nota > 144 and nota < 242 { nota -= 144; } }
+        x.canales[c].fila_nota = nota;
+        let s: U32 = bytes.u8(ref x.a.notas, p + 1);
+        x.canales[c].fila_sonido = s;
+        for h in 0..2 {
+            let que: U32 = bytes.u8(ref x.a.notas, p + 2 + h * 2);
+            let n: U32 = bytes.u8(ref x.a.notas, p + 3 + h * 2);
+            // El arpegio es el 0; con 128 se distingue de no llevar nada.
+            x.efectos[c * 2 + h].fila = if que == 0 and n > 0 { 128 } else { que };
+            x.efectos[c * 2 + h].fila_n = n;
+        }
+        pon_sonido(mut x, mut o, c, s);
+        for h in 0..2 {
+            let i = c * 2 + h;
+            let que = x.efectos[i].fila;
+            if que != 4 and que != 43 and que != 6 and que != 17 { x.efectos[i].vibra = 0; x.efectos[i].vibra_prisa = 0; x.efectos[i].vibra_hondo = 0; x.efectos[i].vibra_fino = false; }
+            if que != 21 and que != 26 { x.efectos[i].repite = 0; }
+            if que != 22 and que != 44 { x.efectos[i].tiembla = 0; x.efectos[i].tiembla_prisa = 0; x.efectos[i].tiembla_hondo = 0; x.efectos[i].tiembla_fino = false; }
+        }
+        acaba_arpegio(mut x, mut o, c);
+        resbalan_todos(mut x, c);
+        for h in 0..2 {
+            let i = c * 2 + h;
+            if x.efectos[i].corta != 0 and x.efectos[i].fila != 23 {
+                x.efectos[i].corta = 0;
+                let a = x.efectos[i].corta_una;
+                let b = x.efectos[i].corta_otra;
+                fuerza(mut x, mut o, c, a, b);
+            }
+        }
+    }
+    for h in 0..2 { for c in 0..hay { empieza(mut x, mut o, c, h); } }
+    for i in 0..hay * 2 {
+        if x.efectos[i].fila == 0 and x.efectos[i].fila_n == 0 and x.efectos[i].manda == 0 and x.efectos[i].manda_n == 0 { pon_efecto(mut x, i, 0, 0); }
+    }
+    for c in 0..hay {
+        nota_de_fila(mut x, mut o, c);
+        cambia_tablas(mut x, c, 0);
+        cambia_tablas(mut x, c, 1);
+        una_vez(mut x, mut o, c, 0);
+        una_vez(mut x, mut o, c, 1);
+    }
+}
+
+// Lo que hacen los efectos mientras dura la fila.
+
+fn arpegia(x: mut A2m, o: mut opl.Opl, c: U64, i: U64) {
+    let k = x.efectos[i].arpegio;
+    let n = x.efectos[i].arpegio_nota + (if k == 1 { x.efectos[i].arpegio_1 } else { if k == 2 { x.efectos[i].arpegio_2 } else { 0 } });
+    x.efectos[i].arpegio = (k + 1) % 3;
+    let f = nota_de(ref x, n, x.canales[c].pedido);
+    cambia_hz(mut x, mut o, c, f);
+}
+
+fn llega(x: mut A2m, o: mut opl.Opl, c: U64, i: U64) {
+    let f = x.canales[c].hz & 8191;
+    let meta = x.efectos[i].meta;
+    let prisa = x.efectos[i].prisa;
+    if f > meta { baja_tono(mut x, mut o, c, prisa, meta); } else { if f < meta { sube_tono(mut x, mut o, c, prisa, meta); } }
+}
+
+fn onda(x: ref A2m, en: U32, hondo: U32) -> U32 { let i: U64 = if x.ondas_n == 256 { en } else { en & (x.ondas_n - 1) }; hondo * x.ondas[i] >> 7 }
+
+fn vibra(x: mut A2m, o: mut opl.Opl, c: U64, i: U64) {
+    let f = x.canales[c].hz;
+    let en = x.efectos[i].vibra + x.efectos[i].vibra_prisa * x.ondas_prisa & 255;
+    x.efectos[i].vibra = en;
+    let cuanto = onda(ref x, en, x.efectos[i].vibra_hondo);
+    if en & x.ondas_n == 0 { baja_sin_mas(mut x, mut o, c, cuanto); } else { sube_sin_mas(mut x, mut o, c, cuanto); }
+    x.canales[c].hz = f;
+}
+
+fn tiembla(x: mut A2m, o: mut opl.Opl, c: U64, i: U64) {
+    let a = x.canales[c].fm[2];
+    let b = x.canales[c].fm[3];
+    let en = x.efectos[i].tiembla + x.efectos[i].tiembla_prisa * x.ondas_prisa & 255;
+    x.efectos[i].tiembla = en;
+    let cuanto = onda(ref x, en, x.efectos[i].tiembla_hondo);
+    // En el segundo hueco el programa miraba otra cosa, y casi siempre sube.
+    let baja = if i % 2 == 1 { en == 0 } else { en & x.ondas_n == 0 };
+    mueve_todo(mut x, mut o, c, not baja, cuanto);
+    x.canales[c].fm[2] = a;
+    x.canales[c].fm[3] = b;
+}
+
+fn se_oye(x: ref A2m, c: U64) -> U32 {
+    let a = x.canales[c].fm[2] & 63;
+    let b = x.canales[c].fm[3] & 63;
+    63 - (if suma_ondas(ref x, c) { (a + b + 1) / 2 } else { b })
+}
+
+fn otra_vez(x: mut A2m, o: mut opl.Opl, c: U64) {
+    let nota = x.canales[c].nota;
+    let s = x.canales[c].pedido;
+    da_nota(mut x, mut o, c, nota, s, true, true);
+}
+
+fn repite(x: mut A2m, o: mut opl.Opl, c: U64, i: U64, cada: U32, como: U64) {
+    if x.efectos[i].repite < cada { x.efectos[i].repite += 1; return (); }
+    let pasos: Array[U32, 5] = [1, 2, 4, 8, 16];
+    let v = se_oye(ref x, c);
+    if como > 0 and como < 6 { mueve_todo(mut x, mut o, c, false, pasos[como - 1]); }
+    if como > 8 and como < 14 { mueve_todo(mut x, mut o, c, true, pasos[como - 9]); }
+    if como == 6 { mueve_todo(mut x, mut o, c, false, v - v * 2 / 3); }
+    if como == 7 { mueve_todo(mut x, mut o, c, false, v - v / 2); }
+    if como == 14 { mueve_todo(mut x, mut o, c, true, v / 2); }
+    if como == 15 { mueve_todo(mut x, mut o, c, true, v); }
+    x.efectos[i].repite = 0;
+    otra_vez(mut x, mut o, c);
+}
+
+/// Apaga y enciende el volumen: tantos golpes encendido y tantos apagado.
+fn corta(x: mut A2m, o: mut opl.Opl, c: U64, i: U64, n: U32) {
+    let si: I32 = n >> 4;
+    let no: I32 = n & 15;
+    let va = x.efectos[i].corta;
+    if va >= 0 {
+        if va + 1 <= si { x.efectos[i].corta = va + 1; } else { mueve_todo(mut x, mut o, c, false, 63); x.efectos[i].corta = 0 - 1; }
+    } else {
+        if va - 1 >= 0 - no { x.efectos[i].corta = va - 1; } else {
+            let a = x.efectos[i].corta_una;
+            let b = x.efectos[i].corta_otra;
+            fuerza(mut x, mut o, c, a, b);
+            x.efectos[i].corta = 1;
+        }
+    }
+}
+
+/// En cada golpe.
+fn cada_golpe(x: mut A2m, o: mut opl.Opl, c: U64, h: U64) {
+    let i = c * 2 + h;
+    let que = x.efectos[i].que;
+    let n = x.efectos[i].n;
+    let r = x.efectos[i].resbala;
+    if que == 0 { return (); }
+    if que == 24 or que == 5 or que == 6 { desliza(mut x, mut o, c, n); }
+    if que == 128 and n > 0 or que == 24 or que == 25 { arpegia(mut x, mut o, c, i); }
+    if que == 1 { sube_sin_mas(mut x, mut o, c, n); }
+    if que == 2 { baja_sin_mas(mut x, mut o, c, n); }
+    if que == 27 or que == 31 { sube_sin_mas(mut x, mut o, c, r); }
+    if que == 28 or que == 32 { baja_sin_mas(mut x, mut o, c, r); }
+    if que > 26 and que < 31 or que == 10 { desliza(mut x, mut o, c, n); }
+    if que == 3 or que == 5 or que == 16 { llega(mut x, mut o, c, i); }
+    if (que == 4 or que == 6 or que == 17) and not x.efectos[i].vibra_fino { vibra(mut x, mut o, c, i); }
+    if que == 22 and not x.efectos[i].tiembla_fino { tiembla(mut x, mut o, c, i); }
+    if que == 21 { repite(mut x, mut o, c, i, n, 0); }
+    if que == 26 { repite(mut x, mut o, c, i, n >> 4, n & 15); }
+    if que == 23 { corta(mut x, mut o, c, i, n); }
+    if que == 36 {
+        let k = n >> 4;
+        if k == 2 and x.canales[c].retraso != 255 {
+            if x.canales[c].retraso == 0 { x.canales[c].retraso = 255; otra_vez(mut x, mut o, c); } else { x.canales[c].retraso -= 1; }
+        }
+        if k == 3 and x.canales[c].corte != 255 {
+            if x.canales[c].corte == 0 { x.canales[c].corte = 255; suelta(mut x, mut o, c); } else { x.canales[c].corte -= 1; }
+        }
+        if k == 6 or k == 7 { desliza_general(mut x, mut o, k == 6, n & 15); }
+    }
+}
+
+/// Una vez por fila.
+fn una_vez(x: mut A2m, o: mut opl.Opl, c: U64, h: U64) {
+    let i = c * 2 + h;
+    let que = x.efectos[i].que;
+    let n = x.efectos[i].n;
+    let r = x.efectos[i].resbala;
+    if que == 7 { sube_sin_mas(mut x, mut o, c, n); }
+    if que == 8 { baja_sin_mas(mut x, mut o, c, n); }
+    if que == 29 or que == 33 { sube_sin_mas(mut x, mut o, c, r); }
+    if que == 30 or que == 34 { baja_sin_mas(mut x, mut o, c, r); }
+    if que == 25 or que > 30 and que < 35 or que == 16 or que == 17 or que == 20 { desliza(mut x, mut o, c, n); }
+    if (que == 4 or que == 6 or que == 17) and x.efectos[i].vibra_fino { vibra(mut x, mut o, c, i); }
+    if que == 22 and x.efectos[i].tiembla_fino { tiembla(mut x, mut o, c, i); }
+    if que == 36 and (n >> 4 == 8 or n >> 4 == 9) { desliza_general(mut x, mut o, n >> 4 == 8, n & 15); }
+}
+
+/// Cada cuatro golpes.
+fn cada_cuatro(x: mut A2m, o: mut opl.Opl, c: U64, h: U64) {
+    let i = c * 2 + h;
+    let que = x.efectos[i].que;
+    let n = x.efectos[i].n;
+    if que == 36 {
+        let k = n >> 4;
+        let v = n & 15;
+        if k == 10 or k == 11 { desliza_general(mut x, mut o, k == 10, v); }
+        if k == 12 { desliza(mut x, mut o, c, v << 4); }
+        if k == 13 { desliza(mut x, mut o, c, v); }
+        if k == 14 { sube_sin_mas(mut x, mut o, c, v); }
+        if k == 15 { baja_sin_mas(mut x, mut o, c, v); }
+    }
+    if que == 48 { sube_sin_mas(mut x, mut o, c, n); }
+    if que == 49 { baja_sin_mas(mut x, mut o, c, n); }
+    if que == 42 { arpegia(mut x, mut o, c, i); }
+    if que == 43 and not x.efectos[i].vibra_fino { vibra(mut x, mut o, c, i); }
+    if que == 44 and not x.efectos[i].tiembla_fino { tiembla(mut x, mut o, c, i); }
+}
+
+fn efectos(x: mut A2m, o: mut opl.Opl) { for c in 0..x.a.canales { cada_golpe(mut x, mut o, c, 0); cada_golpe(mut x, mut o, c, 1); } }
+
+// Por dónde va la canción.
+
+/// Va a un sitio del orden. Los que valen 128 o más mandan a otro.
+fn va_a(x: mut A2m, donde: U64) {
+    let antes = x.orden;
+    let mut en = if donde > 127 { 0 } else { donde };
+    let mut saltos: U64 = 0;
+    while en_orden(ref x, en) > 127 and saltos < 128 {
+        let a: U64 = en_orden(ref x, en) - 128;
+        if a <= en { x.acabada = true; }
+        en = a;
+        saltos += 1;
+    }
+    if en <= antes { x.acabada = true; }
+    if saltos > 127 { x.muda = true; x.acabada = true; en = 0; }
+    // Al volver al principio, el volumen general vuelve a estar entero.
+    x.orden = en;
+}
+
+fn primera_de(x: ref A2m) -> U64 {
+    let mut en: U64 = 0;
+    for _i in 0..128 { let a: U64 = en_orden(ref x, en); if a > 127 { en = a - 128; } else { return en; } }
+    en
+}
+
+fn avanza(x: mut A2m, o: mut opl.Opl) {
+    // Quien quería que la canción se quedase parada al final ponía la velocidad al máximo. Tras esa fila, es que ha acabado.
+    if x.rapidez > 250 {
+        x.acabada = true;
+        x.salto = 0;
+        x.orden = primera_de(ref x);
+        x.partitura = en_orden(ref x, x.orden);
+        x.fila = 0;
+        al_ritmo(mut x);
+        return ();
+    }
+    if x.salto == 0 and x.fila + 1 < x.a.filas { x.fila += 1; } else {
+        let como = x.salto;
+        x.salto = 0;
+        if como == 2 {
+            let c = x.salto_a;
+            let i = c * 256 + x.fila;
+            if x.vueltas[i] > 0 { x.vueltas[i] -= 1; }
+            x.fila = if x.canales[c].vuelta < x.a.filas { x.canales[c].vuelta } else { 0 };
+        } else {
+            for i in 0..5120 { x.vueltas[i] = 255; }
+            for c in 0..20 { x.canales[c].vuelta = 256; }
+            let antes = x.orden;
+            va_a(mut x, if como == 3 { x.salto_a } else { antes + 1 });
+            if x.orden == 0 and antes != 0 { x.volumen = 63; fuerza_de_todos(mut x, mut o); }
+            x.partitura = en_orden(ref x, x.orden);
+            x.fila = if como == 1 { x.salto_a } else { 0 };
+        }
+    }
+    for i in 0..40 { x.efectos[i].manda = 0; x.efectos[i].manda_n = 0; }
+    if x.reinicia and x.fila == 0 and x.orden == primera_de(ref x) { al_ritmo(mut x); }
+}
+
+fn al_ritmo(x: mut A2m) {
+    let en: U64 = if nueva(ref x) { 1124509 } else { 11714 };
+    let r = ajuste(ref x, en);
+    if r > 0 { x.ritmo = r; }
+    x.rapidez = ajuste(ref x, en + 1);
+}
+
+fn golpe(x: mut A2m, o: mut opl.Opl) {
+    if x.pausa {
+        efectos(mut x, mut o);
+        x.van += 1;
+        if x.pausa_n > 1 { x.pausa_n -= 1; } else { x.desde = x.van; avanza(mut x, mut o); x.pausa = false; }
+    } else {
+        if x.van - x.desde + 1 >= x.rapidez {
+            toca_fila(mut x, mut o);
+            efectos(mut x, mut o);
+            if not x.pausa { avanza(mut x, mut o); }
+            x.desde = x.van;
+        } else { efectos(mut x, mut o); x.van += 1; }
+    }
+    x.fino += 1;
+    if x.fino == 4 { x.fino = 0; for c in 0..x.a.canales { cada_cuatro(mut x, mut o, c, 0); cada_cuatro(mut x, mut o, c, 1); } }
+}
+
+// Las tablas de los sonidos.
+
+/// El paso siguiente de una tabla de `largo` pasos, que repite `vueltas` desde `desde`. Con la nota pulsada espera antes de
+/// `suelta`; al soltarla, salta allí. 4095 es quieta y 65535, acabada.
+fn siguiente(en: U32, largo: U32, desde: U32, vueltas: U32, suelta: U32, pulsada: Bool, acaba: U32, tambien_0: Bool) -> U32 {
+    let mut n = acaba;
+    if en <= largo {
+        if desde > 0 and vueltas > 0 and en == desde + vueltas - 1 { n = desde; } else { if en < largo { n = en + 1; } }
+    }
+    if suelta == 0 { return n; }
+    if pulsada { return if n >= suelta { 4095 } else { n }; }
+    if (n != 0 or tambien_0) and (n < suelta or n == 4095) { suelta } else { n }
+}
+
+fn tablas(x: mut A2m, o: mut opl.Opl, c: U64) {
+    let acaba: U32 = if x.canales[c].macro_sigue { 4095 } else { 65535 };
+    tabla_de_sonido(mut x, mut o, c, acaba);
+    // La de notas.
+    let t = x.canales[c].arp_tabla;
+    let largo = de_arpegio(ref x, t, 0);
+    let cada = de_arpegio(ref x, t, 1);
+    if largo > 0 and cada > 0 {
+        if x.canales[c].arp_cuenta != cada { x.canales[c].arp_cuenta = x.canales[c].arp_cuenta + 1 & 255; } else {
+            x.canales[c].arp_cuenta = 1;
+            let en = siguiente(x.canales[c].arp, largo, de_arpegio(ref x, t, 2), de_arpegio(ref x, t, 3), de_arpegio(ref x, t, 4), x.canales[c].hz & 8192 > 0, acaba, true);
+            x.canales[c].arp = en;
+            if en > 0 and en < 256 {
+                let d = de_arpegio(ref x, t, 4 + en);
+                let base = x.canales[c].arp_nota;
+                let s = x.canales[c].pedido;
+                if d == 0 { let f = nota_de(ref x, base, s); cambia_hz(mut x, mut o, c, f); }
+                if d > 0 and d < 97 { let f = nota_de(ref x, base + d, s); cambia_hz(mut x, mut o, c, f); }
+                if d > 127 and d < 226 { let f = nota_de(ref x, d - 128, s); cambia_hz(mut x, mut o, c, f); }
+            }
+        }
+    }
+    // La de afinación.
+    let v = x.canales[c].vib_tabla;
+    let v_largo = de_vibrato(ref x, v, 0);
+    let v_cada = de_vibrato(ref x, v, 1);
+    if v_largo == 0 or v_cada == 0 or x.canales[c].vib_quieto { return (); }
+    if x.canales[c].vib_cuenta != v_cada { x.canales[c].vib_cuenta = x.canales[c].vib_cuenta + 1 & 255; return (); }
+    if x.canales[c].vib_espera > 0 { x.canales[c].vib_espera -= 1; return (); }
+    x.canales[c].vib_cuenta = 1;
+    let en = siguiente(x.canales[c].vib, v_largo, de_vibrato(ref x, v, 3), de_vibrato(ref x, v, 4), de_vibrato(ref x, v, 5), x.canales[c].hz & 8192 > 0, acaba, false);
+    x.canales[c].vib = en;
+    if en > 0 and en < 256 {
+        let d = con_signo(de_vibrato(ref x, v, 5 + en));
+        let f = x.canales[c].vib_hz & 8191;
+        if d > 0 { let n = mas_agudo(f, d); pon_hz(mut x, mut o, c, if n < 7854 { n } else { 7854 }); }
+        if d < 0 { let n = mas_grave(f, 0 - d); pon_hz(mut x, mut o, c, if n > 343 { n } else { 343 }); }
+        if d == 0 { pon_hz(mut x, mut o, c, f); }
+    }
+}
+
+fn tabla_de_sonido(x: mut A2m, o: mut opl.Opl, c: U64, acaba: U32) {
+    let s = x.canales[c].m_sonido;
+    let largo = de_tabla(ref x, s, 0);
+    if s == 0 or x.rapidez == 0 and largo > 0 { return (); }
+    if largo == 0 { x.canales[c].m = acaba; return (); }
+    if x.canales[c].m_dura > 1 { x.canales[c].m_dura -= 1; return (); }
+    let en = siguiente(x.canales[c].m, largo, de_tabla(ref x, s, 1), de_tabla(ref x, s, 2), de_tabla(ref x, s, 3), x.canales[c].hz & 8192 > 0, acaba, false);
+    x.canales[c].m = en;
+    if en == 0 or en > 255 { return (); }
+    let p: U64 = 6 + (en - 1) * 15;
+    let dura = de_tabla(ref x, s, p + 14);
+    x.canales[c].m_dura = dura;
+    if dura == 0 { return (); }
+    // Una tabla que da ella la envolvente a un sonido que no la trae tiene que pulsar la nota.
+    let mut pulsa = false;
+    if en == 1 {
+        pulsa = true;
+        let suyo = x.canales[c].sonido;
+        for i in 4..8 { if del_sonido(ref x, suyo, i) != 0 { pulsa = false; } }
+        for i in 0..4 { if quitada(ref x, s, i) or quitada(ref x, s, 12 + i) { pulsa = false; } }
+    }
+    let cual: Array[U64, 26] = [4, 4, 6, 6, 8, 2, 2, 0, 0, 0, 0, 0, 5, 5, 7, 7, 9, 3, 3, 1, 1, 1, 1, 1, 10, 10];
+    let bits: Array[U32, 26] = [240, 15, 240, 15, 7, 63, 192, 15, 128, 64, 16, 32, 240, 15, 240, 15, 7, 63, 192, 15, 128, 64, 16, 32, 1, 14];
+    for i in 0..26 {
+        if not quitada(ref x, s, i) {
+            let v = de_tabla(ref x, s, p + cual[i]);
+            if i == 5 { fuerza(mut x, mut o, c, 63 - (v & 63), 255); } else {
+                if i == 17 { fuerza(mut x, mut o, c, 255, 63 - (v & 63)); } else { retoca(mut x, c, cual[i], bits[i], v); }
+            }
+        }
+    }
+    if not quitada(ref x, s, 27) and not x.canales[c].lado_fijo { x.canales[c].lado = de_tabla(ref x, s, p + 13); }
+    pon_envolvente(ref x, mut o, c, false);
+    pon_envolvente(ref x, mut o, c, true);
+    pon_lo_demas(mut x, mut o, c);
+    let orden = de_tabla(ref x, s, p + 10);
+    let par = pareja(ref x, c);
+    if pulsa or orden & 128 > 0 {
+        if par != 1 {
+            let nota = x.canales[c].nota;
+            let q = x.canales[c].pedido;
+            da_nota(mut x, mut o, c, nota, q, false, true);
+            if par == 2 { let u = x.canales[c - 1].sonido; tablas_desde(mut x, c - 1, 0, u, 0); }
+        }
+    } else {
+        if orden & 64 > 0 { levanta(ref x, mut o, c); let f = x.canales[c].hz; pon_hz(mut x, mut o, c, f); } else {
+            if orden & 32 > 0 {
+                let f = x.canales[c].hz;
+                if f > 0 { x.canales[c].hz_guardada = f; x.canales[c].hz = f & 57344; pon_hz(mut x, mut o, c, 0); }
+            } else {
+                let f = x.canales[c].hz_guardada;
+                if f > 0 { x.canales[c].hz = f; x.canales[c].hz_guardada = 0; pon_hz(mut x, mut o, c, f); }
+            }
+        }
+    }
+    if quitada(ref x, s, 26) { return (); }
+    let r = de_tabla(ref x, s, p + 11) | de_tabla(ref x, s, p + 12) << 8;
+    if r > 32767 { baja_sin_mas(mut x, mut o, c, 65536 - r); } else { if r > 0 { sube_sin_mas(mut x, mut o, c, r); } }
+}
+
+// Lo que ve el resto.
+
+/// ¿Es de AdLib Tracker 2?
+pub fn es(d: ref List[U8]) -> Bool { at2_datos.es(ref d) }
+
+/// La abre y prepara el chip.
+pub fn monta(d: ref List[U8], o: mut opl.Opl) -> A2m effects { alloc } {
+    let a = at2_datos.lee(ref d);
+    let version = a.version;
+    let modos: U32 = if version > 8 { bytes.u8(ref a.ajustes, 1124511) } else { if version > 4 { bytes.u8(ref a.ajustes, 11716) } else { 0 } };
+    let golpes: U32 = if version > 8 { bytes.u16(ref a.ajustes, 1124515) } else { 1 };
+    let cuatro: U32 = if version > 9 { bytes.u8(ref a.ajustes, 1124517) & 63 } else { 0 };
+    let mut x = A2m {
+        a: a, canales: [], efectos: [], vueltas: [], ondas: Array.fill(0), ondas_n: 32, ondas_prisa: 1,
+        orden: 0, partitura: 0, fila: 0, salto: 0, salto_a: 0, pausa: false, pausa_n: 0,
+        van: 0, desde: 0, rapidez: 6, ritmo: 50, por_golpe: if golpes < 1 { 1 } else { if golpes > 100 { 100 } else { golpes } }, sub: 0, fino: 0,
+        volumen: 63, modo: (modos >> 3 & 1) << 7 | (modos >> 4 & 1) << 6 | (modos >> 6 & 1) << 5,
+        cuatro: cuatro,
+        bateria: modos >> 6 & 1 == 1, escala: modos >> 7 == 1, reinicia: modos & 1 == 1, acabada: false, muda: false,
+    };
+    onda_de_siempre(mut x);
+    for c in 0..20 {
+        let f = fijo(ref x, c);
+        let lados = modos >> 5 & 1 == 1;
+        x.canales.push(Canal {
+            fm: Array.fill(0), hz: 0, hz_guardada: 0, sonido: c + 1, pedido: 0, nota: 0, fila_nota: 0, fila_sonido: 0,
+            vacio: false, lado: if lados { f & 3 } else { 0 }, lado_fijo: lados, fuerza_fija: modos >> 1 & 1 == 1 and f >> 4 & 1 == 1,
+            tope_fijo: modos >> 2 & 1 == 1 and f >> 5 & 1 == 1, fuerza_de_cuatro: f >> 6 & 1 == 1, como_baja: f >> 2 & 3,
+            afina: 0, retraso: 255, corte: 255, porta_nueva: false, macro_sigue: false, vuelta: 256, una: 0, otra: 0,
+            m: 0, m_dura: 0, m_sonido: 0, arp: 0, arp_cuenta: 0, arp_tabla: 0, arp_nota: 0,
+            vib: 0, vib_cuenta: 0, vib_tabla: 0, vib_hz: 0, vib_espera: 0, vib_quieto: false,
+        });
+        for _h in 0..2 {
+            x.efectos.push(Efecto {
+                fila: 0, fila_n: 0, que: 0, n: 0, antes: 0, antes_n: 0, manda: 0, manda_n: 0, resbala: 0,
+                arpegio: 1, arpegio_nota: 0, arpegio_1: 0, arpegio_2: 0, meta: 0, prisa: 0,
+                vibra: 0, vibra_prisa: 0, vibra_hondo: 0, vibra_fino: false, tiembla: 0, tiembla_prisa: 0, tiembla_hondo: 0, tiembla_fino: false,
+                repite: 0, corta: 0, corta_una: 0, corta_otra: 0,
+            });
+        }
+    }
+    for _i in 0..5120 { x.vueltas.push(255); }
+    opl.escribe(mut o, 1, 32);
+    opl.escribe(mut o, 8, 64);
+    opl.escribe(mut o, 261, 1);
+    opl.escribe(mut o, 260, x.cuatro);
+    opl.escribe(mut o, 189, x.modo);
+    al_ritmo(mut x);
+    x.orden = primera_de(ref x);
+    x.partitura = en_orden(ref x, x.orden);
+    x.muda = x.partitura > 127;
+    x
+}
+
+/// Un paso de las tablas y, cada tantos, uno de la canción. Dice si se acaba.
+pub fn paso(x: mut A2m, o: mut opl.Opl) -> Bool {
+    if x.muda { return true; }
+    x.acabada = false;
+    if x.sub == 0 { golpe(mut x, mut o); }
+    x.sub = (x.sub + 1) % x.por_golpe;
+    for c in 0..x.a.canales { tablas(mut x, mut o, c); }
+    x.acabada
+}
+
+/// Los segundos entre dos pasos.
+pub fn espera(x: ref A2m) -> F64 { let r = x.ritmo * x.por_golpe; 1.0 / r.to_f64() }
+
+/// Cómo se llama, con un 0, o quién la hizo, con un 1.
+pub fn dice(d: ref List[U8], que: U32) -> Text effects { alloc } {
+    if que > 1 { return ""; }
+    let a = at2_datos.ajustes(ref d, 86);
+    let en: U64 = if que == 0 { 0 } else { 43 };
+    let n: U64 = bytes.u8(ref a, en);
+    let t = bytes.texto(ref a, en + 1, if n > 42 { 42 } else { n });
+    t.trim().copy()
+}
