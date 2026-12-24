@@ -86,6 +86,10 @@ pub fn recorre(leer: ref Key[FsRead]) -> List[Text] effects { alloc, fs.read } {
 
 /// Apunta un fichero si es una canción que se sabe tocar. Da true si lo es.
 pub fn apunta(leer: ref Key[FsRead], db: ref Db, ruta: ref Text) -> Result[Bool, Fallo] effects { par, extern, alloc, fs.read, fs.write } {
+    // Los instrumentos de Aegis Sonix van sueltos, a cientos: no son canciones.
+    let trozos = ruta.split(".");
+    let fin = trozos[trozos.len() - 1].copy();
+    if fin == "instr" or fin == "ss" { return Ok(false); }
     match fichero.lee(ref leer, ref ruta) {
         Err(_) => Ok(false),
         Ok(d) => {

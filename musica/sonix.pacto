@@ -1,0 +1,703 @@
+module musica.sonix level 1
+
+use comun.bytes
+use maquinas.paula
+
+// Aegis Sonix, del Amiga (1987). La canción es una partitura IFF de las de Electronic Arts (SMUS), y los instrumentos van aparte,
+// en su carpeta: grabaciones de hasta diez octavas o sonidos hechos de una onda de 128 octetos que pasa por un filtro, se
+// mezcla con ella misma o cambia de forma mientras suena.
+//
+// Las reglas salen de leer, sin copiarlos, el estudio del formato de dexvert y dos reproductores: nuade y Seer.
+
+type Instrumento {
+    /// 0, no está; 1, grabación de Sonix; 2, sintetizado; 3, grabación IFF.
+    clase: U32,
+    /// La curva de volumen: a dónde va en cada parte y a qué paso. La última es la de apagarse.
+    metas: List[I64],
+    pasos: List[I64],
+    volumen: I64,
+    /// Las muestras: dónde empiezan, lo que mide la octava más pequeña, dónde repite y qué octavas hay.
+    desde: U64,
+    acaba: U64,
+    unidad: U64,
+    repite: U64,
+    primera: I64,
+    ultima: I64,
+    vibra_hondo: I64,
+    vibra_paso: I64,
+    vibra_espera: I64,
+    /// Lo de los sintetizados: el banco de 64 ondas filtradas, la onda lenta y a qué mueve.
+    banco: U64,
+    lenta: U64,
+    con_curva: Bool,
+    lenta_volumen: I64,
+    lenta_tono: I64,
+    lenta_filtro: I64,
+    lenta_paso: I64,
+    lenta_modo: I64,
+    lenta_espera: I64,
+    filtro: I64,
+    filtro_curva: I64,
+    desliza: I64,
+    giro: I64,
+    giro_hondo: I64,
+}
+
+pub type Voz {
+    chip: paula.Voz,
+    va: U64,
+    fin: U64,
+    suelta: U32,
+    espera: U32,
+    acabada: Bool,
+    /// Si la partitura deja sonar esta pista, y lo fuerte que va.
+    toca: Bool,
+    fuerza: I64,
+    /// El instrumento que pide la pista y el que suena; 64 es ninguno.
+    pide: U64,
+    suyo: U64,
+    clase: U32,
+    fase: U64,
+    nivel: I64,
+    base: I64,
+    vibra: I64,
+    vibra_falta: I64,
+    periodo: I64,
+    cuenta: I64,
+    paso: I64,
+    giro: I64,
+    sentido: I64,
+    lenta_va: I64,
+    lenta_falta: I64,
+    lenta_vale: I64,
+}
+
+pub type Sonix {
+    /// La partitura, los instrumentos, los bancos de ondas y, al final, dos ondas por voz.
+    d: List[U8],
+    instrumentos: List[Instrumento],
+    voces: List[Voz],
+    ondas: U64,
+    maestro: I64,
+    sube: I64,
+    afina: I64,
+    /// Cuadros por pulso, lo que dura un cuadro y el número con el que el programa lo tiene en cuenta en todo.
+    cada: U32,
+    falta_pulso: U32,
+    reloj: F64,
+    tempo: I64,
+    salida: F64,
+    falta: F64,
+    acabada: Bool,
+}
+
+/// Un instrumento que pide la partitura.
+pub type Pedido { registro: U64, nombre: Text }
+
+/// ¿Es una partitura suya, sin instrumentos?
+pub fn es_partitura(d: ref List[U8]) -> Bool effects { alloc } {
+    bytes.pone(ref d, 0, ref "FORM") and bytes.pone(ref d, 8, ref "SMUS") and trozo(ref d, ref "SNX1") > 0
+}
+
+/// ¿Es una partitura con sus instrumentos, como la deja `junta`?
+pub fn es(d: ref List[U8]) -> Bool effects { alloc } { bytes.pone(ref d, 0, ref "SMUJ") }
+
+fn largo(d: ref List[U8], p: U64) -> U64 { let n: U64 = bytes.u32b(ref d, p); n }
+
+/// Dónde empieza lo que lleva el primer trozo con ese nombre; 0 si no hay.
+fn trozo(d: ref List[U8], cual: ref Text) -> U64 effects { alloc } {
+    let mut p: U64 = 12;
+    while p + 8 <= d.len() {
+        if bytes.pone(ref d, p, ref cual) { return p + 8; }
+        let n = largo(ref d, p + 4);
+        p += 8 + n + (n & 1);
+    }
+    0
+}
+
+/// Los instrumentos que pide.
+pub fn pedidos(d: ref List[U8]) -> List[Pedido] effects { alloc } {
+    let mut l: List[Pedido] = [];
+    let mut p: U64 = 12;
+    while p + 8 <= d.len() and l.len() < 64 {
+        let n = largo(ref d, p + 4);
+        if n > 4 and n < 260 and bytes.pone(ref d, p, ref "INS1") {
+            let r: U64 = bytes.u8(ref d, p + 8);
+            let nombre = bytes.texto(ref d, p + 12, n - 4);
+            if r < 64 and not nombre.is_empty() { l.push(Pedido { registro: r, nombre: nombre }); }
+        }
+        p += 8 + n + (n & 1);
+    }
+    l
+}
+
+/// Las muestras que nombra un instrumento; vacío si no le hacen falta.
+pub fn muestra_de(i: ref List[U8]) -> Text effects { alloc } {
+    if bytes.pone(ref i, 0, ref "SampledSound") { bytes.texto(ref i, 68, 32) } else { "" }
+}
+
+/// Empieza el fichero que lo lleva todo.
+pub fn junta(d: ref List[U8]) -> List[U8] effects { alloc } {
+    let mut l = "SMUJ".bytes();
+    pon(mut l, ref d);
+    l
+}
+
+/// Le añade un instrumento y sus muestras.
+pub fn mete(l: mut List[U8], registro: U64, instrumento: ref List[U8], muestras: ref List[U8]) effects { alloc } {
+    l.push(registro & 63);
+    pon(mut l, ref instrumento);
+    pon(mut l, ref muestras);
+}
+
+fn pon(l: mut List[U8], d: ref List[U8]) effects { alloc } {
+    for i in 0..4 { l.push((d.len() >> (24 - i * 8)) & 255); }
+    for x in d { l.push(x); }
+}
+
+/// Lo que dice la partitura: su título y los nombres de los instrumentos, uno por línea.
+pub fn titulo(d: ref List[U8]) -> Text effects { alloc } {
+    let s = suya(ref d);
+    let p = trozo(ref s, ref "NAME");
+    if p == 0 { "" } else { bytes.texto(ref s, p, largo(ref s, p - 4)) }
+}
+
+/// Los nombres de los instrumentos, uno por línea, y los que faltan.
+pub fn nombres(d: ref List[U8]) -> Text effects { alloc } {
+    let s = suya(ref d);
+    let hay = estan(ref d);
+    let mut t = "";
+    for p in pedidos(ref s) {
+        let mut esta = false;
+        for h in hay { if h == p.registro { esta = true; } }
+        t = t + (if t.is_empty() { "" } else { "\n" }) + p.nombre + (if esta { "" } else { " (falta)" });
+    }
+    t
+}
+
+fn estan(d: ref List[U8]) -> List[U64] effects { alloc } {
+    let mut l: List[U64] = [];
+    let mut p = 8 + largo(ref d, 4);
+    while p + 9 <= d.len() {
+        l.push(bytes.u8(ref d, p));
+        p += 5 + largo(ref d, p + 1);
+        p += 4 + largo(ref d, p);
+    }
+    l
+}
+
+/// La partitura sola.
+fn suya(d: ref List[U8]) -> List[U8] effects { alloc } {
+    let n = largo(ref d, 4);
+    let mut l: List[U8] = [];
+    for i in 0..n { if 8 + i < d.len() { l.push(d[8 + i]); } }
+    l
+}
+
+fn palabra(d: ref List[U8], p: U64) -> I64 { let x: I64 = bytes.u16b(ref d, p); x }
+
+fn ninguno() -> Instrumento effects { alloc } {
+    Instrumento {
+        clase: 0, metas: [0, 0, 0, 0], pasos: [0, 0, 0, 0], volumen: 0, desde: 0, acaba: 0, unidad: 0, repite: 0, primera: 0, ultima: 0, vibra_hondo: 0,
+        vibra_paso: 0, vibra_espera: 0, banco: 0, lenta: 0, con_curva: false, lenta_volumen: 0, lenta_tono: 0, lenta_filtro: 0, lenta_paso: 0,
+        lenta_modo: 0, lenta_espera: 0, filtro: 0, filtro_curva: 0, desliza: 0, giro: 0, giro_hondo: 0,
+    }
+}
+
+/// Lee un instrumento que ocupa de `p` a `p + n`, con las muestras de `m` a `m + k`. El banco de los sintetizados se añade a `d`.
+fn instrumento(d: mut List[U8], p: U64, n: U64, m: U64, k: U64) -> Instrumento effects { alloc } {
+    let mut x = ninguno();
+    if n > 100 and bytes.pone(ref d, p, ref "FORM") and bytes.pone(ref d, p + 8, ref "8SVX") { de_iff(ref d, p, n, mut x); return x; }
+    if n >= 128 and bytes.pone(ref d, p, ref "SampledSound") {
+        if k < 64 { return x; }
+        x.volumen = palabra(ref d, p + 104);
+        for i in 0..4 { x.metas[i] = palabra(ref d, p + 106 + i * 2); x.pasos[i] = palabra(ref d, p + 114 + i * 2); }
+        x.vibra_hondo = palabra(ref d, p + 122);
+        x.vibra_paso = palabra(ref d, p + 124);
+        x.vibra_espera = palabra(ref d, p + 126);
+        x.unidad = bytes.u16b(ref d, m);
+        x.repite = bytes.u16b(ref d, m + 2);
+        x.primera = bytes.i8(ref d, m + 4);
+        x.ultima = bytes.i8(ref d, m + 5);
+        x.desde = m + 62;
+        x.acaba = m + k;
+        if x.repite > x.unidad { x.repite = x.unidad; }
+        if x.unidad > 0 and x.primera >= 0 and x.ultima <= 10 { x.clase = 1; }
+        return x;
+    }
+    // Los sintetizados: algunos vienen con el nombre de la clase en blanco.
+    if n < 502 or not bytes.pone(ref d, p, ref "Synthesis") and largo(ref d, p) != 0 { return x; }
+    x.clase = 2;
+    x.lenta = p + 196;
+    x.volumen = palabra(ref d, p + 460);
+    x.con_curva = palabra(ref d, p + 462) != 0;
+    x.lenta_volumen = palabra(ref d, p + 464);
+    x.desliza = palabra(ref d, p + 466);
+    x.lenta_tono = palabra(ref d, p + 468);
+    x.filtro = palabra(ref d, p + 470);
+    x.filtro_curva = palabra(ref d, p + 472);
+    x.lenta_filtro = palabra(ref d, p + 474);
+    x.lenta_paso = palabra(ref d, p + 476);
+    x.lenta_modo = corto(palabra(ref d, p + 478));
+    x.lenta_espera = palabra(ref d, p + 480);
+    x.giro = palabra(ref d, p + 482);
+    x.giro_hondo = corto(palabra(ref d, p + 484));
+    for i in 0..4 { x.metas[i] = palabra(ref d, p + 486 + i * 2); x.pasos[i] = palabra(ref d, p + 494 + i * 2); }
+    x.banco = d.len();
+    filtra(mut d, p + 68);
+    x
+}
+
+/// Una grabación IFF: las octavas van de la más aguda a la más grave, cada una el doble de larga.
+fn de_iff(d: ref List[U8], p: U64, n: U64, x: mut Instrumento) effects { alloc } {
+    let mut q = p + 12;
+    let mut cabecera: U64 = 0;
+    while q + 8 <= p + n {
+        let k = largo(ref d, q + 4);
+        if bytes.pone(ref d, q, ref "VHDR") and k >= 20 { cabecera = q + 8; }
+        if bytes.pone(ref d, q, ref "BODY") {
+            x.desde = q + 8;
+            x.acaba = if q + 8 + k < p + n { q + 8 + k } else { p + n };
+        }
+        q += 8 + k + (k & 1);
+    }
+    if cabecera == 0 or x.desde == 0 or bytes.u8(ref d, cabecera + 15) != 0 { return (); }
+    let uno = largo(ref d, cabecera);
+    let otra = largo(ref d, cabecera + 4);
+    if uno + otra > 1000000 or uno + otra == 0 { return (); }
+    let mut octavas: I64 = bytes.u8(ref d, cabecera + 14);
+    if octavas == 0 { octavas = 1; }
+    // Lo que mide un ciclo dice en qué octava está: se parte por la mitad hasta que no se puede más.
+    let mut a = uno >> 1;
+    let mut b = otra >> 1;
+    let mut c = largo(ref d, cabecera + 8) >> 1;
+    let mut baja: I64 = 1;
+    while (a | b) & 1 == 0 and c != 1 and baja + octavas < 8 { a = a >> 1; b = b >> 1; c = c >> 1; baja += 1; }
+    x.unidad = uno + otra;
+    x.repite = if otra == 0 { x.unidad } else { uno };
+    x.primera = baja;
+    x.ultima = baja + octavas - 1;
+    x.volumen = largo(ref d, cabecera + 16) >> 1 & 65535;
+    x.clase = 3;
+}
+
+/// Añade a `d` las 64 versiones filtradas de la onda que empieza en `p`, de la más clara a la más apagada.
+fn filtra(d: mut List[U8], p: U64) effects { alloc } {
+    let cortes: Array[I64, 64] = [
+        32768, 30339, 28090, 26007, 24080, 22295, 20642, 19112, 17695, 16384, 15169, 14045, 13003, 12040, 11147, 10321, 9556, 8847, 8192, 7584, 7022,
+        6501, 6020, 5573, 5160, 4778, 4423, 4096, 3792, 3511, 3250, 3010, 2786, 2580, 2389, 2211, 2048, 1896, 1755, 1625, 1505, 1393, 1290, 1194, 1105,
+        1024, 948, 877, 812, 752, 696, 645, 597, 552, 512, 474, 438, 406, 376, 348, 322, 298, 276, 256,
+    ];
+    let mut onda: List[I64] = [];
+    for i in 0..128 { onda.push(bytes.i8(ref d, p + i)); }
+    let mut empuje: I64 = 0;
+    let mut sale: I64 = onda[127] * 128;
+    for c in cortes {
+        let frena = ((32768 - c) * 58982) >> 16;
+        for y in onda {
+            let falta = corto(y * 128 - sale);
+            empuje = corto(empuje + ((falta * (c >> 1)) >> 14));
+            sale = corto(sale + empuje);
+            d.push((sale >> 7) & 255);
+            empuje = (empuje * frena) >> 15;
+        }
+    }
+}
+
+/// Lo que queda de un número en 16 bits con signo.
+fn corto(x: I64) -> I64 { let y = x & 65535; if y > 32767 { y - 65536 } else { y } }
+
+fn calla() -> Voz {
+    Voz {
+        chip: paula.nueva(), va: 0, fin: 0, suelta: 0, espera: 0, acabada: true, toca: false, fuerza: 255, pide: 64, suyo: 64, clase: 0, fase: 0,
+        nivel: 0, base: 0, vibra: 0, vibra_falta: 0, periodo: 0, cuenta: 0, paso: 0, giro: 0, sentido: 1, lenta_va: 0, lenta_falta: 0, lenta_vale: 0,
+    }
+}
+
+/// Pone la velocidad: cuántos cuadros lleva un pulso y lo que dura cada uno.
+fn velocidad(x: mut Sonix, pide: U64) {
+    let tabla: Array[I64, 128] = [
+        64131, 62757, 61412, 60096, 58809, 57548, 56315, 55108, 53928, 52772, 51641, 50535, 49452, 48392, 47355, 46340, 45347, 44376, 43425, 42494,
+        41584, 40693, 39821, 38967, 38132, 37315, 36516, 35733, 34968, 34218, 33485, 32768, 32065, 31378, 30706, 30048, 29404, 28774, 28157, 27554,
+        26964, 26386, 25820, 25267, 24726, 24196, 23677, 23170, 22673, 22188, 21712, 21247, 20792, 20346, 19910, 19483, 19066, 18657, 18258, 17866,
+        17484, 17109, 16742, 16384, 16032, 15689, 15353, 15024, 14702, 14387, 14078, 13777, 13482, 13193, 12910, 12633, 12363, 12098, 11838, 11585,
+        11336, 11094, 10856, 10623, 10396, 10173, 9955, 9741, 9533, 9328, 9129, 8933, 8742, 8554, 8371, 8192, 8016, 7844, 7676, 7512, 7351, 7193, 7039,
+        6888, 6741, 6596, 6455, 6316, 6181, 6049, 5919, 5792, 5668, 5547, 5428, 5311, 5198, 5086, 4977, 4870, 4766, 4664, 4564, 4466, 4371, 4277, 4185,
+        4096,
+    ];
+    let mut vale = tabla[0];
+    if pide >= 3601 {
+        let quiero: I64 = 235929600 / pide;
+        vale = tabla[127];
+        let mut visto = false;
+        for t in tabla { if not visto and t <= quiero { vale = t; visto = true; } }
+    }
+    let cada = if vale >> 12 == 0 { 1 } else { vale >> 12 };
+    x.cada = cada;
+    x.tempo = (vale << 15) / (cada << 12);
+    x.reloj = ((x.tempo * 11932) >> 15).to_f64() + 1.0;
+}
+
+/// Prepara una canción para sonar a `salida` instantes por segundo.
+pub fn monta(d: ref List[U8], salida: U32) -> Option[Sonix] effects { alloc } {
+    let s = suya(ref d);
+    let cabeza = trozo(ref s, ref "SHDR");
+    let ajuste = trozo(ref s, ref "SNX1");
+    if cabeza == 0 or ajuste == 0 { return None; }
+    let mut x = Sonix {
+        d: d.copy(), instrumentos: [], voces: [], ondas: 0, maestro: bytes.u8(ref s, cabeza + 2), sube: (corto(palabra(ref s, ajuste)) >> 4) - 8,
+        afina: 4224 - corto(palabra(ref s, ajuste + 2)), cada: 1, falta_pulso: 0, reloj: 1.0, tempo: 32768, salida: salida.to_f64(), falta: 0.0, acabada: false,
+    };
+    if x.maestro < 128 { x.maestro = x.maestro * 2; }
+    velocidad(mut x, bytes.u16b(ref s, cabeza));
+    for i in 0..64 { let _i = i; x.instrumentos.push(ninguno()); }
+    let mut p = 8 + largo(ref d, 4);
+    let mut hay = false;
+    while p + 9 <= d.len() {
+        let r: U64 = bytes.u8(ref d, p);
+        let n = largo(ref d, p + 1);
+        let m = p + 9 + n;
+        let k = largo(ref d, p + 5 + n);
+        if r < 64 and m + k <= d.len() and x.d.len() < d.len() + 64 * 8192 {
+            x.instrumentos[r] = instrumento(mut x.d, p + 5, n, m, k);
+            if x.instrumentos[r].clase > 0 { hay = true; }
+        }
+        p = m + k;
+    }
+    if not hay { return None; }
+    // Un octeto de más, que la última onda del último banco puede pedir, y las dos ondas de cada voz.
+    x.d.push(0);
+    x.d.push(0);
+    x.ondas = x.d.len();
+    for i in 0..1024 { let _i = i; x.d.push(0); }
+    // Las pistas: las cuatro primeras que lleven algo.
+    p = 12;
+    while p + 8 <= s.len() and x.voces.len() < 4 {
+        let n = largo(ref s, p + 4);
+        if n > 0 and bytes.pone(ref s, p, ref "TRAK") {
+            let mut v = calla();
+            let marca = largo(ref s, ajuste + 8 + x.voces.len() * 4);
+            v.va = p + 16;
+            v.fin = p + 16 + n;
+            if p + 8 + n > s.len() { v.fin = 8 + s.len(); }
+            v.toca = marca != 0;
+            // Lo fuerte que va la pista es lo último que diga, desde el principio.
+            let mut q = p + 8;
+            while q + 2 <= p + 8 + n { if bytes.u8(ref s, q) == 132 { let y: I64 = bytes.u8(ref s, q + 1) & 127; v.fuerza = y * 2; } q += 2; }
+            if marca & 65535 != 1 { v.fuerza = v.fuerza >> 1; }
+            v.acabada = false;
+            v.espera = 1;
+            // Al volver a empezar hay que saber dónde empezaba.
+            x.voces.push(v);
+        }
+        p += 8 + n + (n & 1);
+    }
+    if x.voces.len() == 0 { return None; }
+    while x.voces.len() < 4 { x.voces.push(calla()); }
+    Some(x)
+}
+
+/// Vuelve a poner las pistas al principio.
+fn vuelve(x: mut Sonix) effects { alloc } {
+    let n = 8 + largo(ref x.d, 4);
+    let mut p: U64 = 20;
+    let mut i: U64 = 0;
+    while p + 8 <= n and i < 4 {
+        let k = largo(ref x.d, p + 4);
+        if k > 0 and bytes.pone(ref x.d, p, ref "TRAK") {
+            apaga(mut x.voces[i]);
+            x.voces[i].va = p + 8;
+            x.voces[i].acabada = false;
+            x.voces[i].suelta = 0;
+            x.voces[i].espera = 1;
+            x.voces[i].pide = 64;
+            i += 1;
+        }
+        p += 8 + k + (k & 1);
+    }
+}
+
+fn apaga(v: mut Voz) { v.fase = 3; }
+
+/// Un pulso de una pista: 32 hacen una redonda.
+fn pulso(x: mut Sonix, i: U64) requires i < x.voces.len() "hay cuatro voces" {
+    if x.voces[i].acabada { return (); }
+    if x.voces[i].suelta > 0 {
+        x.voces[i].suelta -= 1;
+        if x.voces[i].suelta == 0 { apaga(mut x.voces[i]); }
+        return ();
+    }
+    if x.voces[i].espera > 0 {
+        x.voces[i].espera -= 1;
+        if x.voces[i].espera > 0 { return (); }
+    }
+    while x.voces[i].va + 2 <= x.voces[i].fin {
+        let que: U64 = bytes.u8(ref x.d, x.voces[i].va);
+        let dato: U64 = bytes.u8(ref x.d, x.voces[i].va + 1);
+        x.voces[i].va += 2;
+        if que == 255 and dato == 255 { x.voces[i].acabada = true; return (); }
+        if que == 129 { x.voces[i].pide = if dato < 64 { dato } else { 64 }; }
+        // De la redonda a la semicorchea; con puntillo, la mitad más.
+        let duran: Array[U32, 16] = [32, 16, 8, 4, 2, 0, 0, 0, 48, 24, 12, 6, 3, 0, 0, 0];
+        let dura = duran[dato & 15];
+        // Un cero entero lo pone el programa donde había algo que no usa.
+        if que <= 128 and dura > 0 and que + dato > 0 {
+            x.voces[i].espera = dura;
+            let pide = x.voces[i].pide;
+            if que < 128 and pide < 64 and x.voces[i].toca {
+                if x.instrumentos[pide].clase > 0 {
+                    let nota: I64 = que;
+                    arranca(mut x, i, nota + x.sube);
+                    let suena = dura * 3 / 4;
+                    x.voces[i].suelta = suena;
+                    x.voces[i].espera = dura - suena;
+                }
+            }
+            return ();
+        }
+    }
+    x.voces[i].acabada = true;
+}
+
+/// Lo que mide cada semitono, de do a si, respecto a 32768.
+fn semitono(n: I64) -> I64 {
+    let t: Array[I64, 12] = [32768, 30929, 29193, 27554, 26008, 24548, 23170, 21870, 20643, 19484, 18390, 17358];
+    let k: U64 = if n < 0 { 0 } else { n % 12 };
+    t[k]
+}
+
+/// Empieza una nota.
+fn arranca(x: mut Sonix, i: U64, pide: I64) requires i < x.voces.len() "hay cuatro voces" {
+    let cual = x.voces[i].pide;
+    if cual >= x.instrumentos.len() { return (); }
+    let clase = x.instrumentos[cual].clase;
+    let otra = x.voces[i].clase != clase;
+    // Las notas que no caben no suenan, y la de antes sigue, pero ya con este instrumento.
+    if clase == 2 {
+        let n = pide & 255;
+        if n < 36 or n >= 108 { if not otra { x.voces[i].suyo = cual; } return (); }
+        let baja: U64 = (n - 36) / 12 + 17;
+        let nuevo = (54728 * semitono(n)) >> baja;
+        let viejo = x.voces[i].periodo;
+        if viejo == 0 { x.voces[i].periodo = nuevo; x.voces[i].cuenta = 0; } else {
+            let cuenta = (((x.instrumentos[cual].desliza << 15) / x.tempo) >> 3) + 1;
+            let paso = (nuevo - viejo) / cuenta;
+            x.voces[i].periodo = nuevo - paso * cuenta;
+            x.voces[i].cuenta = cuenta;
+            x.voces[i].paso = paso;
+        }
+        if x.instrumentos[cual].giro == 0 { x.voces[i].giro = 0; }
+        x.voces[i].sentido = 1;
+        x.voces[i].lenta_falta = 0;
+        if x.instrumentos[cual].lenta_modo != 0 {
+            x.voces[i].lenta_va = 0;
+            x.voces[i].lenta_falta = ((x.instrumentos[cual].lenta_espera << 15) / x.tempo) >> 2;
+            x.voces[i].lenta_vale = bytes.i8(ref x.d, x.instrumentos[cual].lenta);
+        }
+        if otra { paula.apaga(mut x.voces[i].chip); }
+    } else {
+        let n = if pide < 1 { 1 } else { if pide > 127 { 127 } else { pide } };
+        let octava = 10 - n / 12;
+        let primera = x.instrumentos[cual].primera;
+        if octava < primera or octava > x.instrumentos[cual].ultima { if otra { paula.apaga(mut x.voces[i].chip); x.voces[i].clase = 0; } else { x.voces[i].suyo = cual; } return (); }
+        x.voces[i].base = (54728 * semitono(n)) >> 15;
+        x.voces[i].vibra = 0;
+        x.voces[i].vibra_falta = ((x.instrumentos[cual].vibra_espera << 15) / x.tempo) >> 1;
+        let acaba = x.instrumentos[cual].acaba;
+        let unidad = x.instrumentos[cual].unidad;
+        // Las grabaciones de Sonix miden según su octava; las IFF, según el sitio que ocupan.
+        let e: U64 = if clase == 1 { octava } else { octava - primera };
+        let salta: U64 = if clase == 1 { primera } else { 0 };
+        let desde = x.instrumentos[cual].desde + (unidad << e) - (unidad << salta);
+        if desde >= acaba { return (); }
+        let mide = if (unidad << e) > acaba - desde { acaba - desde } else { unidad << e };
+        let vuelta = x.instrumentos[cual].repite << e;
+        // La primera vez, las de Sonix suenan enteras y las IFF, solo hasta donde repiten: es lo mismo.
+        x.voces[i].chip.luego = desde;
+        x.voces[i].chip.luego_largo = mide;
+        paula.enciende(mut x.voces[i].chip);
+        x.voces[i].chip.luego = desde + vuelta;
+        x.voces[i].chip.luego_largo = if vuelta < mide { mide - vuelta } else { 0 };
+    }
+    // Si seguía sonando, el volumen sigue por donde iba.
+    if otra or x.voces[i].fase == 3 { x.voces[i].fase = 0; }
+    if otra { x.voces[i].nivel = 0; }
+    x.voces[i].clase = clase;
+    x.voces[i].suyo = cual;
+}
+
+/// La curva de volumen avanza un cuadro.
+fn curva(y: ref Instrumento, v: mut Voz, tempo: I64) {
+    let f = if v.fase > 3 { 3 } else { v.fase };
+    if f >= y.metas.len() or f >= y.pasos.len() { return (); }
+    let meta = y.metas[f] << 16;
+    let p = y.pasos[f];
+    let baja: U64 = (p >> 5) ^ 7;
+    let paso = if baja > 31 { 0 } else { ((p & 31) + 33) * tempo * 8 >> baja };
+    let falta = meta - v.nivel;
+    if falta <= paso and falta >= 0 - paso { v.nivel = meta; if f < 2 { v.fase = f + 1; } } else { v.nivel += if falta < 0 { 0 - paso } else { paso }; }
+}
+
+/// La onda lenta de los sintetizados.
+fn lenta(d: ref List[U8], y: ref Instrumento, v: mut Voz, tempo: I64) {
+    if v.lenta_falta < 0 { return (); }
+    if v.lenta_falta > 0 { v.lenta_falta -= 1; return (); }
+    let va = v.lenta_va + ((y.lenta_paso * tempo * 64 >> 16) & 65535);
+    if va > 65535 and y.lenta_modo > 0 { v.lenta_falta = -1; return (); }
+    v.lenta_va = va & 65535;
+    let k: U64 = v.lenta_va >> 8;
+    v.lenta_vale = bytes.i8(ref d, y.lenta + k);
+}
+
+/// Un cuadro de una grabación: el vibrato, en triángulo, y el volumen.
+fn graba(y: ref Instrumento, v: mut Voz, afina: I64, maestro: I64, tempo: I64) {
+    let mut f = afina;
+    if y.clase == 1 {
+        if v.vibra_falta > 0 { v.vibra_falta -= 1; } else { v.vibra = (v.vibra + ((y.vibra_paso * tempo << 7 >> 16) & 65535) + 64) & 65535; }
+        let mut t = ((v.vibra >> 7) + 128) & 511;
+        if t & 256 != 0 { t = t ^ 255; }
+        t = (t ^ 128) & 255;
+        let vale = if t > 127 { 256 - t } else { 0 - t };
+        f += corto(vale * y.vibra_hondo) >> 7;
+        curva(ref y, mut v, tempo);
+    }
+    v.chip.periodo = (v.base * (f & 65535)) >> 19;
+    let mut n = ((maestro + 1) * v.fuerza) >> 8;
+    if y.clase == 1 {
+        n = ((n + 1) * y.volumen) >> 8;
+        n = (n * (v.nivel >> 16)) >> 10;
+    } else {
+        n = if v.fase == 3 { 0 } else { ((n + 1) * y.volumen) >> 17 };
+    }
+    volumen(mut v, n);
+}
+
+fn volumen(v: mut Voz, n: I64) {
+    let k = n & 127;
+    v.chip.volumen = if k > 64 { 64 } else { k };
+}
+
+/// Un cuadro de un sintetizado: se rehace la onda entera.
+fn sintetiza(x: mut Sonix, i: U64) requires i < x.voces.len() "hay cuatro voces" {
+    let cual = x.voces[i].suyo;
+    if cual >= x.instrumentos.len() or x.voces[i].periodo == 0 { return (); }
+    curva(ref x.instrumentos[cual], mut x.voces[i], x.tempo);
+    lenta(ref x.d, ref x.instrumentos[cual], mut x.voces[i], x.tempo);
+    let vale = x.voces[i].lenta_vale;
+    let nivel = x.voces[i].nivel >> 16;
+    // Qué onda del banco toca.
+    let corte = (corto(vale * x.instrumentos[cual].lenta_filtro) >> 8) + (x.instrumentos[cual].filtro ^ 255) - (nivel * x.instrumentos[cual].filtro_curva >> 8);
+    let banda: U64 = (corte & 255) >> 2;
+    let onda = x.instrumentos[cual].banco + banda * 128;
+    if x.voces[i].cuenta > 0 { x.voces[i].cuenta -= 1; x.voces[i].periodo += x.voces[i].paso; }
+    // Cuanto más aguda, menos puntos lleva: de 128 a 4.
+    let mut periodo = x.voces[i].periodo;
+    let mut e: U64 = 5;
+    while periodo > 428 and e > 0 { periodo = periodo >> 1; e -= 1; }
+    let puntos: U64 = 128 >> e;
+    // La que no está sonando.
+    let mia = x.ondas + i * 256;
+    let sale = if x.voces[i].chip.desde == mia { mia + 128 } else { mia };
+    let giro = x.instrumentos[cual].giro;
+    let hondo = x.instrumentos[cual].giro_hondo;
+    if giro == 0 or hondo == 0 {
+        let mut lejos: U64 = 0;
+        if giro > 0 {
+            x.voces[i].giro = (x.voces[i].giro + (giro * x.tempo >> 13)) & 65535;
+            lejos = x.voces[i].giro >> 9;
+        }
+        for k in 0..puntos {
+            let a = bytes.i8(ref x.d, onda + (k << e));
+            let b = bytes.i8(ref x.d, onda + (((k << e) + lejos) & 127));
+            x.d[sale + k] = ((a + b) >> 1) & 255;
+        }
+    } else {
+        // La primera mitad se estira lo que se encoge la segunda, y al llegar al tope vuelve.
+        let suma = corto(x.voces[i].giro) + corto((giro * x.tempo >> 11) * x.voces[i].sentido);
+        let mut va = corto(suma);
+        if va != suma {
+            if va == -32768 { va += x.voces[i].sentido; }
+            x.voces[i].sentido = 0 - x.voces[i].sentido;
+            va = 0 - va;
+        }
+        x.voces[i].giro = va;
+        let mueve = (va * hondo) >> (17 + e);
+        let media: I64 = 64 >> e;
+        let mut k: U64 = 0;
+        for lado in 0..2 {
+            let largo = if lado == 0 { media + mueve } else { media - mueve };
+            let mut p: I64 = lado * 64;
+            let mut resto: I64 = 0;
+            let mut j: I64 = 0;
+            while j < largo and k < puntos {
+                let q: U64 = p;
+                x.d[sale + k] = bytes.u8(ref x.d, onda + q);
+                resto -= 64 % largo;
+                p += 64 / largo;
+                // Al encoger, el programa se salta siempre un punto tras el primero.
+                if resto < 0 { resto += largo; p += 1; } else { if j == 0 and lado == 0 and mueve < 0 { p += 1; } }
+                k += 1;
+                j += 1;
+            }
+        }
+        while k < puntos { x.d[sale + k] = 0; k += 1; }
+    }
+    x.voces[i].chip.luego = sale;
+    x.voces[i].chip.luego_largo = puntos;
+    if not x.voces[i].chip.suena { paula.enciende(mut x.voces[i].chip); }
+    let f = (corto(vale * x.instrumentos[cual].lenta_tono) >> 7) + x.afina;
+    let mut suena = (periodo * (f & 65535)) >> 12;
+    if suena < 1 { suena = 1; }
+    x.voces[i].chip.periodo = suena;
+    let mut n = x.instrumentos[cual].volumen;
+    if x.instrumentos[cual].lenta_volumen != 0 { n += corto((0 - vale) * x.instrumentos[cual].lenta_volumen) >> 8; }
+    if x.instrumentos[cual].con_curva { n = ((n & 65535) * nivel) >> 8; } else { if x.voces[i].fase == 3 { n = 0; } }
+    n = (((n & 255) + 1) * x.maestro) >> 8;
+    n = ((n + 1) * x.voces[i].fuerza) >> 8;
+    volumen(mut x.voces[i], (n + 1) >> 2);
+}
+
+fn paso(x: mut Sonix) effects { alloc } {
+    // El reloj del Amiga europeo.
+    x.falta += x.salida * x.reloj / 709379.0;
+    if x.falta_pulso == 0 {
+        x.falta_pulso = x.cada;
+        for i in 0..x.voces.len() { pulso(mut x, i); }
+        let mut quedan = false;
+        for v in x.voces { if not v.acabada { quedan = true; } }
+        if not quedan {
+            x.acabada = true;
+            vuelve(mut x);
+            for i in 0..x.voces.len() { pulso(mut x, i); }
+        }
+    }
+    x.falta_pulso -= 1;
+    for i in 0..x.voces.len() {
+        let clase = x.voces[i].clase;
+        let suyo = x.voces[i].suyo;
+        if clase == 2 { sintetiza(mut x, i); } else { if clase > 0 { graba(ref x.instrumentos[suyo], mut x.voces[i], x.afina, x.maestro, x.tempo); } }
+    }
+}
+
+/// Suma `n` instantes de música a `sale`.
+pub fn rellena(x: mut Sonix, sale: mut List[F32], n: U64) effects { alloc } requires sale.len() >= n * 2 "dos números por instante" {
+    let mut hecho: U64 = 0;
+    while hecho < n {
+        while x.falta < 1.0 { paso(mut x); }
+        let mut k: U64 = x.falta.to_i64();
+        if k > n - hecho { k = n - hecho; }
+        x.falta -= k.to_f64();
+        for i in 0..x.voces.len() {
+            let izquierda = i == 0 or i == 3;
+            paula.mezcla(mut x.voces[i].chip, ref x.d, mut sale, hecho, k, if izquierda { 1.0 } else { 0.4 }, if izquierda { 0.4 } else { 1.0 }, x.salida);
+        }
+        hecho += k;
+    }
+}
+
+/// Los instantes que dura, o `tope` si no acaba antes. La deja en su final.
+pub fn dura(x: mut Sonix, tope: U64) -> U64 effects { alloc } {
+    let mut n = 0.0;
+    while not x.acabada and n < tope.to_f64() { x.falta = 0.0; paso(mut x); n += x.falta; }
+    n.to_i64()
+}

@@ -17,6 +17,7 @@ use musica.mfp
 use musica.midi
 use musica.pokeynoise
 use musica.quartet
+use musica.sonix
 use musica.soundsmith
 use musica.tfmx
 
@@ -96,6 +97,69 @@ fn con_instrumentos(leer: ref Key[FsRead], ruta: ref Text, d: List[U8]) -> List[
             t
         },
     }
+}
+
+/// Lo que hay en una carpeta, con la ruta entera; vacío si no está.
+fn hay_en(leer: ref Key[FsRead], carpeta: ref Text) -> List[Text] effects { alloc, fs.read } {
+    match leer.list(if carpeta == "" { "." } else { carpeta.copy() }) {
+        Err(_) => [],
+        Ok(l) => { let mut r: List[Text] = []; for n in l { r.push(if carpeta == "" { n.copy() } else { carpeta + "/" + n }); } r },
+    }
+}
+
+/// El fichero que acaba así, sin mirar mayúsculas; vacío si no está.
+fn entre(leer: ref Key[FsRead], hay: ref List[Text], nombre: Text) -> List[U8] effects { alloc, fs.read } {
+    let entero = "/" + nombre;
+    let quiero = minusculas(ref entero);
+    for n in hay {
+        if n.byte_len() >= quiero.len() {
+            let m = minusculas(ref n);
+            let mut igual = true;
+            for i in 0..quiero.len() { if m[m.len() - quiero.len() + i] != quiero[i] { igual = false; } }
+            if igual { return match leer.read_bytes(n) { Err(_) => [], Ok(x) => x, }; }
+        }
+    }
+    []
+}
+
+/// Una partitura de Aegis Sonix con sus instrumentos, que están en la carpeta "Instruments" de al lado o en la de más arriba.
+fn con_sonix(leer: ref Key[FsRead], ruta: ref Text, d: ref List[U8]) -> Result[List[U8], Text] effects { alloc, fs.read } {
+    let mut mia = "";
+    let mut madre = "";
+    let partes = ruta.split("/");
+    for i in 0..partes.len() {
+        if i + 1 < partes.len() { mia = mia + (if i == 0 { "" } else { "/" }) + partes[i]; }
+        if i + 2 < partes.len() { madre = madre + (if i == 0 { "" } else { "/" }) + partes[i]; }
+    }
+    let instrumentos = "/instruments".bytes();
+    let mut hay: List[Text] = [];
+    for vez in 0..2 {
+        // Los de una carpeta de la que cuelgan los de todos, después de los suyos.
+        if vez == 0 or partes.len() > 1 {
+            let donde = if vez == 0 { mia.copy() } else { madre.copy() };
+            for n in hay_en(ref leer, ref donde) {
+                let m = "/" + n;
+                let c = minusculas(ref m);
+                if vez == 0 { hay.push(m); }
+                let mut es = c.len() >= instrumentos.len();
+                if es { for i in 0..instrumentos.len() { if c[c.len() - instrumentos.len() + i] != instrumentos[i] { es = false; } } }
+                if es { for k in hay_en(ref leer, ref n) { hay.push(k.copy()); } }
+            }
+        }
+    }
+    let mut j = sonix.junta(ref d);
+    let mut ninguno = true;
+    for p in sonix.pedidos(ref d) {
+        let i = entre(ref leer, ref hay, p.nombre + ".instr");
+        if i.len() > 0 {
+            let quiere = sonix.muestra_de(ref i);
+            let mut m: List[U8] = if quiere.is_empty() { [] } else { entre(ref leer, ref hay, quiere + ".ss") };
+            if m.len() == 0 and not quiere.is_empty() { m = entre(ref leer, ref hay, p.nombre + ".ss"); }
+            sonix.mete(mut j, p.registro, ref i, ref m);
+            ninguno = false;
+        }
+    }
+    if ninguno { Err("faltan sus instrumentos, que van en la carpeta Instruments") } else { Ok(j) }
 }
 
 /// Un nombre en minúsculas, octeto a octeto.
@@ -276,6 +340,7 @@ pub fn lee(leer: ref Key[FsRead], ruta: ref Text) -> Result[List[U8], Text] effe
                 let otra = suyo(ref leer, ref ruta, fst.muestras(ref d, true));
                 return Ok(fst.junta(ref d, ref una, ref otra));
             }
+            if sonix.es_partitura(ref d) { return con_sonix(ref leer, ref ruta, ref d); }
             if goat.es(ref d) { return Ok(goat.con_nombre(ref d, ref ruta)); }
             if mbm.es_partitura(ref d) {
                 let una = suyo(ref leer, ref ruta, mbm.muestras(ref d));
