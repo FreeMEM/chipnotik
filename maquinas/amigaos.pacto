@@ -112,7 +112,8 @@ fn reserva(s: mut Sistema, b: ref St, n: U32) -> U32 {
     let cabe = b.ram.len();
     let fin: U64 = s.libre;
     let quiere: U64 = n;
-    if fin + quiere + 32 > cabe { return 0; }
+    // Arriba del todo está la pila.
+    if fin + quiere + 8192 > cabe { return 0; }
     let q = s.libre;
     s.libre += n + 23 & 4294967288;
     q
