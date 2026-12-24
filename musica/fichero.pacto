@@ -13,6 +13,7 @@ use musica.hatlelid
 use musica.loriciel
 use musica.mbm
 use musica.maxtrax
+use musica.maximo
 use musica.mdx
 use musica.mfp
 use musica.midi
@@ -51,6 +52,9 @@ fn de_muestras(ruta: ref Text) -> Text effects { alloc } {
     }
     t
 }
+
+/// El nombre de un fichero, sin su carpeta.
+fn ultimo(ruta: ref Text) -> Text effects { alloc } { let partes = ruta.split("/"); partes[partes.len() - 1].copy() }
 
 /// Las muestras de un MOD de Magnetic Fields: `smp.nombre` para `mfp.nombre`.
 fn de_empaquetado(ruta: ref Text) -> Text effects { alloc } {
@@ -383,6 +387,14 @@ pub fn lee(leer: ref Key[FsRead], ruta: ref Text) -> Result[List[U8], Text] effe
             if page.clase(ref d) > 0 {
                 let otra = de_soundplayer(ref ruta);
                 if otra != "" { return match leer.read_bytes(otra.copy()) { Err(_) => Err("faltan sus muestras, " + otra), Ok(m) => Ok(page.junta(ref d, ref m)), }; }
+            }
+            if maximo.es_partitura(ref d) {
+                // Tiene las suyas o usa las que comparten varias.
+                let sola = ultimo(ref ruta);
+                let nombre = "smp." + sin_principio(ref sola);
+                let mejor = suyo(ref leer, ref ruta, minusculas(ref nombre));
+                let otra = if mejor.len() > 0 { mejor } else { suyo(ref leer, ref ruta, "smp.set".bytes()) };
+                return if otra.len() == 0 { Err("faltan sus muestras, " + nombre) } else { Ok(maximo.junta(ref d, ref otra)) };
             }
             if soundplayer.es_partitura(ref d) {
                 let otra = de_soundplayer(ref ruta);
