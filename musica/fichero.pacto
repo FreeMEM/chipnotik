@@ -20,6 +20,7 @@ use musica.pokeynoise
 use musica.quartet
 use musica.sonix
 use musica.soundplayer
+use musica.juegos_amiga
 use musica.soundsmith
 use musica.tfmx
 
@@ -61,15 +62,16 @@ fn de_empaquetado(ruta: ref Text) -> Text effects { alloc } {
     t
 }
 
-/// Los sonidos de una de SoundPlayer: `smp.nombre` para `sjs.nombre`; vacío si se llama de otra manera.
+/// Los sonidos de una de SoundPlayer (`smp.nombre` para `sjs.nombre`) o de Ashley Hogg (`ash.nombre`); vacío si se llama
+/// de otra manera.
 fn de_soundplayer(ruta: ref Text) -> Text effects { alloc } {
     let mut t = "";
     let partes = ruta.split("/");
     for i in 0..partes.len() {
         if i + 1 < partes.len() { t = t + partes[i] + "/"; } else {
             let n = partes[i].copy();
-            let grande = n.starts_with("SJS.");
-            if not grande and not n.starts_with("sjs.") { return ""; }
+            let grande = n.starts_with("SJS.") or n.starts_with("ASH.");
+            if not grande and not n.starts_with("sjs.") and not n.starts_with("ash.") { return ""; }
             t = t + (if grande { "SMP." } else { "smp." }) + sin_principio(ref n);
         }
     }
@@ -361,6 +363,10 @@ pub fn lee(leer: ref Key[FsRead], ruta: ref Text) -> Result[List[U8], Text] effe
             if soundplayer.es_partitura(ref d) {
                 let otra = de_soundplayer(ref ruta);
                 if otra != "" { return match leer.read_bytes(otra.copy()) { Err(_) => Err("faltan sus sonidos, " + otra), Ok(m) => Ok(soundplayer.junta(ref d, ref m)), }; }
+            }
+            if juegos_amiga.pide_muestras(ref d) {
+                let otra = de_soundplayer(ref ruta);
+                if otra != "" { return match leer.read_bytes(otra.copy()) { Err(_) => Err("faltan sus muestras, " + otra), Ok(m) => Ok(juegos_amiga.con_muestras(ref d, ref m)), }; }
             }
             if pierre.es_partitura(ref d) {
                 let una = suyo(ref leer, ref ruta, "smp.set".bytes());

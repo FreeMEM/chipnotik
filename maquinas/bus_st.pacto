@@ -110,7 +110,7 @@ fn suena_amiga(b: mut St, k: U64) requires b.amiga.len() > 0 "es un Amiga" {
 /// Una palabra para los chips del Amiga, o un byte repetido en sus dos mitades. `dir` es la dirección tal cual.
 pub fn pon_amiga(b: mut St, dir: U32, v: U32) requires b.amiga.len() > 0 "es un Amiga" {
     let q = dir & 16777215;
-    if q >= 14675968 and q < 14680064 {
+    if q >> 16 == 223 {
         let r = q & 510;
         if r == 150 or r >= 160 and r < 224 { suena(mut b); }
         amiga.escribe(mut b.amiga[0], r, v & 65535);
@@ -124,7 +124,8 @@ pub fn pon_amiga(b: mut St, dir: U32, v: U32) requires b.amiga.len() > 0 "es un 
 pub fn pon_chip(b: mut St, dir: U32, v: U32) { if b.amiga.len() > 0 { pon_amiga(mut b, dir, v); } }
 
 fn lee_amiga(b: ref St, q: U32) -> U32 requires b.amiga.len() > 0 "es un Amiga" {
-    if q >= 14675968 and q < 14680064 {
+    // Los chips se ven repetidos en todo el trozo que les toca, y hay quien los usa más abajo.
+    if q >> 16 == 223 {
         let x = amiga.lee(ref b.amiga[0], q & 510, b.t);
         return if q & 1 == 0 { x >> 8 } else { x & 255 };
     }

@@ -49,6 +49,10 @@ pub type Puertas {
     en_d1: Bool,
     /// Para quien pide más: por cada canción, lo que va de D0 a D4 al empezarla y luego lo que va cada vez que se toca.
     registros: List[U32],
+    /// Lo que hay que llamar un poco después de tocar, con las voces nuevas ya encendidas: las dice en D2.
+    luego: Option[U32],
+    /// Dónde están las muestras, si van aparte: se dice en A1 al prepararlo. Esos se avisan con un reloj.
+    muestras: U32,
     /// Lo que hay que dejar escrito antes de empezar: dónde, cuántos octetos y qué octeto.
     deja: List[U32],
 }
@@ -88,7 +92,10 @@ fn vuelve() -> U32 { 260 }
 /// Los programas guardados como los del sistema llevan una cabecera de 32 bytes.
 fn con_cabecera(d: ref List[U8]) -> Bool { bytes.u32b(ref d, 0) == 1011 and bytes.u32b(ref d, 8) == 1 and bytes.u32b(ref d, 24) == 1001 }
 
-fn inicio(d: ref List[U8]) -> U64 { if con_cabecera(ref d) { 32 } else { 0 } }
+/// Lo que une `con_muestras`.
+fn junto(d: ref List[U8]) -> Bool { bytes.u32b(ref d, 0) == 1095977034 }
+
+fn inicio(d: ref List[U8]) -> U64 { if con_cabecera(ref d) { 32 } else { if junto(ref d) { 8 } else { 0 } } }
 
 /// Una palabra del programa.
 fn w(d: ref List[U8], i: U64) -> U32 { bytes.u16b(ref d, inicio(ref d) + i) }
@@ -116,10 +123,17 @@ fn busca(d: ref List[U8], de: U64, n: U64, que: U32) -> Option[U64] {
     None
 }
 
+/// Dónde están esas dos palabras seguidas.
+fn busca_dos(d: ref List[U8], de: U64, n: U64, una: U32, otra: U32) -> Option[U64] {
+    let mut i = de;
+    while i < de + n { if w(ref d, i) == una and w(ref d, i + 2) == otra { return Some(i); } i += 2; }
+    None
+}
+
 fn vacias(formato: Text, empieza: U64, toca: U64) -> Puertas {
     let e: U32 = empieza & 1048575;
     let t: U32 = toca & 1048575;
-    Puertas { formato: formato, titulo: "", autor: "", prepara: None, con: 0, empieza: e, base: 0, paso: 1, lejos: 0, numero: None, toca: Some(t), aviso: None, canciones: 1, en: sitio(), corto: false, limpia: None, pasos: 0, cede: false, en_d1: false, registros: [], deja: [] }
+    Puertas { formato: formato, titulo: "", autor: "", prepara: None, con: 0, empieza: e, base: 0, paso: 1, lejos: 0, numero: None, toca: Some(t), aviso: None, canciones: 1, en: sitio(), corto: false, limpia: None, pasos: 0, cede: false, en_d1: false, registros: [], luego: None, muestras: 0, deja: [] }
 }
 
 /// Las de un programa que ya se conoce por otro lado.
@@ -294,6 +308,19 @@ fn con_ficha(d: ref List[U8]) -> Option[Puertas] effects { alloc } {
         rotula(mut p, ref d, 3);
         p.canciones = l(ref d, 20);
         if p.canciones == 0 or p.canciones > 64 { p.canciones = 1; }
+        return Some(p);
+    }
+    let janko = bytes.pone(ref d, 36, ref "J.FLOGEL");
+    if janko or bytes.pone(ref d, 36, ref "RIFFRAFF") {
+        let mut p = vacias(if janko { "Janko Mrsic-Flogel" } else { "Riff Raff" }, l(ref d, 16), l(ref d, 12));
+        rotula(mut p, ref d, 4);
+        p.canciones = l(ref d, 20);
+        if p.canciones == 0 or p.canciones > 64 { p.canciones = 1; }
+        if not janko and l(ref d, 24) > 0 {
+            // Toca en dos veces: entre una y otra hay que encender las voces nuevas, y lo hace quien lo llama.
+            p.toca = Some(l(ref d, 24) & 1048575);
+            p.luego = Some(l(ref d, 12) & 1048575);
+        }
         return Some(p);
     }
     if bytes.pone(ref d, 36, ref "UNCLEART") {
@@ -668,6 +695,83 @@ fn connolly(d: ref List[U8]) -> Option[Puertas] {
     Some(p)
 }
 
+/// El programa de "Agony": prepararlo y tocar, uno detrás de otro.
+fn agony(d: ref List[U8]) -> Option[Puertas] {
+    if l(ref d, 0) != 1223163902 or l(ref d, 4) != 1274609887 or w(ref d, 8) != 61440 or w(ref d, 10) != 16890 { return None; }
+    match busca(ref d, 12, 512, 20085) {
+        Some(j) => {
+            if w(ref d, j + 2) != 18663 or w(ref d, 348) != 17402 { return None; }
+            // Sus tablas llevan escrito dónde estaba en el juego, y se carga allí. Una de esas direcciones es la de la
+            // tabla de instrumentos, que se conoce.
+            let ahi = lleva(ref d, 350);
+            if ahi < 9 { return None; }
+            let suya: U64 = l(ref d, ahi - 9);
+            if suya < ahi + 12288 { return None; }
+            let en: U32 = (suya - ahi) & 1048575;
+            if en % 2 == 1 or not cabe(ref d, en) { return None; }
+            let mut p = vacias("Art and Magic", 0, j + 2);
+            p.en = en;
+            Some(p)
+        },
+        None => None,
+    }
+}
+
+/// Las de Ashley Hogg que llevan las muestras en otro fichero.
+pub fn pide_muestras(d: ref List[U8]) -> Bool {
+    for i in 0..7 { if w(ref d, i * 4) != 24576 { return false; } }
+    let de = lleva(ref d, 2);
+    w(ref d, 28) >> 8 == 32 and w(ref d, de) == 18663 and w(ref d, de + 4) == 2297
+}
+
+/// El programa y sus muestras, en uno.
+pub fn con_muestras(d: ref List[U8], m: ref List[U8]) -> List[U8] effects { alloc } {
+    let mut t = "ASHJ".bytes();
+    let n = d.len() + d.len() % 2;
+    for i in 0..4 { t.push(n >> (24 - i * 8) & 255); }
+    for i in 0..n { t.push(if i < d.len() { d[i] } else { 0 }); }
+    for x in m { t.push(x); }
+    t
+}
+
+/// Ashley Hogg: dos programas distintos.
+fn hogg(d: ref List[U8]) -> Option[Puertas] {
+    for i in 0..4 { if w(ref d, i * 4) != 24576 { return None; } }
+    if junto(ref d) {
+        if not pide_muestras(ref d) { return None; }
+        let mut p = vacias("Ashley Hogg", 4, 12);
+        p.autor = "Ashley Hogg";
+        p.prepara = Some(0);
+        p.muestras = bytes.u32b(ref d, 4) & 1048575;
+        // La primera lista de una canción va detrás de la tabla.
+        match busca_dos(ref d, 0, 3072, 53312, 53312) {
+            Some(j) => { if j >= 4 and w(ref d, j - 4) == 17914 {
+                let n = w(ref d, lleva(ref d, j - 2)) / 4;
+                if n > 0 and n < 65 { p.canciones = n; }
+            } },
+            None => {},
+        }
+        return Some(p);
+    }
+    if w(ref d, 16) != 12348 or w(ref d, 20) != 26146 and w(ref d, 20) != 45180 { return None; }
+    let toca: U64 = match busca(ref d, 20, 64, 19450) { Some(j) => j, None => { return None; }, };
+    let mut p = vacias("Ashley Hogg", 0, toca);
+    p.autor = "Ashley Hogg";
+    p.prepara = Some(8);
+    // La tabla de canciones y la de velocidades van seguidas.
+    match busca_dos(ref d, 0, 4096, 59720, 10608) {
+        Some(j) => { if j >= 4 and w(ref d, j - 4) == 16890 {
+            let a = lleva(ref d, j - 2);
+            match busca_dos(ref d, 0, 4096, 6512, 0) {
+                Some(k) => { if k >= 4 and w(ref d, k - 4) == 16890 { let b = lleva(ref d, k - 2); if b >= a + 16 and b < a + 1024 { p.canciones = (b - a) / 16; } } },
+                None => {},
+            }
+        } },
+        None => {},
+    }
+    Some(p)
+}
+
 /// Por dónde se entra, si se conoce el programa.
 pub fn puertas(d: ref List[U8]) -> Option[Puertas] effects { alloc } {
     if d.len() < 512 or d.len() > 1048576 { return None; }
@@ -692,6 +796,8 @@ pub fn puertas(d: ref List[U8]) -> Option[Puertas] effects { alloc } {
     if p.is_none() { p = sound_images(ref d); }
     if p.is_none() { p = oland(ref d); }
     if p.is_none() { p = connolly(ref d); }
+    if p.is_none() { p = agony(ref d); }
+    if p.is_none() { p = hogg(ref d); }
     p
 }
 
@@ -701,10 +807,10 @@ pub fn es(d: ref List[U8]) -> Bool effects { alloc } { puertas(ref d).is_some() 
 /// Copia el programa a la memoria y ajusta las direcciones que lleve escritas.
 fn carga(b: mut St, d: ref List[U8], en: U32) {
     let de = inicio(ref d);
-    let n: U64 = if de > 0 { bytes.u32b(ref d, 28) * 4 } else { d.len() };
+    let n: U64 = if con_cabecera(ref d) { bytes.u32b(ref d, 28) * 4 } else { d.len() - de };
     let a: U64 = en;
     for i in 0..n { if a + i < b.ram.len() { b.ram[a + i] = bytes.u8(ref d, de + i); } }
-    if de == 0 { return (); }
+    if not con_cabecera(ref d) { return (); }
     let mut p = de + n;
     if bytes.u32b(ref d, p) != 1004 { return (); }
     p += 4;
@@ -768,6 +874,19 @@ pub fn vacia(salida: U32) -> Maquina effects { alloc } requires salida > 0 "inst
     m
 }
 
+/// A quién hay que llamar para tocar. Si son dos rutinas, se escribe una que las llama con una espera en medio.
+fn con_dos(b: mut St, p: ref Puertas, a: U32) -> U32 {
+    match p.luego {
+        None => a,
+        Some(otra) => {
+            // JSR a; 500 vueltas de DBF; MOVE.W D2,DMACON; otras 500; JSR otra; RTS.
+            let q: Array[U32, 18] = [20153, a >> 16, a & 65535, 12348, 500, 20936, 65534, 13250, 223, 61590, 12348, 500, 20936, 65534, 20153, (p.en + otra) >> 16, (p.en + otra) & 65535, 20085];
+            for i in 0..18 { let s: U32 = 512 + i * 2; m68000.pon2(mut b, s, q[i]); }
+            512
+        },
+    }
+}
+
 /// Prepara una canción.
 pub fn monta(d: ref List[U8], p: ref Puertas, cual: U64, salida: U32) -> Maquina effects { alloc } requires salida > 0 "instantes por segundo" {
     let mut m = vacia(salida);
@@ -780,6 +899,10 @@ pub fn monta(d: ref List[U8], p: ref Puertas, cual: U64, salida: U32) -> Maquina
     match p.limpia { Some(a) => bus_st.pon(mut m.bus, p.en + a, 0), None => {}, }
     for i in 0..p.deja.len() / 3 { for j in 0..p.deja[i * 3 + 1] { bus_st.pon(mut m.bus, p.en + p.deja[i * 3] + j, p.deja[i * 3 + 2]); } }
     if m.bus.amiga.len() == 0 { return m; }
+    if p.muestras > 0 {
+        m.cpu.r[9] = p.en + p.muestras;
+        bus_st.pon_amiga(mut m.bus, 14676122, 49152);
+    }
     match p.prepara { Some(a) => espera(mut m, p.en + a, p.con), None => {}, }
     if p.pasos > 0 { m.cada = p.pasos.to_f64() * 10.0; }
     let k: U32 = cual & 255;
@@ -796,7 +919,7 @@ pub fn monta(d: ref List[U8], p: ref Puertas, cual: U64, salida: U32) -> Maquina
     } else {
         espera_con(mut m, p.en + p.empieza + p.lejos * k, p.base + p.paso * k, if p.en_d1 { k } else { 0 });
     }
-    match p.toca { Some(a) => { m.toca = p.en + a; m.proxima = m.bus.t.to_f64() + 1.0; }, None => {}, }
+    match p.toca { Some(a) => { m.toca = con_dos(mut m.bus, ref p, p.en + a); m.proxima = m.bus.t.to_f64() + 1.0; }, None => {}, }
     m
 }
 
