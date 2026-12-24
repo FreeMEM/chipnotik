@@ -10,7 +10,7 @@ Amiga, Commodore 64, ZX Spectrum, Atari ST, MSX, Amstrad CPC, PC-98, Sharp X6800
 and the PCs of the time. Computers only, no consoles.
 
 The formats are read and played by code written in [Pacto](https://github.com/FreeMEM/pacto), a language written by an AI and
-reviewed by a person. The sound chips and the processors are emulated in Pacto too: SID, Paula, AY, POKEY, VIC, OPL2, OPLL,
+reviewed by a person. The sound chips and the processors are emulated in Pacto too: SID, Paula, AY, POKEY, VIC, OPL2, OPL3, OPLL,
 YM2151, YM2203, YM2608, SCC, SAA1099, Ensoniq 5503, 6502, Z80 and 68000.
 
 ## Install

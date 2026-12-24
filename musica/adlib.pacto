@@ -138,9 +138,9 @@ pub fn rellena(t: mut Tocada, sale: mut List[F32], n: U64) requires sale.len() >
     for i in 0..n {
         while t.queda < 1.0 { let _n = paso(mut t); }
         t.queda -= 1.0;
-        let x = opl.da(mut t.chip);
-        sale[i * 2] += x;
-        sale[i * 2 + 1] += x;
+        let x = opl.lados(mut t.chip);
+        sale[i * 2] += x.una;
+        sale[i * 2 + 1] += x.otra;
     }
 }
 

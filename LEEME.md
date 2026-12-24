@@ -10,7 +10,7 @@ Amiga, Commodore 64, ZX Spectrum, Atari ST, MSX, Amstrad CPC, PC-98, Sharp X6800
 y los PC de entonces. Solo ordenadores, sin consolas.
 
 Los formatos los lee y los toca código escrito en [Pacto](https://github.com/FreeMEM/pacto), un lenguaje que escribe una IA y
-revisa una persona. También están imitados en Pacto los chips de sonido y los procesadores: SID, Paula, AY, POKEY, VIC, OPL2,
+revisa una persona. También están imitados en Pacto los chips de sonido y los procesadores: SID, Paula, AY, POKEY, VIC, OPL2, OPL3,
 OPLL, YM2151, YM2203, YM2608, SCC, SAA1099, Ensoniq 5503, 6502, Z80 y 68000.
 
 ## Instalar
