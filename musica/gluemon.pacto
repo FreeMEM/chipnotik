@@ -1,0 +1,198 @@
+module musica.gluemon level 1
+
+use comun.bytes
+use maquinas.paula
+
+// GlueMon de Amiga, música de intros y demos pequeñas. Cada voz tiene una sola onda, de 32 números, que da vueltas todo el rato: una
+// nota solo cambia el tono y sube el volumen, que luego va cayendo. Si en el sitio de los datos de la cuarta voz pone "DRM", esa voz es
+// la percusión: ocho golpes hechos con una rampa, con ruido o con su propia onda, bajando o subiendo de tono.
+//
+// Las reglas salen de nuade (licencia MIT), leído como documentación. El ruido no es el suyo, sino otro al azar.
+
+pub type Voz { chip: paula.Voz, volumen: U32, lleno: U32, baja: U32, queda: U32 }
+
+pub type GlueMon {
+    d: List[U8],
+    /// Dónde está el ruido, que cambia en cada tiempo; delante va la rampa.
+    ruido: U64,
+    azar: U32,
+    voces: List[Voz],
+    percusion: Bool,
+    lento: U32,
+    filas: U64,
+    ondas: U64,
+    lista: U64,
+    pistas: U64,
+    tic: U32,
+    fila: U64,
+    puesto: U64,
+    pista: U64,
+    tono: I32,
+    paso: I32,
+    empezada: Bool,
+    salida: F64,
+    falta: F64,
+    acabada: Bool,
+}
+
+fn uno(d: ref List[U8], p: U64) -> U32 { let n: U32 = bytes.u8(ref d, p); n }
+
+/// ¿Es una canción de GlueMon?
+pub fn es(d: ref List[U8]) -> Bool effects { alloc } {
+    if d.len() < 163 or d.len() > 1000000 or not bytes.pone(ref d, 0, ref "GLUE") { return false; }
+    if bytes.u32b(ref d, 4) != 3098782394 { return false; }
+    let cuantas: U64 = uno(ref d, 158);
+    let filas: U64 = uno(ref d, 29);
+    if filas == 0 or cuantas < 2 or cuantas > 104 or uno(ref d, 158 + cuantas) != 255 or uno(ref d, 159) == 255 { return false; }
+    let mut mayor: U64 = 0;
+    let mut i: U64 = 0;
+    while uno(ref d, 159 + i) != 255 {
+        let k: U64 = uno(ref d, 159 + i);
+        if k > mayor { mayor = k; }
+        i += 1;
+    }
+    mayor < 64 and 159 + cuantas + (mayor + 1) * filas * 4 <= d.len()
+}
+
+fn rampa(i: I32) -> I32 {
+    if i < 4 { return if i < 2 { 127 } else { 129 }; }
+    if i < 24 { (i - 4) * 10 } else { 180 - (i - 24) * 20 }
+}
+
+/// Prepara la canción para sonar a `salida` instantes por segundo.
+pub fn monta(d: ref List[U8], salida: U32) -> Option[GlueMon] effects { alloc } {
+    if not es(ref d) { return None; }
+    let mut l = d.copy();
+    if l.len() % 2 == 1 { l.push(0); }
+    let extra = l.len();
+    for i in 0..32 { l.push(rampa(i)); }
+    for i in 0..32 { let _i = i; l.push(0); }
+    let cuantas: U64 = uno(ref d, 158);
+    let percusion = bytes.pone(ref d, 25, ref "DRM");
+    let mut voces: List[Voz] = [];
+    for i in 0..4 {
+        let e = 16 + i * 3;
+        let mut v = Voz { chip: paula.nueva(), volumen: 0, lleno: uno(ref d, e), baja: uno(ref d, e + 1), queda: uno(ref d, e + 2) };
+        if percusion and i == 3 { v.lleno = 48; v.baja = 1; v.queda = 0; }
+        v.chip.periodo = 65535;
+        v.chip.luego = 30 + i * 32;
+        v.chip.luego_largo = 32;
+        paula.enciende(mut v.chip);
+        voces.push(v);
+    }
+    let filas: U64 = uno(ref d, 29);
+    let lento = uno(ref d, 28);
+    Some(GlueMon {
+        d: l, ruido: extra + 32, azar: 74565, voces: voces, percusion: percusion, lento: lento, filas: filas, ondas: 30, lista: 159,
+        pistas: 159 + cuantas, tic: if lento > 0 { lento - 1 } else { 0 }, fila: filas - 1, puesto: cuantas - 2, pista: 0, tono: 0, paso: 0,
+        empezada: false, salida: salida.to_f64(), falta: 0.0, acabada: false,
+    })
+}
+
+fn tono(nota: U32) -> U32 {
+    let t: Array[U32, 49] = [
+        3424, 3232, 3048, 2880, 2712, 2560, 2416, 2280, 2152, 2032, 1920, 1808, 1712, 1616, 1524, 1440, 1356, 1280, 1208, 1140, 1076, 1016, 960,
+        904, 856, 808, 762, 720, 678, 640, 604, 570, 538, 508, 480, 452, 428, 404, 381, 360, 339, 320, 302, 285, 269, 254, 240, 226, 214,
+    ];
+    let k: U64 = nota / 2;
+    if k < 49 { t[k] } else { 0 }
+}
+
+fn toca(v: mut Voz, nota: U32) {
+    if nota == 255 { return (); }
+    if nota == 254 { v.volumen = 0; return (); }
+    if nota > 97 { return (); }
+    v.chip.periodo = tono(nota);
+    v.volumen = v.lleno;
+}
+
+/// El tono de la percusión se mueve en cada tiempo.
+fn resbala(x: mut GlueMon) {
+    x.tono = x.tono - x.paso & 65535;
+    if x.voces.len() > 3 { x.voces[3].chip.periodo = if x.tono == 0 { 65535 } else { x.tono }; }
+}
+
+fn golpe(x: mut GlueMon, cual: U32) {
+    if x.voces.len() < 4 or cual == 255 { return (); }
+    // Lo que no es un golpe toca como onda el principio de la pista.
+    let mut onda = x.pistas + x.pista * x.filas * 4;
+    if cual > 199 and cual < 208 {
+        let k: U64 = cual - 200;
+        let tonos: Array[I32, 8] = [1808, 1808, 452, 604, 904, 1208, 604, 604];
+        let pasos: Array[I32, 8] = [-255, 20, -50, -50, -50, -50, -10, -10];
+        let volumenes: Array[U32, 8] = [64, 64, 64, 64, 64, 64, 48, 40];
+        let bajas: Array[U32, 8] = [8, 4, 4, 4, 4, 4, 16, 2];
+        onda = if k == 0 { x.ruido - 32 } else { if k == 1 or k > 5 { x.ruido } else { x.ondas + 96 } };
+        x.tono = tonos[k];
+        x.paso = pasos[k];
+        x.voces[3].volumen = volumenes[k];
+        x.voces[3].baja = bajas[k];
+    }
+    if onda + 32 > x.d.len() { return (); }
+    x.voces[3].chip.luego = onda;
+    x.voces[3].chip.luego_largo = 32;
+    paula.enciende(mut x.voces[3].chip);
+}
+
+fn siguiente(x: mut GlueMon) {
+    x.tic = 0;
+    x.fila += 1;
+    if x.fila >= x.filas {
+        x.fila = 0;
+        x.puesto += 1;
+        if uno(ref x.d, x.lista + x.puesto) == 255 or x.lista + x.puesto >= x.pistas {
+            x.puesto = 0;
+            // La canción empieza dando ya una vuelta: la que cuenta es la segunda.
+            if x.empezada { x.acabada = true; }
+            x.empezada = true;
+        }
+        x.pista = uno(ref x.d, x.lista + x.puesto);
+    }
+    let p = x.pistas + (x.pista * x.filas + x.fila) * 4;
+    for i in 0..x.voces.len() {
+        let nota = uno(ref x.d, p + i);
+        if i == 3 and x.percusion { golpe(mut x, nota); } else { toca(mut x.voces[i], nota); }
+    }
+}
+
+fn paso(x: mut GlueMon) {
+    x.falta += x.salida / 50.0;
+    for i in 0..32 {
+        for k in 0..5 { let _k = k; x.azar = if x.azar & 1 == 1 { x.azar >> 1 ^ 2147484672 } else { x.azar >> 1 }; }
+        let p = x.ruido + i;
+        if p < x.d.len() { x.d[p] = x.azar & 255; }
+    }
+    for i in 0..x.voces.len() {
+        if x.voces[i].volumen > x.voces[i].queda { x.voces[i].volumen = x.voces[i].volumen + 65536 - x.voces[i].baja & 65535; }
+    }
+    x.tic += 1;
+    if x.tic >= x.lento { siguiente(mut x); }
+    if x.percusion { resbala(mut x); }
+    for i in 0..x.voces.len() {
+        let v = x.voces[i].volumen & 127;
+        x.voces[i].chip.volumen = if v > 64 { 64 } else { v };
+    }
+}
+
+/// Suma `n` instantes de música a `sale`.
+pub fn rellena(x: mut GlueMon, sale: mut List[F32], n: U64) requires sale.len() >= n * 2 "dos números por instante" {
+    let mut hecho: U64 = 0;
+    while hecho < n {
+        while x.falta < 1.0 { paso(mut x); }
+        let mut k: U64 = x.falta.to_i64();
+        if k > n - hecho { k = n - hecho; }
+        x.falta -= k.to_f64();
+        for i in 0..x.voces.len() {
+            let izquierda = i == 0 or i == 3;
+            paula.mezcla(mut x.voces[i].chip, ref x.d, mut sale, hecho, k, if izquierda { 1.0 } else { 0.4 }, if izquierda { 0.4 } else { 1.0 }, x.salida);
+        }
+        hecho += k;
+    }
+}
+
+/// Los instantes que dura, o `tope` si no acaba antes. La deja en su final.
+pub fn dura(x: mut GlueMon, tope: U64) -> U64 {
+    let mut n = 0.0;
+    while not x.acabada and n < tope.to_f64() { x.falta = 0.0; paso(mut x); n += x.falta; }
+    n.to_i64()
+}
