@@ -25,6 +25,7 @@ use musica.soundplayer
 use musica.juegos_amiga
 use musica.soundsmith
 use musica.tfmx
+use musica.zound
 
 // Lee una canción del disco. Casi todas son un fichero; las TFMX, las de Quartet y las de Richard Joseph son dos, la
 // partitura y sus muestras, y algunas de Amiga con programa traen los instrumentos en una carpeta aparte.
@@ -143,8 +144,8 @@ fn entre(leer: ref Key[FsRead], hay: ref List[Text], nombre: Text) -> List[U8] e
     []
 }
 
-/// Una partitura de Aegis Sonix con sus instrumentos, que están en la carpeta "Instruments" de al lado o en la de más arriba.
-fn con_sonix(leer: ref Key[FsRead], ruta: ref Text, d: ref List[U8]) -> Result[List[U8], Text] effects { alloc, fs.read } {
+/// Lo que hay en la carpeta de una canción, en la que se llama así a su lado y en la que se llama así más arriba.
+fn cerca(leer: ref Key[FsRead], ruta: ref Text, carpeta: ref Text) -> List[Text] effects { alloc, fs.read } {
     let mut mia = "";
     let mut madre = "";
     let partes = ruta.split("/");
@@ -152,7 +153,6 @@ fn con_sonix(leer: ref Key[FsRead], ruta: ref Text, d: ref List[U8]) -> Result[L
         if i + 1 < partes.len() { mia = mia + (if i == 0 { "" } else { "/" }) + partes[i]; }
         if i + 2 < partes.len() { madre = madre + (if i == 0 { "" } else { "/" }) + partes[i]; }
     }
-    let instrumentos = "/instruments".bytes();
     let mut hay: List[Text] = [];
     for vez in 0..2 {
         // Los de una carpeta de la que cuelgan los de todos, después de los suyos.
@@ -162,12 +162,29 @@ fn con_sonix(leer: ref Key[FsRead], ruta: ref Text, d: ref List[U8]) -> Result[L
                 let m = "/" + n;
                 let c = minusculas(ref m);
                 if vez == 0 { hay.push(m); }
-                let mut es = c.len() >= instrumentos.len();
-                if es { for i in 0..instrumentos.len() { if c[c.len() - instrumentos.len() + i] != instrumentos[i] { es = false; } } }
-                if es { for k in hay_en(ref leer, ref n) { hay.push(k.copy()); } }
+                if acaba(ref c, ref carpeta) { for k in hay_en(ref leer, ref n) { hay.push(k.copy()); } }
             }
         }
     }
+    hay
+}
+
+/// Una partitura de ZoundMonitor con sus muestras, que están en la carpeta "Samples" de al lado o en la de más arriba.
+fn con_zound(leer: ref Key[FsRead], ruta: ref Text, d: ref List[U8]) -> Result[List[U8], Text] effects { alloc, fs.read } {
+    let hay = cerca(ref leer, ref ruta, ref "/samples");
+    let mut j = zound.junta(ref d);
+    let mut ninguna = true;
+    for n in zound.pedidos(ref d) {
+        let m: List[U8] = if n.is_empty() { [] } else { entre(ref leer, ref hay, n.copy()) };
+        if m.len() > 0 { ninguna = false; }
+        zound.mete(mut j, ref m);
+    }
+    if ninguna { Err("faltan sus muestras, que van en la carpeta Samples") } else { Ok(j) }
+}
+
+/// Una partitura de Aegis Sonix con sus instrumentos, que están en la carpeta "Instruments" de al lado o en la de más arriba.
+fn con_sonix(leer: ref Key[FsRead], ruta: ref Text, d: ref List[U8]) -> Result[List[U8], Text] effects { alloc, fs.read } {
+    let hay = cerca(ref leer, ref ruta, ref "/instruments");
     let mut j = sonix.junta(ref d);
     let mut ninguno = true;
     for p in sonix.pedidos(ref d) {
@@ -362,6 +379,7 @@ pub fn lee(leer: ref Key[FsRead], ruta: ref Text) -> Result[List[U8], Text] effe
                 return Ok(fst.junta(ref d, ref una, ref otra));
             }
             if sonix.es_partitura(ref d) { return con_sonix(ref leer, ref ruta, ref d); }
+            if zound.es_partitura(ref d) { return con_zound(ref leer, ref ruta, ref d); }
             if page.clase(ref d) > 0 {
                 let otra = de_soundplayer(ref ruta);
                 if otra != "" { return match leer.read_bytes(otra.copy()) { Err(_) => Err("faltan sus muestras, " + otra), Ok(m) => Ok(page.junta(ref d, ref m)), }; }

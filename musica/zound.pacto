@@ -1,0 +1,315 @@
+module musica.zound level 1
+
+use comun.bytes
+use maquinas.paula
+
+// ZoundMonitor (AJ, 1988), un editor de música para el Amiga. Cada voz lleva su lista de pistas de 32 filas, con un volumen y dos
+// transportes por pista, y las muestras son ficheros aparte que la canción pide por su nombre.
+//
+// Las reglas salen de nuade (licencia MIT), leído como documentación.
+
+pub type Voz {
+    chip: paula.Voz,
+    nota: U32,
+    /// Lo que hace la nota: 1, arpegio; 2, se desliza; 3, va hasta la de la fila siguiente; 4 y 8, sin transportar.
+    modo: U32,
+    periodo: U32,
+    volumen: I32,
+    desliza: I32,
+    arpegio: List[U32],
+    cuenta: U32,
+    /// La fila siguiente dice adónde va esta nota, y no se toca.
+    espera: Bool,
+    camino: I32,
+    tiempos: U32,
+    suyo: U32,
+    ligado: U32,
+    fuerza: I32,
+    muestra: U64,
+    largo: U64,
+    vuelve: U64,
+    vuelve_largo: U64,
+    empieza: Bool,
+}
+
+pub type Zound {
+    d: List[U8],
+    /// Dónde está cada muestra; 0 si falta.
+    muestras: List[U64],
+    largos: List[U64],
+    voces: List[Voz],
+    pistas: U64,
+    movido: U64,
+    tiempo: U32,
+    fila: U64,
+    puesto: U64,
+    salida: F64,
+    falta: F64,
+    acabada: Bool,
+}
+
+/// Dónde acaba lo que ocupan los instrumentos, la lista y las pistas.
+fn final_de(d: ref List[U8]) -> U64 {
+    let puestos: U64 = bytes.u8(ref d, 0);
+    let pistas: U64 = bytes.u8(ref d, 1);
+    5 + 864 + (puestos + 1) * 16 + (pistas + 1) * 128
+}
+
+/// ¿Es una partitura de ZoundMonitor? Detrás de las pistas lleva la carpeta de donde salían las muestras.
+pub fn es_partitura(d: ref List[U8]) -> Bool effects { alloc } {
+    let p = final_de(ref d);
+    if d.len() < p + 4 { return false; }
+    let disco = bytes.u8(ref d, p) == 100 and bytes.u8(ref d, p + 1) == 102 and bytes.u8(ref d, p + 3) == 58;
+    disco or bytes.pone(ref d, p + 1, ref "amp")
+}
+
+/// Los nombres de los ficheros de sus quince muestras; vacío donde no hay.
+pub fn pedidos(d: ref List[U8]) -> List[Text] effects { alloc } {
+    let mut l: List[Text] = [];
+    for i in 0..15 { l.push(bytes.texto(ref d, 5 + i * 54 + 4, 40)); }
+    l
+}
+
+/// ¿Es una partitura junto con sus muestras?
+pub fn es(d: ref List[U8]) -> Bool effects { alloc } { bytes.pone(ref d, 0, ref "KZMD") }
+
+/// La partitura, lista para que se le metan las muestras una detrás de otra.
+pub fn junta(d: ref List[U8]) -> List[U8] effects { alloc } {
+    let mut l = "KZMD".bytes();
+    mete(mut l, ref d);
+    l
+}
+
+/// Mete la muestra siguiente, o ninguna si está vacía.
+pub fn mete(l: mut List[U8], m: ref List[U8]) effects { alloc } {
+    for i in 0..4 { l.push((m.len() >> (24 - i * 8)) & 255); }
+    for x in m { l.push(x); }
+}
+
+fn largo(d: ref List[U8], p: U64) -> U64 { let n: U64 = bytes.u32b(ref d, p); n }
+
+fn calla() -> Voz effects { alloc } {
+    Voz {
+        chip: paula.nueva(), nota: 0, modo: 0, periodo: 0, volumen: 0, desliza: 0, arpegio: [0, 0, 0], cuenta: 0, espera: false, camino: 0,
+        tiempos: 0, suyo: 0, ligado: 0, fuerza: 0, muestra: 0, largo: 0, vuelve: 0, vuelve_largo: 0, empieza: false,
+    }
+}
+
+/// Prepara la canción para sonar a `salida` instantes por segundo.
+pub fn monta(j: ref List[U8], salida: U32) -> Option[Zound] effects { alloc } {
+    if not es(ref j) { return None; }
+    let n = largo(ref j, 4);
+    if n > j.len() - 8 { return None; }
+    let mut d: List[U8] = [];
+    for i in 8..8 + n { d.push(j[i]); }
+    if not es_partitura(ref d) { return None; }
+    let puestos: U64 = d[0];
+    let rapidez: U32 = d[4];
+    let mut x = Zound {
+        d: [], muestras: [], largos: [], voces: [], pistas: 869 + (puestos + 1) * 16, movido: final_de(ref d), tiempo: 0, fila: 0,
+        puesto: d[2], salida: salida.to_f64(), falta: 0.0, acabada: false,
+    };
+    x.tiempo = rapidez + 255 & 255;
+    let mut p = 8 + n;
+    for i in 0..15 {
+        let mut de = p + 4;
+        let hay = if p + 4 <= j.len() { largo(ref j, p) } else { 0 };
+        p += 4 + hay;
+        let mut mide: U64 = bytes.u16b(ref d, 5 + i * 54 + 46);
+        // Un fichero IFF dice él mismo lo que mide su sonido, y su sonido empieza siempre en el mismo sitio.
+        if hay > 104 and bytes.pone(ref j, de, ref "FORM") { mide = largo(ref j, de + 100) / 2 & 65535; de += 104; }
+        x.muestras.push(if hay > 1 { d.len() } else { 0 });
+        x.largos.push(mide);
+        // La primera palabra se calla: es donde se quedan dando vueltas las que suenan una vez.
+        if hay > 1 { for k in de..(if p < j.len() { p } else { j.len() }) { d.push(if k < de + 2 { 0 } else { j[k] }); } }
+    }
+    for v in 0..4 { let _v = v; x.voces.push(calla()); }
+    x.d = d;
+    Some(x)
+}
+
+/// Un octeto de la partitura como la ve el programa, que la corre cinco sitios para tapar la cabecera.
+fn ve(x: ref Zound, p: U64) -> U32 { bytes.u8(ref x.d, if p + 5 < x.movido { p + 5 } else { p }) }
+
+fn ve2(x: ref Zound, p: U64) -> U32 { ve(ref x, p) * 256 + ve(ref x, p + 1) }
+
+fn ve8(x: ref Zound, p: U64) -> U64 { let n: U64 = ve2(ref x, p); n }
+
+/// Un octeto de la cabecera: puestos, pistas, por dónde empieza, dónde acaba y los tiempos de cada fila.
+fn cab(x: ref Zound, i: U64) -> U32 { bytes.u8(ref x.d, i) }
+
+fn con_signo(n: U32) -> I32 { let k: I32 = n & 255; if k > 127 { k - 256 } else { k } }
+
+/// El periodo de una nota. Detrás de la tabla el programa guarda sus cuentas, y una nota que se pasa las lee: hay canciones que lo
+/// hacen, con un silencio en una pista transportada.
+fn periodo(x: ref Zound, n: U32) -> U32 {
+    let t: Array[U32, 37] = [
+        0, 856, 808, 762, 720, 678, 640, 604, 570, 538, 508, 480, 453, 428, 404, 381, 360, 339, 320, 302, 285, 269, 254, 240, 226, 214, 202, 190,
+        180, 170, 160, 151, 143, 135, 127, 120, 113,
+    ];
+    if n < 37 { return t[n]; }
+    let p = n * 2;
+    let puestos = cab(ref x, 0);
+    let final_ = cab(ref x, 3);
+    let entra = cab(ref x, 2);
+    if p == 74 { return 512 + cab(ref x, 4); }
+    if p == 76 { return 15; }
+    if p == 78 { return bytes.u8(ref x.d, 1); }
+    if p == 80 { return puestos * 256 + x.tiempo; }
+    if p == 82 { return x.fila * 256 + x.puesto; }
+    if p == 84 or p == 86 { return entra * 256 + final_; }
+    if p == 250 { return 62464; }
+    if p < 90 or p >= 250 { return 0; }
+    let i: U64 = (p - 90) / 40;
+    let q = (p - 90) % 40;
+    if i >= x.voces.len() { return 0; }
+    if q == 0 { return (x.voces[i].volumen & 65535); }
+    if q == 2 { return (x.voces[i].desliza & 65535); }
+    if q == 4 { return x.voces[i].periodo; }
+    if q == 6 { return 1 << i; }
+    if q == 8 { return (x.voces[i].largo / 2 & 65535); }
+    if q == 10 { return (x.voces[i].vuelve_largo / 2 & 65535); }
+    if q == 20 { return x.voces[i].nota * 256 + x.voces[i].modo; }
+    if q == 22 { return x.voces[i].arpegio[1]; }
+    if q == 24 { return x.voces[i].arpegio[2] * 256; }
+    if q == 26 { return (x.voces[i].fuerza & 65535); }
+    if q == 28 { return if x.voces[i].espera { 1 } else { 0 }; }
+    if q == 30 { return x.voces[i].cuenta; }
+    if q == 32 { return (x.voces[i].camino & 65535); }
+    if q == 34 { return x.voces[i].tiempos; }
+    if q == 36 { return x.voces[i].ligado * 256 + x.voces[i].suyo; }
+    0
+}
+
+/// Lo que se mueve una nota en cada tiempo, y dónde se queda dando vueltas su muestra.
+fn mueve(x: mut Zound, i: U64) requires i < x.voces.len() "hay cuatro voces" {
+    let modo = x.voces[i].modo & 3;
+    if modo == 1 {
+        x.voces[i].cuenta = x.voces[i].cuenta + 1 & 65535;
+        if x.voces[i].cuenta % 2 == 0 {
+            let k: U64 = x.voces[i].cuenta / 2 % 3;
+            let n = x.voces[i].arpegio[k] + x.voces[i].nota & 255;
+            x.voces[i].chip.periodo = periodo(ref x, n);
+        }
+    }
+    if modo == 3 and x.voces[i].cuenta != x.voces[i].tiempos {
+        x.voces[i].cuenta = x.voces[i].cuenta + 1 & 65535;
+        let pasos: I32 = x.voces[i].tiempos;
+        let van: I32 = x.voces[i].cuenta;
+        let ya: I32 = x.voces[i].periodo;
+        x.voces[i].chip.periodo = ya + x.voces[i].camino * van / (if pasos > 32767 { pasos - 65536 } else { pasos }) & 65535;
+    }
+    if modo == 2 {
+        let ya: I32 = x.voces[i].periodo;
+        x.voces[i].periodo = (ya + x.voces[i].desliza & 65535);
+        x.voces[i].chip.periodo = x.voces[i].periodo;
+    }
+    x.voces[i].chip.luego = x.voces[i].vuelve;
+    x.voces[i].chip.luego_largo = x.voces[i].vuelve_largo;
+}
+
+fn toca(x: mut Zound, i: U64) requires i < x.voces.len() "hay cuatro voces" {
+    if x.voces[i].espera { x.voces[i].espera = false; mueve(mut x, i); return (); }
+    let q = 864 + x.puesto * 16 + i * 4;
+    let pista: U64 = ve(ref x, q);
+    let sube = ve(ref x, q + 3);
+    let p = x.pistas - 5 + pista * 128 + x.fila * 4;
+    let a = ve(ref x, p);
+    let b = ve(ref x, p + 1);
+    let dato = ve(ref x, p + 3);
+    if a & 63 == 0 { mueve(mut x, i); return (); }
+    x.voces[i].modo = b & 15;
+    x.voces[i].nota = if b & 4 == 0 { (a & 63) + sube & 255 } else { a & 63 };
+    let n = x.voces[i].nota;
+    let suena = periodo(ref x, n);
+    x.voces[i].periodo = suena;
+    if b & 3 == 1 {
+        x.voces[i].arpegio[1] = dato >> 4;
+        x.voces[i].arpegio[2] = dato & 15;
+        x.voces[i].cuenta = 0;
+    }
+    if b & 3 == 3 {
+        x.voces[i].espera = true;
+        let meta = ve(ref x, p + 4) + (if ve(ref x, p + 5) & 4 == 0 { sube } else { 0 });
+        let alli: I32 = periodo(ref x, meta & 63);
+        let aqui: I32 = suena;
+        let va = alli - aqui & 65535;
+        x.voces[i].camino = if va > 32767 { va - 65536 } else { va };
+        x.voces[i].cuenta = 0;
+        x.voces[i].tiempos = dato * cab(ref x, 4);
+    }
+    if b & 3 == 2 { x.voces[i].desliza = con_signo(dato); }
+    let mut que = b >> 4;
+    if que != 0 and b & 8 == 0 { que = que + ve(ref x, q + 2) & 255; }
+    if que != 0 and que != x.voces[i].suyo {
+        x.voces[i].suyo = que;
+        let k: U64 = que - 1;
+        let e = k * 54;
+        x.voces[i].fuerza = con_signo(ve(ref x, e + 44));
+        let hay = k < x.muestras.len() and x.muestras[k] > 0;
+        let de = if hay { x.muestras[k] } else { x.d.len() };
+        x.voces[i].muestra = de;
+        x.voces[i].largo = mide(if hay { x.largos[k] } else { ve8(ref x, e + 46) });
+        x.voces[i].vuelve_largo = mide(ve8(ref x, e + 48));
+        x.voces[i].vuelve = de + ve8(ref x, e + 50) * 2;
+    }
+    let v = x.voces[i].fuerza + con_signo(ve(ref x, p + 2)) + con_signo(ve(ref x, q + 1));
+    x.voces[i].volumen = if v < 0 { 0 } else { if v > 64 { 64 } else { v } };
+    // Ligada: la misma muestra otra vez solo cambia de tono y de volumen.
+    let liga = a > 127 and x.voces[i].suyo == x.voces[i].ligado;
+    if a > 127 { x.voces[i].ligado = x.voces[i].suyo; }
+    if not liga {
+        paula.apaga(mut x.voces[i].chip);
+        x.voces[i].empieza = n != 63;
+        if n == 63 { return (); }
+        x.voces[i].chip.luego = x.voces[i].muestra;
+        x.voces[i].chip.luego_largo = x.voces[i].largo;
+    }
+    x.voces[i].chip.periodo = suena;
+    x.voces[i].chip.volumen = x.voces[i].volumen;
+}
+
+fn mide(palabras: U64) -> U64 { if palabras == 0 { 131072 } else { palabras * 2 } }
+
+fn paso(x: mut Zound) {
+    x.falta += x.salida / 50.0;
+    x.tiempo = x.tiempo + 1 & 255;
+    if x.tiempo == cab(ref x, 4) {
+        x.tiempo = 0;
+        for i in 0..x.voces.len() { toca(mut x, i); }
+        x.fila += 1;
+        if x.fila == 32 {
+            x.fila = 0;
+            x.puesto = x.puesto + 1 & 255;
+            if x.puesto == cab(ref x, 3) { x.puesto = bytes.u8(ref x.d, 2); x.acabada = true; }
+        }
+        return ();
+    }
+    for i in 0..x.voces.len() {
+        if x.voces[i].empieza { x.voces[i].empieza = false; paula.enciende(mut x.voces[i].chip); }
+    }
+    for i in 0..x.voces.len() { mueve(mut x, i); }
+}
+
+/// Suma `n` instantes de música a `sale`.
+pub fn rellena(x: mut Zound, sale: mut List[F32], n: U64) requires sale.len() >= n * 2 "dos números por instante" {
+    let mut hecho: U64 = 0;
+    while hecho < n {
+        while x.falta < 1.0 { paso(mut x); }
+        let mut k: U64 = x.falta.to_i64();
+        if k > n - hecho { k = n - hecho; }
+        x.falta -= k.to_f64();
+        for i in 0..x.voces.len() {
+            let izquierda = i == 0 or i == 3;
+            paula.mezcla(mut x.voces[i].chip, ref x.d, mut sale, hecho, k, if izquierda { 1.0 } else { 0.4 }, if izquierda { 0.4 } else { 1.0 }, x.salida);
+        }
+        hecho += k;
+    }
+}
+
+/// Los instantes que dura, o `tope` si no acaba antes. La deja en su final.
+pub fn dura(x: mut Zound, tope: U64) -> U64 {
+    let mut n = 0.0;
+    while not x.acabada and n < tope.to_f64() { x.falta = 0.0; paso(mut x); n += x.falta; }
+    n.to_i64()
+}
