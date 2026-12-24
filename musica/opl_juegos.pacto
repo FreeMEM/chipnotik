@@ -113,7 +113,8 @@ pub fn monta(d: ref List[U8]) -> Lista effects { alloc } {
     } else {
         if segunda(ref d) {
             x.clase = 3;
-            x.empieza = 26 + bytes.u8(ref d, 25);
+            let tabla: U64 = bytes.u8(ref d, 25);
+            x.empieza = 26 + tabla;
         } else {
             x.clase = 2;
             // Las primeras no decían la versión, y el tipo de tarjeta ocupaba un octeto o cuatro.
