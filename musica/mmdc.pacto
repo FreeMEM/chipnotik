@@ -1,0 +1,59 @@
+module musica.mmdc level 1
+
+use comun.bytes
+
+// MMDC: los módulos de MED con los bloques apretados, de los juegos "Captain Planet" y "Knightmare". Aquí se estiran y se devuelve el MMD0 de
+// siempre, que es lo que lee `med.pacto`.
+//
+// Las reglas salen de nuade (licencia MIT), leído como documentación.
+
+fn largo32(d: ref List[U8], i: U64) -> U64 { let n: U64 = bytes.u32b(ref d, i); n }
+
+/// ¿Es un MMDC?
+pub fn es(d: ref List[U8]) -> Bool {
+    if d.len() < 840 or largo32(ref d, 0) != 1296909379 { return false; }
+    let so = largo32(ref d, 8);
+    let bo = largo32(ref d, 16);
+    if so + 788 > d.len() or bo >= d.len() or bo < 52 { return false; }
+    let np: U64 = bytes.u16b(ref d, so + 504);
+    if np == 0 or np > 256 or bo + np * 4 > d.len() { return false; }
+    for i in 0..np {
+        let en = largo32(ref d, bo + i * 4);
+        let voces: U64 = bytes.u8(ref d, en);
+        if en + 2 >= d.len() or voces == 0 or voces > 4 { return false; }
+    }
+    true
+}
+
+/// El MMD0 que sale de un MMDC.
+pub fn estira(d: ref List[U8]) -> List[U8] effects { alloc } {
+    let mut s = d.copy();
+    s[3] = 48;
+    let bo = largo32(ref d, 16);
+    let np: U64 = bytes.u16b(ref d, largo32(ref d, 8) + 504);
+    for i in 0..np {
+        let en = largo32(ref d, bo + i * 4);
+        let voces: U64 = bytes.u8(ref d, en);
+        let filas: U64 = bytes.u8(ref d, en + 1);
+        if s.len() & 1 == 1 { s.push(0); }
+        let nuevo = s.len();
+        for k in 0..4 { s[bo + i * 4 + k] = nuevo >> (24 - k * 8) & 255; }
+        s.push(voces);
+        s.push(filas);
+        // Tramos: hasta 127, tantos bytes y uno más tal cual; desde 128, ceros.
+        let mut p = en + 2;
+        let mut quedan: U64 = 0;
+        let mut tal_cual = false;
+        for _k in 0..(filas + 1) * voces * 3 {
+            if quedan == 0 {
+                let cabeza: U64 = bytes.u8(ref d, p);
+                p += 1;
+                tal_cual = cabeza < 128;
+                quedan = if tal_cual { cabeza + 1 } else { 256 - cabeza };
+            }
+            quedan -= 1;
+            if tal_cual { s.push(bytes.u8(ref d, p)); p += 1; } else { s.push(0); }
+        }
+    }
+    s
+}
