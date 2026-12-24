@@ -27,6 +27,7 @@ use musica.sonix
 use musica.soundplayer
 use musica.juegos_amiga
 use musica.soundsmith
+use musica.silmarils
 use musica.synthpack
 use musica.tfmx
 use musica.zound
@@ -74,6 +75,22 @@ fn con_final(nombre: ref Text, final: ref Text) -> List[U8] effects { alloc } {
     if l.len() > 4 { for i in 0..4 { let _x = l.pop(); } }
     for x in final.bytes() { l.push(x); }
     l
+}
+
+/// El fichero principal de un juego de Silmarils: `juego.mok` para `juego titulo.mok` o `juego_titulo.mok`.
+fn principal(nombre: ref Text) -> List[U8] effects { alloc } {
+    let l = minusculas(ref nombre);
+    let mut n: List[U8] = [];
+    let mut dentro = true;
+    let mut punto = l.len();
+    for i in 0..l.len() {
+        if l[i] == 32 or l[i] == 95 { dentro = false; }
+        if l[i] == 46 { punto = i; }
+        if dentro { n.push(l[i]); }
+    }
+    if dentro { return []; }
+    for i in punto..l.len() { n.push(l[i]); }
+    n
 }
 
 /// Las muestras de un MOD de Magnetic Fields: `smp.nombre` para `mfp.nombre`.
@@ -409,6 +426,11 @@ pub fn lee(leer: ref Key[FsRead], ruta: ref Text) -> Result[List[U8], Text] effe
                 if otra != "" { return match leer.read_bytes(otra.copy()) { Err(_) => Err("faltan sus muestras, " + otra), Ok(m) => Ok(page.junta(ref d, ref m)), }; }
             }
             if maximo.es_partitura(ref d) { let otra = de_smp(ref leer, ref ruta)?; return Ok(maximo.junta(ref d, ref otra)); }
+            if silmarils.es_partitura(ref d) {
+                let sola = ultimo(ref ruta);
+                let otra = suyo(ref leer, ref ruta, principal(ref sola));
+                return if otra.len() == 0 { Err("faltan sus muestras, en el fichero principal del juego") } else { Ok(silmarils.junta(ref d, ref otra)) };
+            }
             if synthpack.es_partitura(ref d) { let otra = de_smp(ref leer, ref ruta)?; return Ok(synthpack.junta(ref d, ref otra)); }
             if dream.es_partitura(ref d) { let otra = de_smp(ref leer, ref ruta)?; return Ok(dream.junta(ref d, ref otra)); }
             if robotham.es_partitura(ref d) {

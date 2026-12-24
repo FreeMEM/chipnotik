@@ -1,0 +1,552 @@
+module musica.silmarils level 1
+
+use comun.bytes
+use maquinas.paula
+
+// La música de los juegos de Silmarils para Amiga ("Ishar", "Crystals of Arborea", "Targhan"…). El fichero es una tabla de trozos: unos
+// son muestras y otros, partituras. Lleva además un guion, un programa pequeño que dice qué muestra va en cada uno de los 32
+// instrumentos, qué partitura es cada canción y a qué paso va. El guion se ejecuta aquí, con un tope de pasos, y solo puede escribir
+// dentro de su fichero. Los que no traen muestras las toman del fichero principal del juego.
+//
+// Las reglas salen de nuade (licencia MIT), leído como documentación.
+
+type Caja { en: U64, base: U64, trozos: U64, partituras: U64 }
+
+type Hueco { muestra: U64, nota: I32 }
+
+type Guion {
+    d: List[U8],
+    canta: Caja,
+    otra: Caja,
+    /// ¿Los trozos se toman del fichero principal?
+    de_otra: Bool,
+    fin: U64,
+    cosas: List[I32],
+    huecos: List[Hueco],
+    con_notas: Bool,
+    pc: U64,
+    vuelve: List[U64],
+    valor: I32,
+    antes: I32,
+    hondo: U64,
+    mal: Bool,
+    partitura: U64,
+    paso: I32,
+}
+
+pub type Voz { chip: paula.Voz, muestra: U64, nota: I32, empezo: U64, corta: Bool, corta_en: U64, ultima: Bool }
+
+pub type Silmarils {
+    d: List[U8],
+    huecos: List[Hueco],
+    voces: List[Voz],
+    empieza: U64,
+    va: U64,
+    orden: U32,
+    voz: U64,
+    espera: I32,
+    resta: I32,
+    salida: F64,
+    falta: F64,
+    notas: U64,
+    acabada: Bool,
+}
+
+fn uno(d: ref List[U8], p: U64) -> U32 { let n: U32 = bytes.u8(ref d, p); n }
+fn dos(d: ref List[U8], p: U64) -> U64 { let n: U64 = bytes.u16b(ref d, p); n }
+fn cuatro(d: ref List[U8], p: U64) -> U64 { let n: U64 = bytes.u32b(ref d, p); n }
+fn c8(n: I32) -> I32 { let k = n & 255; if k > 127 { k - 256 } else { k } }
+fn c16(n: I32) -> I32 { let k = n & 65535; if k > 32767 { k - 65536 } else { k } }
+
+/// Lee la tabla de trozos del fichero que va de `en` a `fin`.
+fn caja(d: ref List[U8], en: U64, fin: U64) -> Option[Caja] {
+    if fin < en + 48 or fin > d.len() { return None; }
+    let base = if dos(ref d, en + 4) == 22 { en } else { en + 6 };
+    if dos(ref d, base + 4) != 22 or dos(ref d, base + 18) != 32 or dos(ref d, base + 22) != 32 { return None; }
+    for i in 0..5 { if dos(ref d, base + 6 + i * 2) != 0 { return None; } }
+    let cabeza = base + cuatro(ref d, base + 14);
+    if cabeza + 88 > fin or cuatro(ref d, cabeza) != 88 or cuatro(ref d, cabeza + 12) != 88 { return None; }
+    let mut c = Caja { en: en, base: base, trozos: 0, partituras: 0 };
+    let mut p = cabeza + 88;
+    let mut sigue = true;
+    while sigue {
+        if p + 4 > fin { return None; }
+        let salto = cuatro(ref d, p);
+        if salto == 0 or salto >> 24 != 0 { sigue = false; } else {
+            if salto & 1 == 1 or p + salto + 8 > fin { return None; }
+            if dos(ref d, p + salto + 6) == 65282 { c.partituras += 1; }
+            c.trozos += 1;
+            p += 4;
+        }
+    }
+    if c.trozos == 0 or c.trozos != dos(ref d, cabeza + 16) { None } else { Some(c) }
+}
+
+/// ¿Es una partitura que toma las muestras del fichero principal del juego?
+pub fn es_partitura(d: ref List[U8]) -> Bool {
+    match caja(ref d, 0, d.len()) { None => false, Some(c) => c.partituras > 0 and c.trozos - c.partituras <= 2, }
+}
+
+/// La partitura y el fichero principal, en uno.
+pub fn junta(d: ref List[U8], principal: ref List[U8]) -> List[U8] effects { alloc } {
+    let mut l = "SILJ".bytes();
+    for i in 0..4 { l.push((d.len() >> (24 - i * 8)) & 255); }
+    for x in d { l.push(x); }
+    if d.len() & 1 == 1 { l.push(0); }
+    for x in principal { l.push(x); }
+    l
+}
+
+/// ¿Es una canción de Silmarils?
+pub fn es(d: ref List[U8]) -> Bool effects { alloc } {
+    if d.len() < 60 or d.len() > 8000000 { return false; }
+    if bytes.pone(ref d, 0, ref "SILJ") { return true; }
+    match caja(ref d, 0, d.len()) { None => false, Some(c) => c.partituras > 0 and c.trozos - c.partituras > 2, }
+}
+
+/// Abre las muestras apretadas: cada medio byte es un salto desde el valor anterior.
+fn abre(d: mut List[U8], c: ref Caja) effects { alloc } {
+    if c.base != c.en { return (); }
+    let saltos: Array[U32, 16] = [222, 235, 243, 248, 251, 253, 254, 255, 1, 2, 3, 5, 8, 13, 21, 34];
+    let tabla = c.base + cuatro(ref d, c.base + 14) + 88;
+    for i in 0..c.trozos {
+        let t = tabla + i * 4 + cuatro(ref d, tabla + i * 4);
+        let clase = uno(ref d, t);
+        let mide = cuatro(ref d, t + 2);
+        if (clase == 1 or clase == 2) and uno(ref d, t + 6) == 1 and mide > 20 and t + mide <= d.len() {
+            let n = (mide - 16) / 2;
+            let mut l: List[U8] = [];
+            for k in 0..n { l.push(d[t + 16 + k]); }
+            let mut v: U32 = l[0];
+            let mut p = t + 16;
+            d[p] = v;
+            for k in 1..n {
+                let x: U32 = l[k];
+                v = v + saltos[x >> 4] & 255;
+                d[p + 1] = v;
+                v = v + saltos[x & 15] & 255;
+                d[p + 2] = v;
+                p += 2;
+            }
+            d[p - 1] = 0;
+            d[p] = 0;
+            let queda = mide - 2;
+            for k in 0..4 { d[t + 2 + k] = (queda >> (24 - k * 8)) & 255; }
+        }
+    }
+}
+
+// El guion. Cada orden es un byte y sus datos; los datos son expresiones que dejan su resultado en `valor`.
+
+fn toma(g: mut Guion) -> I32 {
+    if g.pc >= g.d.len() { g.mal = true; return 0; }
+    let n: I32 = g.d[g.pc];
+    g.pc += 1;
+    n
+}
+
+fn toma2(g: mut Guion) -> I32 { let a = toma(mut g); let b = toma(mut g); c16(a * 256 + b) }
+fn toma3(g: mut Guion) -> I32 { let a = c8(toma(mut g)); let b = toma2(mut g) & 65535; a * 65536 + b }
+
+fn salta(g: mut Guion, cuanto: I32) {
+    let de: I64 = g.pc;
+    let a = de + cuanto;
+    if a < 0 { g.mal = true; } else { g.pc = a; }
+}
+
+fn cosa(g: mut Guion, cual: I32, mide: I32) -> I32 {
+    if cual < 0 or cual + mide > 36 { g.mal = true; return 0; }
+    let k: U64 = cual;
+    if mide == 1 { c8(g.cosas[k]) } else { c16(g.cosas[k] * 256 + g.cosas[k + 1]) }
+}
+
+fn pon_cosa(g: mut Guion, cual: I32, mide: I32, valor: I32) {
+    if cual < 0 or cual + mide > 36 { g.mal = true; return (); }
+    let k: U64 = cual;
+    if mide == 1 { g.cosas[k] = valor & 255; } else { g.cosas[k] = valor >> 8 & 255; g.cosas[k + 1] = valor & 255; }
+}
+
+/// El sitio de un byte de la canción, si cae dentro de ella.
+fn sitio(g: mut Guion, salto: I32) -> U64 {
+    let base: I64 = g.canta.base;
+    let p = base + salto;
+    let fin: I64 = g.fin;
+    let en: I64 = g.canta.en;
+    if p < en or p >= fin { g.mal = true; return en; }
+    p
+}
+
+fn otro_lado(g: mut Guion) { g.antes = g.valor; calcula(mut g); }
+
+fn calcula(g: mut Guion) {
+    if g.hondo > 60 or g.mal { g.mal = true; return (); }
+    g.hondo += 1;
+    let que = toma(mut g);
+    let mut sabe = false;
+    if que == 0 { g.valor = c8(toma(mut g)); sabe = true; }
+    if que == 2 { g.valor = toma2(mut g); sabe = true; }
+    if que == 18 or que == 20 { let k = toma(mut g); g.valor = cosa(mut g, k, if que == 18 { 1 } else { 2 }); sabe = true; }
+    if que == 30 {
+        let k = toma2(mut g);
+        let p = sitio(mut g, k);
+        let n: I32 = uno(ref g.d, p);
+        g.valor = c8(n);
+        sabe = true;
+    }
+    if que == 56 {
+        while not g.mal and uno(ref g.d, g.pc) != 58 { calcula(mut g); }
+        g.pc += 1;
+        sabe = true;
+    }
+    if que == 74 { otro_lado(mut g); g.valor = if g.antes == g.valor { -1 } else { 0 }; sabe = true; }
+    if que == 78 { otro_lado(mut g); g.valor = if g.antes <= g.valor { -1 } else { 0 }; sabe = true; }
+    if que == 86 { otro_lado(mut g); g.valor = c16(g.antes + g.valor); sabe = true; }
+    if que == 88 { otro_lado(mut g); g.antes = c16(g.antes - g.valor); g.valor = g.antes; sabe = true; }
+    if not sabe { g.mal = true; }
+    g.hondo -= 1;
+}
+
+fn guarda(g: mut Guion) {
+    let que = toma(mut g);
+    let v = g.valor;
+    if que == 18 or que == 20 { let k = toma(mut g); pon_cosa(mut g, k, if que == 18 { 1 } else { 2 }, v); return (); }
+    if que != 30 { g.mal = true; return (); }
+    let k = toma2(mut g);
+    let p = sitio(mut g, k);
+    if not g.mal and p < g.d.len() { g.d[p] = v & 255; }
+}
+
+fn llama(g: mut Guion, salto: I32) effects { alloc } {
+    if g.vuelve.len() >= 8 { g.mal = true; return (); }
+    let p = g.pc;
+    g.vuelve.push(p);
+    salta(mut g, salto);
+}
+
+/// Busca el valor en una tabla ordenada de valores y saltos.
+fn busca(g: mut Guion) {
+    calcula(mut g);
+    let mut quedan = toma(mut g);
+    g.pc += g.pc & 1;
+    while not g.mal {
+        let n = toma2(mut g);
+        if g.valor == n { let salto = toma2(mut g); salta(mut g, salto); return (); }
+        g.pc += 2;
+        if g.valor < n { let k: U64 = quedan; g.pc += k * 4; return (); }
+        quedan -= 1;
+        if quedan < 0 { return (); }
+    }
+}
+
+fn elige(g: mut Guion) {
+    calcula(mut g);
+    let ultimo = toma(mut g);
+    g.pc += g.pc & 1;
+    g.valor = c16(g.valor + toma2(mut g));
+    if g.valor < 0 or g.valor > ultimo { let k: U64 = ultimo; g.pc += k * 2 + 2; return (); }
+    let k: U64 = g.valor;
+    g.pc += k * 2;
+    let salto = toma2(mut g);
+    salta(mut g, salto);
+}
+
+/// Dónde está el trozo `cual`, o 0.
+fn trozo(g: mut Guion, cual: I32) -> U64 {
+    let base = if g.de_otra { g.otra.base } else { g.canta.base };
+    let cuantos: I32 = if g.de_otra { g.otra.trozos } else { g.canta.trozos };
+    if cual < 0 or cual >= cuantos { g.mal = true; return 0; }
+    let k: U64 = cual;
+    let p = base + cuatro(ref g.d, base + 14) + 88 + k * 4;
+    let t = p + cuatro(ref g.d, p);
+    if t + 16 > g.d.len() { g.mal = true; return 0; }
+    t
+}
+
+fn pon_muestra(g: mut Guion) {
+    calcula(mut g);
+    let hueco: U64 = g.valor & 31;
+    calcula(mut g);
+    let cual = g.valor;
+    calcula(mut g);
+    let nota = g.valor & 65535;
+    if g.mal { return (); }
+    if cual < 0 { g.huecos[hueco].muestra = 0; g.huecos[hueco].nota = 0; return (); }
+    let t = trozo(mut g, cual);
+    let clase = uno(ref g.d, t);
+    if not g.mal and (clase == 1 or clase == 2) { g.huecos[hueco].muestra = t + 16; g.huecos[hueco].nota = nota; }
+}
+
+fn pon_partitura(g: mut Guion) {
+    calcula(mut g);
+    if g.mal { return (); }
+    let cual = g.valor;
+    let t = trozo(mut g, cual);
+    let clase = uno(ref g.d, t);
+    let vale = not g.mal and (clase == 0 or clase == 3);
+    if vale { g.partitura = t + 6; }
+    for i in 0..5 { calcula(mut g); if vale and i == 1 { g.paso = g.valor & 255; } }
+}
+
+/// Hace una orden. Da falso si el guion se ha acabado.
+fn orden(g: mut Guion) -> Bool effects { alloc } {
+    let que = toma(mut g);
+    if que == 63 or que == 66 { return false; }
+    if que == 161 { return true; }
+    if que == 5 { let n = c8(toma(mut g)); llama(mut g, n); return true; }
+    if que == 6 { let n = toma2(mut g); llama(mut g, n); return true; }
+    if que == 7 { let n = toma3(mut g); llama(mut g, n); return true; }
+    if que == 10 { let n = toma3(mut g); salta(mut g, n); return true; }
+    if que == 17 { match g.vuelve.pop() { None => { g.mal = true; }, Some(p) => { g.pc = p; }, } return true; }
+    if que == 20 { let n = toma3(mut g); if g.valor == 0 { salta(mut g, n); } return true; }
+    if que == 21 { let n = c8(toma(mut g)); if g.valor != 0 { salta(mut g, n); } return true; }
+    if que == 30 { otro_lado(mut g); guarda(mut g); return true; }
+    if que == 31 { otro_lado(mut g); return true; }
+    if que == 32 {
+        otro_lado(mut g);
+        if toma(mut g) != 20 { g.mal = true; return true; }
+        let k = toma(mut g);
+        let n = cosa(mut g, k, 2) + g.valor;
+        pon_cosa(mut g, k, 2, n);
+        return true;
+    }
+    if que == 46 { busca(mut g); return true; }
+    if que == 47 { elige(mut g); return true; }
+    if que == 64 { let _n = toma2(mut g); g.valor = -1; guarda(mut g); return true; }
+    if que == 149 { pon_partitura(mut g); return true; }
+    if que == 151 { calcula(mut g); g.paso = if g.valor == 0 { 1 } else { g.valor & 255 }; return true; }
+    if que == 205 { pon_muestra(mut g); return true; }
+    if que == 213 { calcula(mut g); return true; }
+    g.mal = true;
+    true
+}
+
+fn corre(g: mut Guion) effects { alloc } {
+    let mut quedan: U64 = 100000;
+    g.valor = 0;
+    let mut sigue = true;
+    while sigue and not g.mal {
+        g.hondo = 0;
+        sigue = orden(mut g);
+        quedan -= 1;
+        if quedan == 0 { g.mal = true; }
+    }
+}
+
+fn corre_cancion(g: mut Guion, cual: I32) effects { alloc } {
+    for i in 0..36 { g.cosas[i] = 0; }
+    pon_cosa(mut g, 12, 2, cual);
+    g.de_otra = false;
+    g.pc = g.canta.base + 24;
+    if dos(ref g.d, g.pc) == 0xa142 { g.pc += 2; g.con_notas = false; }
+    g.vuelve = [];
+    corre(mut g);
+}
+
+/// Prepara la canción `cual` para sonar a `salida` instantes por segundo.
+pub fn monta(entero: ref List[U8], cual: U64, salida: U32) -> Option[Silmarils] effects { alloc } {
+    let doble = bytes.pone(ref entero, 0, ref "SILJ");
+    let mide = if doble { cuatro(ref entero, 4) } else { entero.len() };
+    let mut d: List[U8] = [];
+    if doble { for i in 8..entero.len() { d.push(entero[i]); } } else { d = entero.copy(); }
+    let canta = match caja(ref d, 0, mide) { None => { return None; }, Some(c) => c, };
+    if cual >= canta.partituras { return None; }
+    let en = mide + (mide & 1);
+    let otra = if doble { match caja(ref d, en, d.len()) { None => { return None; }, Some(c) => c, } } else { Caja { en: 0, base: 0, trozos: 0, partituras: 0 } };
+    abre(mut d, ref canta);
+    if doble { abre(mut d, ref otra); }
+    let mut cosas: List[I32] = [];
+    for i in 0..36 { let _i = i; cosas.push(0); }
+    let mut huecos: List[Hueco] = [];
+    for i in 0..32 { let _i = i; huecos.push(Hueco { muestra: 0, nota: 0 }); }
+    let mut g = Guion {
+        d: d, canta: canta, otra: otra, de_otra: false, fin: mide, cosas: cosas, huecos: huecos, con_notas: false, pc: 0, vuelve: [], valor: 0,
+        antes: 0, hondo: 0, mal: false, partitura: 0, paso: 1,
+    };
+    // La primera pasada pone las muestras. Si no pone ninguna, se repite pidiéndolas.
+    let mut pide: I32 = 0;
+    corre_cancion(mut g, 0);
+    let mut iguales = true;
+    for h in g.huecos { if h.muestra != g.huecos[0].muestra { iguales = false; } }
+    if iguales or uno(ref g.d, 24) == 205 and uno(ref g.d, 25) == 0 { pide = 1; corre_cancion(mut g, 1); }
+    let mut con_notas = false;
+    for h in g.huecos { if h.nota != 0 { con_notas = true; } }
+    g.con_notas = con_notas;
+    if doble {
+        pide = 1;
+        g.de_otra = true;
+        g.pc = g.otra.base + 24;
+        g.vuelve = [];
+        corre(mut g);
+    }
+    g.partitura = 0;
+    let suya: I32 = cual;
+    corre_cancion(mut g, pide + suya);
+    if doble { corre(mut g); }
+    if g.mal or g.partitura == 0 { return None; }
+    let mut empieza = g.partitura;
+    if cual == 2 and cuatro(ref g.d, empieza - 2) == 0x03b0ff02 { empieza += 944; }
+    // A dos canciones conocidas les falta la orden de acabar: se pone donde el programa original.
+    if cuatro(ref g.d, 15992) == 0x9bff020a { g.d[15994] = 0; } else { if cuatro(ref g.d, 13328) == 0xcfff020a { g.d[13330] = 0; } }
+    let mut voces: List[Voz] = [];
+    for i in 0..3 {
+        let _i = i;
+        voces.push(Voz { chip: paula.nueva(), muestra: 0, nota: 0, empezo: 0, corta: false, corta_en: 0, ultima: false });
+    }
+    let resta = (g.paso & 127) * 8 - (if g.con_notas { 0 } else { 7 });
+    if resta < 1 { return None; }
+    let Guion {
+        d: listo, canta: _, otra: _, de_otra: _, fin: _, cosas: _, huecos: puestos, con_notas: _, pc: _, vuelve: _, valor: _, antes: _, hondo: _,
+        mal: _, partitura: _, paso: _,
+    } = g;
+    Some(Silmarils {
+        d: listo, huecos: puestos, voces: voces, empieza: empieza, va: empieza, orden: 0, voz: 0, espera: 0, resta: resta, salida: salida.to_f64(),
+        falta: 0.0, notas: 0, acabada: false,
+    })
+}
+
+fn periodo(n: I32) -> I32 {
+    let t: Array[I32, 66] = [
+        5404, 5104, 4816, 4544, 4288, 4048, 3824, 3608, 3404, 3214, 3034, 2864, 2703, 2551, 2408, 2273, 2145, 2225, 1911, 1804, 1703, 1607,
+        1517, 1432, 1351, 1276, 1204, 1136, 1072, 1012, 956, 902, 851, 804, 758, 716, 676, 638, 602, 568, 536, 506, 478, 451, 426, 402, 379,
+        358, 338, 319, 301, 284, 268, 253, 239, 226, 213, 201, 190, 179, 169, 159, 150, 142, 134, 127,
+    ];
+    if n < 22 { return 5728; }
+    if n > 87 { return 127; }
+    t[n - 22]
+}
+
+fn nota(x: mut Silmarils, i: U64, cual: I32, fuerza: I32) requires i < x.voces.len() "la voz existe" {
+    paula.apaga(mut x.voces[i].chip);
+    x.voces[i].corta = false;
+    if fuerza == 0 { return (); }
+    let m = x.voces[i].muestra;
+    if m < 16 { return (); }
+    let vuelve = cuatro(ref x.d, m - 8);
+    let acaba = cuatro(ref x.d, m - 4);
+    let mide = cuatro(ref x.d, m - 14);
+    let fin = if acaba != 0 { acaba } else { if mide > 16 { mide - 16 } else { 0 } };
+    if fin < 2 { return (); }
+    x.voces[i].chip.luego = m;
+    x.voces[i].chip.luego_largo = fin - (fin & 1);
+    paula.enciende(mut x.voces[i].chip);
+    x.voces[i].chip.periodo = periodo(cual + x.voces[i].nota);
+    let v = fuerza & 127;
+    x.voces[i].chip.volumen = if v > 64 { 64 } else { v };
+    x.voces[i].empezo = x.voces[i].chip.vueltas;
+    x.voces[i].chip.luego = m + vuelve;
+    x.voces[i].chip.luego_largo = if vuelve == 0 or fin <= vuelve { 0 } else { fin - vuelve };
+    x.notas += 1;
+}
+
+/// Lo que queda de la muestra detrás de su vuelta, una vez: el final de la nota.
+fn cola(x: mut Silmarils, i: U64) requires i < x.voces.len() "la voz existe" {
+    let m = x.voces[i].muestra;
+    if m < 16 or x.voces[i].corta { return (); }
+    let acaba = cuatro(ref x.d, m - 4);
+    let mide = cuatro(ref x.d, m - 14);
+    if acaba == 0 or mide < acaba + 18 { paula.apaga(mut x.voces[i].chip); return (); }
+    let queda = mide - 16 - acaba;
+    x.voces[i].chip.luego = m + acaba;
+    x.voces[i].chip.luego_largo = queda - (queda & 1);
+    if not x.voces[i].chip.suena {
+        paula.enciende(mut x.voces[i].chip);
+        x.voces[i].chip.luego_largo = 0;
+        return ();
+    }
+    // Si la muestra ya había dado una vuelta, el programa la corta al llegar a la cola.
+    x.voces[i].corta = true;
+    x.voces[i].ultima = x.voces[i].chip.vueltas > x.voces[i].empezo;
+    x.voces[i].corta_en = x.voces[i].chip.vueltas + 1;
+}
+
+/// Lee la partitura hasta la espera siguiente.
+fn lee(x: mut Silmarils) {
+    let mut fines: U64 = 0;
+    let mut quedan: U64 = 4096;
+    while quedan > 0 {
+        quedan -= 1;
+        if x.va >= x.d.len() { x.acabada = true; x.va = x.empieza; return (); }
+        let que = uno(ref x.d, x.va);
+        if que > 127 and que < 255 { let n: I32 = que; x.espera = (n - 128) * 256; x.va += 1; return (); }
+        if que == 255 {
+            let n = uno(ref x.d, x.va + 1);
+            x.orden = if n == 255 { 0 } else { n & 63 };
+            x.voz = n >> 6;
+            x.va += 2;
+        }
+        if x.orden == 0 or x.orden > 3 or x.voz > 2 {
+            // El final de la canción, que vuelve a empezar.
+            x.acabada = true;
+            x.va = x.empieza;
+            x.orden = 0;
+            fines += 1;
+            if fines > 1 { x.espera = 25600; return (); }
+        } else {
+            let i = x.voz;
+            let a: I32 = uno(ref x.d, x.va);
+            if x.orden == 1 { let b: I32 = uno(ref x.d, x.va + 1); x.va += 2; nota(mut x, i, a, b); }
+            if x.orden == 2 {
+                x.va += 1;
+                let k: U64 = a & 31;
+                x.voces[i].muestra = x.huecos[k].muestra;
+                x.voces[i].nota = x.huecos[k].nota;
+            }
+            if x.orden == 3 { cola(mut x, i); if que != 255 { x.va += 1; } }
+        }
+    }
+}
+
+fn paso(x: mut Silmarils) {
+    // El reloj de estos juegos va a 216 golpes por segundo.
+    x.falta += x.salida * 3280.0 / 709379.0;
+    for i in 0..x.voces.len() {
+        if x.voces[i].corta and x.voces[i].chip.vueltas >= x.voces[i].corta_en {
+            x.voces[i].corta = false;
+            if x.voces[i].ultima { paula.apaga(mut x.voces[i].chip); } else { x.voces[i].chip.luego_largo = 0; }
+        }
+    }
+    if x.espera > x.resta { x.espera -= x.resta; return (); }
+    x.espera = 0;
+    lee(mut x);
+}
+
+/// Suma `n` instantes de música a `sale`.
+pub fn rellena(x: mut Silmarils, sale: mut List[F32], n: U64) requires sale.len() >= n * 2 "dos números por instante" {
+    let mut hecho: U64 = 0;
+    while hecho < n {
+        while x.falta < 1.0 { paso(mut x); }
+        let mut k: U64 = x.falta.to_i64();
+        if k > n - hecho { k = n - hecho; }
+        x.falta -= k.to_f64();
+        for i in 0..x.voces.len() {
+            paula.mezcla(mut x.voces[i].chip, ref x.d, mut sale, hecho, k, if i == 0 { 1.0 } else { 0.4 }, if i == 0 { 0.4 } else { 1.0 }, x.salida);
+        }
+        hecho += k;
+    }
+}
+
+/// Los números de las canciones en las que se oye algo.
+pub fn canciones(d: ref List[U8]) -> List[U64] effects { alloc } {
+    let mut l: List[U64] = [];
+    let doble = bytes.pone(ref d, 0, ref "SILJ");
+    let cuantas = if doble { 64 } else { match caja(ref d, 0, d.len()) { None => 0, Some(c) => c.partituras, } };
+    for k in 0..cuantas {
+        match monta(ref d, k, 8000) {
+            None => {},
+            Some(j) => {
+                let mut x = j;
+                let mut n: U64 = 0;
+                while n < 4000 and x.notas == 0 and not x.acabada { paso(mut x); n += 1; }
+                if x.notas > 0 { l.push(k); }
+            },
+        }
+    }
+    l
+}
+
+/// Los instantes que dura, o `tope` si no acaba antes. La deja en su final.
+pub fn dura(x: mut Silmarils, tope: U64) -> U64 {
+    let mut n = 0.0;
+    while not x.acabada and n < tope.to_f64() { x.falta = 0.0; paso(mut x); n += x.falta; }
+    n.to_i64()
+}
