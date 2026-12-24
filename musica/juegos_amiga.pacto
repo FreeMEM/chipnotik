@@ -940,6 +940,30 @@ fn conran(d: ref List[U8]) -> Option[Puertas] {
     Some(p)
 }
 
+/// SCUMM, las aventuras de Lucasfilm. El programa se llama siempre por el mismo sitio, con D0 a -1 para prepararse y a 15 para tocar, y espera
+/// en A0 un hueco suyo, en A1 las muestras y en A3 dónde está él. Se deja escrito detrás del fichero quien lo llame así.
+fn scumm(d: ref List[U8]) -> Option[Puertas] effects { alloc } {
+    let e = if w(ref d, 4) == 24576 { lleva(ref d, 6) } else { 4 };
+    if l(ref d, e) != 1223131134 or busca4(ref d, e + 4, 48, 142606340).is_none() { return None; }
+    let base = 4 + lejos(ref d, 2) - 2;
+    let muestras: U64 = base;
+    if w(ref d, 2) > 32767 or muestras >= d.len() { return None; }
+    let largo: U32 = d.len() & 1048575;
+    let hueco = (largo + 511) / 256 * 256;
+    let mut p = vacias("SCUMM", hueco + 256, hueco + 288);
+    let en = p.en;
+    for k in 0..2 {
+        let k: U32 = k;
+        // LEA hueco,A0; LEA muestras,A1; LEA programa,A3; MOVEQ #-1 o #15,D0; JMP programa.
+        let q: Array[U32, 14] = [
+            16889, (en + hueco) >> 16, en + hueco & 65535, 17401, (en + base) >> 16, en + base & 65535, 18425, (en + 4) >> 16, en + 4 & 65535,
+            if k == 0 { 28927 } else { 28687 }, 20217, (en + 4) >> 16, en + 4 & 65535, 20081,
+        ];
+        for i in 0..7 { let j: U32 = i; deja4(mut p, hueco + 256 + k * 32 + j * 4, q[i * 2] << 16 | q[i * 2 + 1]); }
+    }
+    Some(p)
+}
+
 /// Por dónde se entra, si se conoce el programa.
 pub fn puertas(d: ref List[U8]) -> Option[Puertas] effects { alloc } {
     if d.len() < 512 or d.len() > 1048576 { return None; }
@@ -971,6 +995,7 @@ pub fn puertas(d: ref List[U8]) -> Option[Puertas] effects { alloc } {
     if p.is_none() { p = davies(ref d); }
     if p.is_none() { p = tel(ref d); }
     if p.is_none() { p = conran(ref d); }
+    if p.is_none() { p = scumm(ref d); }
     p
 }
 
