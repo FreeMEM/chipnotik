@@ -49,6 +49,8 @@ pub fn abrir(leer: ref Key[FsRead], escribir: ref Key[FsWrite]) -> Result[Db, Fa
     // Los números de las canciones de un KSS: hay que escucharlo entero para saberlos.
     sqlite.ejecutar(ref db, ref "create table if not exists duran (ruta text not null, cual integer not null, ms integer not null, baja integer not null, primary key (ruta, cual))", ref nada)?;
     sqlite.ejecutar(ref db, ref "create table if not exists numeros (ruta text primary key, lista text not null)", ref nada)?;
+    // Las que se apuntaron antes de quitarles la extensión de delante se llaman todas "cust".
+    sqlite.ejecutar(ref db, ref "update canciones set titulo = substr(ruta, instr(ruta, '/cust.') + 6) where titulo = 'cust' and instr(ruta, '/cust.') > 0", ref nada)?;
     Ok(db)
 }
 
@@ -56,7 +58,10 @@ pub fn abrir(leer: ref Key[FsRead], escribir: ref Key[FsWrite]) -> Result[Db, Fa
 pub fn ultimo(ruta: ref Text) -> Text effects { alloc } {
     let mut u = "";
     for t in ruta.split("/") { u = t.copy(); }
-    if u.starts_with("mdat.") or u.starts_with("mfp.") or u.starts_with("sjs.") or u.starts_with("ash.") or u.starts_with("MIDI.") or u.starts_with("pn.") { return fichero.sin_principio(ref u); }
+    // En el Amiga la extensión iba delante.
+    for p in ["mdat.", "mfp.", "sjs.", "ash.", "MIDI.", "pn.", "cust.", "CUST.", "jpn.", "JPN.", "sdr.", "SDR.", "MAX.", "max."] {
+        if u.starts_with(p) { return fichero.sin_principio(ref u); }
+    }
     let partes = u.split(".");
     if partes.len() < 2 { return u.copy(); }
     let mut sin = "";
