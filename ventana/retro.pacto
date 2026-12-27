@@ -25,6 +25,10 @@ use musica.vueltas.{Buscador}
 // Escribir busca. Intro toca, el espacio para y sigue, las flechas mueven la lista y saltan diez segundos.
 // Ctrl+L pone la elegida en una lista propia, y con mayúsculas, todas las que se ven. Dentro de una lista, Supr la quita y
 // Ctrl+Mayús con las flechas la cambia de sitio.
+//
+// Ctrl+O o el botón "Elegir carpeta" elige otra carpeta de música. La llave del programa es la de una carpeta y no puede crecer: el
+// programa acaba y dice cuál quiere (`mudanza`), y quien lo lanzó lo abre en ella. Una carpeta arrastrada hace lo mismo; un
+// fichero arrastrado se copia en "añadidas" y suena.
 
 fn color_de(formato: ref Text) -> U32 {
     if formato == "PSID" or formato == "RSID" { return 4286351103; }
@@ -85,6 +89,13 @@ pub type App {
     /// Lo que queda por apuntar en la colección.
     faltan: List[Text],
     aviso: Text,
+    /// Los que se han arrastrado a la ventana, cuántos se han mirado ya y el que sonará cuando estén todos.
+    llegan: List[Text],
+    llegados: U64,
+    sonara: Text,
+    /// La carpeta que se ha elegido: hay que cerrar y abrirse otra vez en ella.
+    mudanza: Text,
+    pide_carpeta: Bool,
     azar: U64,
     completa: Bool,
     raton_x: I32,
@@ -389,6 +400,9 @@ fn donde_pestanas(t: mut Letras, nombres: ref List[Text]) -> List[I32] effects {
     l
 }
 
+fn ancho_carpeta() -> I32 { 124 }
+fn en_carpeta(x: I32, y: I32) -> Bool { y >= 14 and y < 48 and x >= ancho_lista() - 18 - ancho_carpeta() and x < ancho_lista() - 14 }
+
 fn pinta_lista(l: mut Lienzo, t: mut Letras, a: ref App) effects { extern, alloc } {
     let an = ancho_lista();
     let al = l.al;
@@ -402,11 +416,18 @@ fn pinta_lista(l: mut Lienzo, t: mut Letras, a: ref App) effects { extern, alloc
         lienzo.caja(mut l, y + 1, 22, 2, 18, ambar());
     }
     if a.busca == "" and not a.pregunta {
-        let _x = lienzo.escribe(mut l, mut t.normal, 32, 36, an - 60, ref "Escribe para buscar", medio());
+        let _x = lienzo.escribe(mut l, mut t.normal, 32, 36, an - 60 - ancho_carpeta(), ref "Escribe para buscar", medio());
     }
     if a.busca != "" and not a.pregunta {
-        let x = lienzo.escribe(mut l, mut t.normal, 32, 36, an - 60, ref a.busca, blanco());
+        let x = lienzo.escribe(mut l, mut t.normal, 32, 36, an - 60 - ancho_carpeta(), ref a.busca, blanco());
         lienzo.caja(mut l, x + 1, 22, 2, 18, ambar());
+    }
+    // El botón de elegir carpeta, al final de la búsqueda.
+    if not a.pregunta {
+        let x = an - 18 - ancho_carpeta();
+        let encima = en_carpeta(a.raton_x, a.raton_y);
+        lienzo.redonda(mut l, x, 18, ancho_carpeta(), 26, 13, if encima { tenue() } else { panel() }, 255);
+        let _c = lienzo.escribe(mut l, mut t.normal, x + 14, 36, ancho_carpeta() - 16, ref "Elegir carpeta", if encima { blanco() } else { claro() });
     }
     // Las pestañas.
     let sitios = donde_pestanas(mut t, ref a.nombres);
@@ -448,7 +469,8 @@ fn pinta_lista(l: mut Lienzo, t: mut Letras, a: ref App) effects { extern, alloc
         let y = arriba + (hueco - largo) * desde / mayor(1, n - caben);
         lienzo.redonda(mut l, an - 9, y, 5, largo, 2, tenue(), 255);
     }
-    let pie = if a.faltan.len() > 0 { "Mirando " + a.faltan.len().to_text() + " ficheros…" } else { n.to_text() + (if n == 1 { " canción" } else { " canciones" }) };
+    // Lo que haya que decir va aquí si algo suena; si no, en grande a la derecha.
+    let pie = if a.aviso != "" and a.actual.len() > 0 { a.aviso.copy() } else { if a.faltan.len() > 0 { "Mirando " + a.faltan.len().to_text() + " ficheros…" } else { n.to_text() + (if n == 1 { " canción" } else { " canciones" }) } };
     let _p = lienzo.escribe(mut l, mut t.normal, 16, l.al - 10, an - 30, ref pie, medio());
 }
 
@@ -625,7 +647,7 @@ pub fn pinta(l: mut Lienzo, t: mut Letras, a: ref App, pendientes: U64) effects 
     } else {
         let _n = lienzo.escribe(mut l, mut t.grande, x, 48, an, ref "Chipnotik", blanco());
         let vacia = a.fichas.len() == 0 and a.faltan.len() == 0 and a.busca == "";
-        let dice = if a.aviso != "" { a.aviso.copy() } else { if vacia { "Aún no hay canciones: ponlas en la carpeta de la música y vuelve a abrirme" } else { "Elige una canción y pulsa Intro" } };
+        let dice = if a.aviso != "" { a.aviso.copy() } else { if vacia { "Arrastra aquí tus canciones, o pulsa \"Elegir carpeta\"" } else { "Elige una canción y pulsa Intro" } };
         let _m = lienzo.escribe(mut l, mut t.normal, x, 74, an, ref dice, medio());
     }
     pinta_pie(mut l, mut t, ref a, pendientes);
@@ -734,6 +756,7 @@ fn pulsa(a: mut App, k: Tecla, mayus: Bool, control: Bool, leer: ref Key[FsRead]
                     // Propone la última que se usó.
                     a.nombre = match coleccion.ajuste(ref db, ref "lista") { Ok(n) => n, Err(_) => "" };
                 }
+                if c == "o" { a.pide_carpeta = true; }
                 if c == "s" { a.al_azar = not a.al_azar; }
                 if c == "r" { a.repite = not a.repite; }
                 if c == "g" { cambia_iguala(mut a, ref db); }
@@ -767,6 +790,7 @@ fn tiempo_en(a: mut App, s: ref Sonido, x: I32, an: I32) effects { par, extern, 
 
 fn clic(a: mut App, t: mut Letras, x: I32, y: I32, veces: I32, an: I32, al: I32, leer: ref Key[FsRead], s: ref Sonido, db: ref Db) effects { par, extern, alloc, fs.read, fs.write } {
     if x < ancho_lista() {
+        if en_carpeta(x, y) and not a.pregunta { a.pide_carpeta = true; return (); }
         let arriba = alto_lista(mut t, ref a.nombres);
         if y >= arriba and y < al - 28 {
             let i = a.primera + ((y - arriba) / alto_fila());
@@ -804,18 +828,63 @@ fn clic(a: mut App, t: mut Letras, x: I32, y: I32, veces: I32, an: I32, al: I32,
     }
 }
 
+/// La carpeta de la colección donde se copian los ficheros que se arrastran.
+fn anadidas() -> Text { "añadidas" }
+
+/// Se abrirá otra vez en la carpeta que la persona acaba de elegir o soltar, si se puede.
+fn se_muda(a: mut App, v: ref sdl.Ventana, ruta: ref Text) effects { extern, alloc, fs.read } {
+    match sdl.clase_soltado(ref v) {
+        sdl.Clase.Abierta => {
+            // Quien la abre lee una ruta por línea.
+            if ruta.contains("\n") { a.aviso = "El nombre de esa carpeta no vale"; } else { a.mudanza = ruta.copy(); a.acaba = true; }
+        },
+        sdl.Clase.Cerrada => { a.aviso = "En esa carpeta no puedo escribir, y guardo ahí la lista de canciones"; },
+        sdl.Clase.Enorme => { a.aviso = "Elige la carpeta de la música, no todo el disco ni tu carpeta personal"; },
+        _ => { a.aviso = "No puedo abrir esa carpeta"; },
+    }
+}
+
+/// Un fichero o una carpeta que se ha arrastrado a la ventana.
+fn suelta(a: mut App, v: ref sdl.Ventana, ruta: ref Text, leer: ref Key[FsRead], escribir: ref Key[FsWrite]) effects { extern, alloc, fs.read, fs.write } {
+    match sdl.clase_soltado(ref v) {
+        sdl.Clase.Fichero => {},
+        sdl.Clase.Nada => { a.aviso = "No puedo leer lo que has arrastrado"; return (); },
+        _ => { se_muda(mut a, ref v, ref ruta); return (); },
+    }
+    // Si ya es de la colección, no hay que copiarlo.
+    match sdl.soltado_dentro(ref leer, ref ruta) { Some(r) => { a.llegan.push(r); return (); }, None => {}, }
+    let mut nombre = "";
+    for t in ruta.split("/") { nombre = t.copy(); }
+    if coleccion.es_ajeno(ref nombre) { a.aviso = nombre + ": no es música de estos ordenadores"; return (); }
+    // Otro distinto con el mismo nombre va a una carpeta de al lado: cambiarle el nombre lo separaría de sus muestras.
+    for i in 1..100 {
+        let donde = if i == 1 { anadidas() } else { anadidas() + " " + i.to_text() };
+        match sdl.guardar_soltado(ref v, ref escribir, ref donde, ref nombre, 67108864) {
+            sdl.Guardado.Copiado => { a.llegan.push(donde + "/" + nombre); return (); },
+            sdl.Guardado.Estaba => { a.llegan.push(donde + "/" + nombre); return (); },
+            sdl.Guardado.Ocupado => {},
+            sdl.Guardado.Grande => { a.aviso = nombre + ": ocupa demasiado para ser una canción"; return (); },
+            sdl.Guardado.Falla(m) => { a.aviso = nombre + ": " + m; return (); },
+        }
+    }
+    a.aviso = nombre + ": ya hay muchos con ese nombre";
+}
+
 /// Hace lo que pide un evento.
-pub fn atiende(a: mut App, e: Evento, t: mut Letras, leer: ref Key[FsRead], s: ref Sonido, db: ref Db, v: ref sdl.Ventana, an: I32, al: I32) effects { par, extern, alloc, fs.read, fs.write } {
+pub fn atiende(a: mut App, e: Evento, t: mut Letras, leer: ref Key[FsRead], escribir: ref Key[FsWrite], s: ref Sonido, db: ref Db, v: ref sdl.Ventana, an: I32, al: I32) effects { par, extern, alloc, fs.read, fs.write } {
     match e {
         Evento.Cerrar => { a.acaba = true; },
-        Evento.Pulsa(k, mayus, control) => { let filas = filas_que_caben(al, alto_lista(mut t, ref a.nombres)); pulsa(mut a, k.copy(), mayus, control, ref leer, ref s, ref db, ref v, filas); },
+        Evento.Soltado(ruta) => { suelta(mut a, ref v, ref ruta, ref leer, ref escribir); },
+        Evento.Carpeta(ruta) => { se_muda(mut a, ref v, ref ruta); },
+        Evento.SinDialogo => { a.aviso = "Aquí no hay con qué elegir una carpeta: arrástrala a la ventana"; },
+        Evento.Pulsa(k, mayus, control) => { a.aviso = ""; let filas = filas_que_caben(al, alto_lista(mut t, ref a.nombres)); pulsa(mut a, k.copy(), mayus, control, ref leer, ref s, ref db, ref v, filas); },
         Evento.Raton(x, y) => {
             a.raton_x = x;
             a.raton_y = y;
             if a.arrastra == 2 { pon_volumen(mut a, ref s, volumen_en(x, an)); }
         },
         Evento.Boton(x, y, cual, baja, veces) => {
-            if cual == 1 and baja { clic(mut a, mut t, x, y, veces, an, al, ref leer, ref s, ref db); }
+            if cual == 1 and baja { a.aviso = ""; clic(mut a, mut t, x, y, veces, an, al, ref leer, ref s, ref db); }
             if not baja {
                 if a.arrastra == 1 { tiempo_en(mut a, ref s, x, an); }
                 a.arrastra = 0;
@@ -837,6 +906,7 @@ pub fn atiende(a: mut App, e: Evento, t: mut Letras, leer: ref Key[FsRead], s: r
         },
         _ => {},
     }
+    if a.pide_carpeta { a.pide_carpeta = false; sdl.pedir_carpeta(ref v); }
 }
 
 /// Llena la cola del sonido y pasa a la siguiente cuando acaba una.
@@ -869,8 +939,34 @@ pub fn alimenta(a: mut App, leer: ref Key[FsRead], s: ref Sonido, db: ref Db) ef
     }
 }
 
+/// Apunta un poco más de los ficheros que se han arrastrado. Cuando están todos, toca el primero que sea una canción.
+fn mira_llegados(a: mut App, leer: ref Key[FsRead], s: ref Sonido, db: ref Db) effects { par, extern, alloc, clock.read, fs.read, fs.write } {
+    let t0 = sdl.ahora();
+    while a.llegados < a.llegan.len() and sdl.ahora() - t0 < 8 {
+        let r = a.llegan[a.llegados].copy();
+        match coleccion.apunta(ref leer, ref db, ref r) { Ok(es) => { if es and a.sonara == "" { a.sonara = r.copy(); } }, Err(e) => { a.aviso = que_falla(ref e); }, }
+        a.llegados += 1;
+    }
+    if a.llegados < a.llegan.len() { return (); }
+    let ruta = a.sonara.copy();
+    if ruta == "" and a.aviso == "" { a.aviso = coleccion.ultimo(ref a.llegan[0]) + ": no sé tocar ese fichero"; }
+    a.llegan = [];
+    a.llegados = 0;
+    a.sonara = "";
+    if ruta == "" { return (); }
+    // Se enseña en su pestaña, la de su carpeta.
+    pon_pestanas(mut a, ref db);
+    a.busca = "";
+    a.pestana = 0;
+    for i in 0..a.listas.len() { if a.listas[i].starts_with("maquina:") and ("maquina:" + ruta).starts_with(a.listas[i] + "/") { a.pestana = i; } }
+    refresca(mut a, ref db);
+    for i in 0..a.fichas.len() { if a.fichas[i].ruta == ruta { a.elegida = i; a.primera = if i > 4 { i - 4 } else { 0 }; } }
+    toca_elegida(mut a, ref leer, ref s, ref db);
+}
+
 /// Apunta un poco más de lo que falta por mirar en la carpeta.
-pub fn mira(a: mut App, leer: ref Key[FsRead], db: ref Db) effects { par, extern, alloc, clock.read, fs.read, fs.write } {
+pub fn mira(a: mut App, leer: ref Key[FsRead], s: ref Sonido, db: ref Db) effects { par, extern, alloc, clock.read, fs.read, fs.write } {
+    if a.llegan.len() > 0 { mira_llegados(mut a, ref leer, ref s, ref db); return (); }
     if a.faltan.len() == 0 { return (); }
     let t0 = sdl.ahora();
     while a.faltan.len() > 0 and sdl.ahora() - t0 < 8 {
@@ -894,7 +990,7 @@ pub fn abre_coleccion(leer: ref Key[FsRead], escribir: ref Key[FsWrite]) -> Resu
 pub fn nueva(leer: ref Key[FsRead], db: ref Db, azar: U64) -> App effects { extern, alloc, fs.read, fs.write } {
     let mut a = App {
         fichas: [], nombres: [], listas: [], pestana: 0, busca: "", pregunta: false, todas: false, nombre: "", elegida: 0, primera: 0, cola: [], va: 0, sonando: [], actual: [],
-        en_marcha: true, al_azar: false, repite: false, iguala: true, partitura: true, energia: 0.0, mide: [], es_la_primera: false, vueltas: [], volumen: 0.85, faltan: [], aviso: "", azar: azar +% 88172645463325252,
+        en_marcha: true, al_azar: false, repite: false, iguala: true, partitura: true, energia: 0.0, mide: [], es_la_primera: false, vueltas: [], volumen: 0.85, faltan: [], aviso: "", llegan: [], llegados: 0, sonara: "", mudanza: "", pide_carpeta: false, azar: azar +% 88172645463325252,
         completa: false, raton_x: 0, raton_y: 0, arrastra: 0, acaba: false,
     };
     match coleccion.ajuste(ref db, ref "iguala") { Ok(v) => { a.iguala = v != "no"; }, Err(_) => {}, }

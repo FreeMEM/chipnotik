@@ -1,14 +1,17 @@
 #!/bin/sh
 # chipnotik [CARPETA]: abre Chipnotik con la carpeta de la música, y se acuerda de ella para la próxima vez.
 # Sin carpeta, la última; y la primera vez, "Chipnotik" dentro de tu carpeta de música.
+# El programa solo puede leer y escribir en su carpeta. Si dentro eliges otra, acaba diciendo cuál ("carpeta:RUTA") y aquí se
+# apunta y se vuelve a abrir en ella.
 guarda="${XDG_CONFIG_HOME:-$HOME/.config}/chipnotik/carpeta"
 if [ "$1" = "-h" ] || [ "$1" = "--help" ]; then
     echo "uso: chipnotik [CARPETA]"
     exit 0
 fi
+apunta() { mkdir -p "$(dirname "$guarda")" && printf '%s\n' "$1" > "$guarda"; }
 if [ -n "$1" ]; then
     carpeta=$(cd "$1" 2>/dev/null && pwd) || { echo "chipnotik: no existe la carpeta $1" >&2; exit 1; }
-    mkdir -p "$(dirname "$guarda")" && printf '%s\n' "$carpeta" > "$guarda"
+    apunta "$carpeta"
 elif [ -f "$guarda" ] && carpeta=$(cat "$guarda") && [ -d "$carpeta" ]; then
     :
 else
@@ -18,4 +21,20 @@ else
     mkdir -p "$carpeta" || exit 1
 fi
 aqui=$(dirname "$(readlink -f "$0")")
-exec "$aqui/../lib/chipnotik/chipnotik" --root "$carpeta"
+antes=
+while :; do
+    dice=$("$aqui/../lib/chipnotik/chipnotik" --root "$carpeta")
+    codigo=$?
+    otra=$(printf '%s\n' "$dice" | sed -n 's/^carpeta://p' | tail -n 1)
+    if [ -n "$otra" ] && [ -d "$otra" ]; then
+        antes=$carpeta
+        carpeta=$otra
+    elif [ $codigo != 0 ] && [ -n "$antes" ]; then
+        # En la que se acaba de elegir no se abre: se vuelve a la de antes.
+        carpeta=$antes
+        antes=
+    else
+        exit $codigo
+    fi
+    apunta "$carpeta"
+done

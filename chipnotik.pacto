@@ -11,9 +11,9 @@ use ventana.estilo
 // Escribir busca. Intro toca la elegida, el espacio para y sigue, y las flechas mueven la lista y saltan diez segundos. Con
 // Mayús, las flechas cambian de canción dentro del fichero; con Control, de fichero y de volumen. Control+F marca como
 // favorita, Control+S pone al azar, Control+R repite, Control+G quita o pone que todas suenen igual de fuerte, F11 llena la
-// pantalla y Control+Q sale.
+// pantalla, Control+O elige otra carpeta de música y Control+Q sale. Lo que se arrastra a la ventana se añade y suena.
 
-fn main(leer: Key[FsRead], escribir: Key[FsWrite], tiempo: Key[Clock]) -> Result[(), Text] effects { par, extern, alloc, clock.read, fs.read, fs.write } {
+fn main(salida: Key[Console], leer: Key[FsRead], escribir: Key[FsWrite], tiempo: Key[Clock]) -> Result[(), Text] effects { par, extern, console.print, alloc, clock.read, fs.read, fs.write } {
     let db = retro.abre_coleccion(ref leer, ref escribir)?;
     let v = sdl.abrir_ventana(ref "Chipnotik", 1120, 720)?;
     let s = sdl.abrir_sonido(48000, 2)?;
@@ -41,7 +41,7 @@ fn main(leer: Key[FsRead], escribir: Key[FsWrite], tiempo: Key[Clock]) -> Result
         let mut hay = true;
         while hay {
             match sdl.evento(ref v, espera) {
-                Some(e) => { retro.atiende(mut a, e, mut t, ref leer, ref s, ref db, ref v, l.an, l.al); cambia = true; },
+                Some(e) => { retro.atiende(mut a, e, mut t, ref leer, ref escribir, ref s, ref db, ref v, l.an, l.al); cambia = true; },
                 None => { hay = false; },
             }
             espera = 0;
@@ -64,14 +64,16 @@ fn main(leer: Key[FsRead], escribir: Key[FsWrite], tiempo: Key[Clock]) -> Result
             None => {},
         }
         retro.alimenta(mut a, ref leer, ref s, ref db);
-        retro.mira(mut a, ref leer, ref db);
+        retro.mira(mut a, ref leer, ref s, ref db);
         if visible and cambia and sdl.ahora() - pintado >= 16 {
             pintado = sdl.ahora();
             cambia = false;
             retro.pinta(mut l, mut t, ref a, sdl.pendientes(ref s));
             let _e = sdl.ensenar(ref v, ref l.px, l.an, l.al);
         }
-        quieto = a.faltan.len() == 0 and not (a.en_marcha and a.sonando.len() > 0);
+        quieto = a.faltan.len() == 0 and a.llegan.len() == 0 and not (a.en_marcha and a.sonando.len() > 0);
     }
+    // Quien lo lanzó (empaquetar/chipnotik) lo abre otra vez en esa carpeta.
+    if a.mudanza != "" { salida.print("carpeta:" + a.mudanza); }
     Ok(())
 }
