@@ -28,7 +28,12 @@ Only Linux on x86-64 for now.
 `Chipnotik` inside your music folder. It comes without songs: there are thousands on [Modland](https://modland.com) and
 [Aminet](https://aminet.net).
 
-It reads the files of that folder and writes one, `coleccion.db`, with your favorites and lists. The window is in Spanish.
+To change folders from the window, click "Elegir carpeta", next to the search box, or drag the folder onto the window: it closes and
+opens again there. If you drag single songs, it copies them to `añadidas`, inside your folder, and plays the first one. Songs that
+keep their samples in separate files (TFMX, for example) need all of them: drag them together.
+
+It reads the files of that folder and writes in it `coleccion.db`, with your favorites and lists, and whatever you drag. The window
+is in Spanish.
 
 | Key | What it does |
 | --- | --- |
@@ -39,6 +44,7 @@ It reads the files of that folder and writes one, `coleccion.db`, with your favo
 | Control + arrows | another file; volume |
 | Control + F | favorite |
 | Control + L | your lists |
+| Control + O | choose another music folder |
 | Control + S, R, G | shuffle, repeat, same loudness for all |
 | Control + P | show or hide the patterns, like in a tracker; if the song has none, the notes each voice is playing |
 | F11, Control + Q | full screen, quit |

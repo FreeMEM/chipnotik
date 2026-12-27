@@ -263,7 +263,7 @@ pub fn una(db: ref Db, ruta: ref Text) -> Result[List[Ficha], Fallo] effects { e
 }
 
 /// ¿Acaba como la música, los vídeos y las fotos de ahora? No se abren: no son de aquí y pueden ocupar mucho.
-fn es_ajeno(ruta: ref Text) -> Bool effects { alloc } {
+pub fn es_ajeno(ruta: ref Text) -> Bool effects { alloc } {
     let mut fin = "";
     for t in ruta.split(".") { fin = t.copy(); }
     let ajenos: List[Text] = ["FLAC", "MP3", "OGG", "OPUS", "M4A", "AAC", "WAV", "WMA", "APE", "MKV", "MP4", "AVI", "MOV", "WEBM", "ISO", "JPG", "JPEG", "PNG", "PDF"];

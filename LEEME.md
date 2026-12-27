@@ -28,7 +28,11 @@ De momento, solo Linux en x86-64.
 `Chipnotik` dentro de tu carpeta de música. Viene sin canciones: hay miles en [Modland](https://modland.com) y en
 [Aminet](https://aminet.net).
 
-Lee los ficheros de esa carpeta y escribe uno, `coleccion.db`, con tus favoritas y tus listas.
+Para cambiar de carpeta desde la ventana, pulsa "Elegir carpeta", junto a la búsqueda, o arrastra la carpeta a la ventana: se cierra y se
+vuelve a abrir en ella. Si arrastras canciones sueltas, las copia en `añadidas`, dentro de tu carpeta, y toca la primera. Las que
+guardan sus muestras aparte (TFMX, por ejemplo) necesitan todos sus ficheros: arrástralos juntos.
+
+Lee los ficheros de esa carpeta y escribe en ella `coleccion.db`, con tus favoritas y tus listas, y lo que arrastres.
 
 | Tecla | Qué hace |
 | --- | --- |
@@ -39,6 +43,7 @@ Lee los ficheros de esa carpeta y escribe uno, `coleccion.db`, con tus favoritas
 | Control + flechas | otro fichero; volumen |
 | Control + F | favorita |
 | Control + L | tus listas |
+| Control + O | elegir otra carpeta de música |
 | Control + S, R, G | al azar, repetir, todas igual de fuerte |
 | Control + P | enseñar o quitar los patrones, como en un tracker; si la canción no los tiene, las notas que toca cada voz |
 | F11, Control + Q | pantalla completa, salir |

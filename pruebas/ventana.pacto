@@ -18,19 +18,19 @@ fn main(c: Key[Console], leer: Key[FsRead], escribir: Key[FsWrite], tiempo: Key[
     let mut t = estilo.abre_letras()?;
     let mut a = retro.nueva(ref leer, ref db, 1);
     let mut l = lienzo.nuevo(1120, 720);
-    while a.faltan.len() > 0 { retro.mira(mut a, ref leer, ref db); }
+    while a.faltan.len() > 0 { retro.mira(mut a, ref leer, ref s, ref db); }
     a.busca = busca.copy();
-    retro.atiende(mut a, Evento.Pulsa(Tecla.Borrar, false, false), mut t, ref leer, ref s, ref db, ref v, 1120, 720);
-    retro.atiende(mut a, Evento.Pulsa(Tecla.Intro, false, false), mut t, ref leer, ref s, ref db, ref v, 1120, 720);
+    retro.atiende(mut a, Evento.Pulsa(Tecla.Borrar, false, false), mut t, ref leer, ref escribir, ref s, ref db, ref v, 1120, 720);
+    retro.atiende(mut a, Evento.Pulsa(Tecla.Intro, false, false), mut t, ref leer, ref escribir, ref s, ref db, ref v, 1120, 720);
     // Con "salta" en la tercera línea, salta 60 segundos, pasa a la siguiente canción de dentro y vuelve 10.
     let salta = c.read_line().unwrap_or("") == "salta";
     // En la cuarta, el ancho de la ventana.
     let an: I32 = c.read_line().unwrap_or("1120").parse_int().unwrap_or(1120);
     if an >= 640 and an <= 4000 { l = lienzo.nuevo(an, 720); }
     if salta {
-        for i in 0..6 { let _i = i; retro.atiende(mut a, Evento.Pulsa(Tecla.Derecha, false, false), mut t, ref leer, ref s, ref db, ref v, 1120, 720); }
+        for i in 0..6 { let _i = i; retro.atiende(mut a, Evento.Pulsa(Tecla.Derecha, false, false), mut t, ref leer, ref escribir, ref s, ref db, ref v, 1120, 720); }
         while a.sonando[0].pos < a.sonando[0].meta { retro.alimenta(mut a, ref leer, ref s, ref db); }
-        retro.atiende(mut a, Evento.Pulsa(Tecla.Izquierda, false, false), mut t, ref leer, ref s, ref db, ref v, 1120, 720);
+        retro.atiende(mut a, Evento.Pulsa(Tecla.Izquierda, false, false), mut t, ref leer, ref escribir, ref s, ref db, ref v, 1120, 720);
     }
     let t0 = sdl.ahora();
     let mut cuadros: U64 = 0;
