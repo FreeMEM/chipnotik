@@ -21,6 +21,8 @@ else
     mkdir -p "$carpeta" || exit 1
 fi
 aqui=$(dirname "$(readlink -f "$0")")
+# En algunos escritorios de Wayland (niri) SDL prefiere pasar por X11, y así no llega lo que se arrastra a la ventana.
+if [ -n "$WAYLAND_DISPLAY" ] && [ -z "$SDL_VIDEO_DRIVER$SDL_VIDEODRIVER" ]; then export SDL_VIDEO_DRIVER=wayland,x11; fi
 antes=
 while :; do
     dice=$("$aqui/../lib/chipnotik/chipnotik" --root "$carpeta")
