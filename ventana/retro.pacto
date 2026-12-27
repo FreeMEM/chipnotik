@@ -89,6 +89,9 @@ pub type App {
     /// Lo que queda por apuntar en la colección.
     faltan: List[Text],
     aviso: Text,
+    /// Mientras se llena: cuándo se rehízo la lista y cuántas milésimas costó.
+    rehecha: U64,
+    costo: U64,
     /// Los que se han arrastrado a la ventana, cuántos se han mirado ya y el que sonará cuando estén todos.
     llegan: List[Text],
     llegados: U64,
@@ -974,7 +977,13 @@ pub fn mira(a: mut App, leer: ref Key[FsRead], s: ref Sonido, db: ref Db) effect
         let _a = coleccion.apunta(ref leer, ref db, ref r);
     }
     if a.faltan.len() == 0 { pon_pestanas(mut a, ref db); }
-    if a.faltan.len() % 16 == 0 { refresca(mut a, ref db); }
+    // Rehacer la lista cuesta más cuantas más hay: que se lleve como mucho una vigésima parte del tiempo.
+    let t1 = sdl.ahora();
+    if a.faltan.len() == 0 or t1 - a.rehecha >= 500 + a.costo * 20 {
+        refresca(mut a, ref db);
+        a.rehecha = sdl.ahora();
+        a.costo = a.rehecha - t1;
+    }
 }
 
 
@@ -990,7 +999,7 @@ pub fn abre_coleccion(leer: ref Key[FsRead], escribir: ref Key[FsWrite]) -> Resu
 pub fn nueva(leer: ref Key[FsRead], db: ref Db, azar: U64) -> App effects { extern, alloc, fs.read, fs.write } {
     let mut a = App {
         fichas: [], nombres: [], listas: [], pestana: 0, busca: "", pregunta: false, todas: false, nombre: "", elegida: 0, primera: 0, cola: [], va: 0, sonando: [], actual: [],
-        en_marcha: true, al_azar: false, repite: false, iguala: true, partitura: true, energia: 0.0, mide: [], es_la_primera: false, vueltas: [], volumen: 0.85, faltan: [], aviso: "", llegan: [], llegados: 0, sonara: "", mudanza: "", pide_carpeta: false, azar: azar +% 88172645463325252,
+        en_marcha: true, al_azar: false, repite: false, iguala: true, partitura: true, energia: 0.0, mide: [], es_la_primera: false, vueltas: [], volumen: 0.85, faltan: [], aviso: "", rehecha: 0, costo: 0, llegan: [], llegados: 0, sonara: "", mudanza: "", pide_carpeta: false, azar: azar +% 88172645463325252,
         completa: false, raton_x: 0, raton_y: 0, arrastra: 0, acaba: false,
     };
     match coleccion.ajuste(ref db, ref "iguala") { Ok(v) => { a.iguala = v != "no"; }, Err(_) => {}, }

@@ -3,6 +3,7 @@ module musica.coleccion level 1
 use comun.llano
 use musica.cancion
 use musica.fichero
+use musica.kss
 use musica.vueltas.{Dura}
 use bibliotecas.sqlite
 use bibliotecas.sqlite.{Dato, Db, Fallo}
@@ -119,8 +120,12 @@ fn prueba(leer: ref Key[FsRead], db: ref Db, ruta: ref Text) -> Result[Bool, Fal
     match fichero.lee(ref leer, ref ruta) {
         Err(_) => Ok(false),
         Ok(d) => {
+            // Para saber cuáles de los números de un KSS son canciones hay que escucharlos todos, un segundo con todos los
+            // procesadores: se deja para cuando se toque, y mientras vale el primero.
+            let sin_contar = kss.es(ref d);
+            let numeros: List[U64] = if sin_contar { [0] } else { [] };
             // 999 pide la canción que el fichero ponga primera.
-            match cancion.abre(ref d, 999, 48000) {
+            match cancion.abre_con(ref d, 999, 48000, ref numeros) {
                 None => Ok(false),
                 Some(c) => {
                     let partes = de_carpetas(ref ruta);
@@ -131,12 +136,22 @@ fn prueba(leer: ref Key[FsRead], db: ref Db, ruta: ref Text) -> Result[Bool, Fal
                     let segundos = cancion.segundos(ref d, c.cual);
                     let v = [Dato.Texto(ruta.copy()), Dato.Texto(titulo), Dato.Texto(autor), Dato.Texto(c.formato.copy()), Dato.Texto(maquina), Dato.Entero(c.canciones), Dato.Entero(segundos)];
                     sqlite.ejecutar(ref db, ref "insert or ignore into canciones (ruta, titulo, autor, formato, maquina, canciones, segundos) values (?, ?, ?, ?, ?, ?, ?)", ref v)?;
-                    if c.numeros.len() > 0 { apunta_numeros(ref db, ref ruta, ref c.numeros)?; }
+                    if c.numeros.len() > 0 and not sin_contar { apunta_numeros(ref db, ref ruta, ref c.numeros)?; }
                     Ok(true)
                 },
             }
         },
     }
+}
+
+/// El último fichero que se ha mirado, sea canción o no.
+pub fn ultima_mirada(db: ref Db) -> Text effects { extern, alloc, fs.read, fs.write } {
+    let nada: List[Dato] = [];
+    let mut r = "";
+    for q in ["select ruta from canciones order by rowid desc limit 1", "select ruta from otros order by rowid desc limit 1"] {
+        match sqlite.consultar(ref db, ref q, ref nada) { Ok(l) => { for f in l { r = r + texto(ref f[0]) + " | "; } }, Err(_) => {}, }
+    }
+    r
 }
 
 /// Las rutas que ya se han mirado, sean canciones o no, en orden.
