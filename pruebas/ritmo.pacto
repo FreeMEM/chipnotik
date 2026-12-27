@@ -1,0 +1,32 @@
+module pruebas.ritmo level 1
+
+use bibliotecas.sdl
+use musica.coleccion
+use ventana.retro
+
+// Apunta una carpeta como lo hace la ventana y dice cuánto tarda cada mil ficheros, y cuáles tardan más de una décima: con
+// eso se corta la música si suena algo. Con SDL_VIDEODRIVER=dummy y SDL_AUDIODRIVER=dummy ni se ve ni se oye.
+
+fn main(c: Key[Console], leer: Key[FsRead], escribir: Key[FsWrite], tiempo: Key[Clock]) -> Result[(), Text] effects { par, extern, console.print, alloc, clock.read, fs.read, fs.write } {
+    let db = retro.abre_coleccion(ref leer, ref escribir)?;
+    let s = sdl.abrir_sonido(48000, 2)?;
+    let mut a = retro.nueva(ref leer, ref db, 1);
+    let mut van: U64 = 0;
+    let mut dicho: U64 = 0;
+    let mut desde = sdl.ahora();
+    while a.faltan.len() > 0 {
+        let habia = a.faltan.len();
+        let t0 = sdl.ahora();
+        retro.mira(mut a, ref leer, ref s, ref db);
+        let ms = sdl.ahora() - t0;
+        van += habia - a.faltan.len();
+        // El último de la vuelta es el que la ha alargado.
+        if ms > 100 { c.print("lento: " + ms.to_text() + " ms, quedan " + a.faltan.len().to_text() + ", hasta " + coleccion.ultima_mirada(ref db)); }
+        if van - dicho >= 1000 or a.faltan.len() == 0 {
+            c.print(van.to_text() + " ficheros, los últimos " + (van - dicho).to_text() + " en " + (sdl.ahora() - desde).to_text() + " ms");
+            dicho = van;
+            desde = sdl.ahora();
+        }
+    }
+    Ok(())
+}
