@@ -1,0 +1,190 @@
+module musica.qsf level 1
+
+use comun.bytes
+use musica.resumen
+use maquinas.oida
+use maquinas.oida.{Oida}
+use maquinas.qsound
+use maquinas.qsound.{Qsound}
+use maquinas.z80
+use maquinas.z80.{Bus, Cpu}
+use musica.psf
+
+// Los ficheros QSF de las recreativas de Capcom (CPS-1 con QSound y CPS-2): el programa de sonido del juego, para un Z80 a 8 MHz, y sus
+// muestras. En los juegos de 1992 y 1993 el Z80 es un Kabuki, que lleva el programa cifrado: el fichero trae la clave, y la
+// manera de descifrarlo la publicó el proyecto MAME.
+
+pub type Qsf {
+    cpu: Cpu,
+    bus: Bus,
+    chip: Qsound,
+    alto: U32,
+    bajo: U32,
+    /// En pulsos del procesador: hasta dónde ha sonado y cuándo toca la próxima interrupción, que se queda esperando si no se atiende.
+    meta: F64,
+    proxima: U64,
+    llama: Bool,
+    fase: F64,
+    paso: F64,
+    izq: Array[F32, 4],
+    der: Array[F32, 4],
+}
+
+fn reloj() -> F64 { 8000000.0 }
+
+/// ¿Es un QSF?
+pub fn es(d: ref List[U8]) -> Bool { psf.clase(ref d) == 65 }
+
+/// Cambia de sitio las parejas de bits que diga la clave. `vuelta` recorre la clave al revés.
+fn baraja(v: U32, clave: U32, elige: U32, vuelta: Bool) -> U32 {
+    let mut x = v;
+    for i in 0..4 {
+        let j: U32 = i;
+        let trozo = if vuelta { 12 - j * 4 } else { j * 4 };
+        if elige & (1 << ((clave >> trozo) & 7)) != 0 {
+            let p = j * 2;
+            let bajo = (x >> p) & 1;
+            let alto = (x >> (p + 1)) & 1;
+            x = x & (255 ^ (3 << p)) | bajo << (p + 1) | alto << p;
+        }
+    }
+    x
+}
+
+fn gira(v: U32) -> U32 { (v << 1 | v >> 7) & 255 }
+
+fn descifra(v: U8, uno: U32, dos: U32, tapa: U32, elige: U32) -> U8 {
+    let e = elige & 255;
+    let f = (elige >> 8) & 255;
+    let mut x = baraja(v, uno & 65535, e, false);
+    x = baraja(gira(x), uno >> 16, e, true) ^ tapa;
+    x = baraja(gira(x), dos & 65535, f, true);
+    baraja(gira(x), dos >> 16, f, false)
+}
+
+fn al_reves(d: ref List[U8], i: U64, n: U64) -> U32 { let mut v: U32 = 0; for k in 0..n { v = v << 8 | bytes.u8(ref d, i + k); } v }
+
+/// Enciende la placa con el programa y las muestras puestos.
+pub fn monta(d: ref List[U8], salida: U32) -> Option[Qsf] effects { alloc } requires salida > 0 "instantes por segundo" {
+    let mut rom: List[U8] = [];
+    let mut muestras: List[U8] = [];
+    let mut clave: List[U8] = [];
+    for p in psf.partes(ref d) {
+        let x = psf.programa(ref d, ref p, 20971520);
+        let mut i: U64 = 0;
+        // Trozos con tres letras, dónde va y cuánto mide.
+        while i + 11 <= x.len() {
+            let que = x[i];
+            let donde: U64 = bytes.u32(ref x, i + 3);
+            let mide: U64 = bytes.u32(ref x, i + 7);
+            i += 11;
+            if mide > x.len() - i { break; }
+            if que == 90 and donde + mide <= 524288 {
+                while rom.len() < donde + mide { rom.push(0); }
+                for k in 0..mide { rom[donde + k] = x[i + k]; }
+            }
+            if que == 83 and donde + mide <= 16777216 {
+                while muestras.len() < donde + mide { muestras.push(0); }
+                for k in 0..mide { muestras[donde + k] = x[i + k]; }
+            }
+            if que == 75 and mide >= 11 { clave = []; for k in 0..11 { let v = x[i + k]; clave.push(v); } }
+            i += mide;
+        }
+    }
+    if rom.len() < 256 or muestras.len() == 0 { return None; }
+    let mut b = z80.bus();
+    b.maquina = 3;
+    for i in 0..32768 { if i < rom.len() { b.ram[i] = rom[i]; } }
+    if clave.len() == 11 {
+        let uno = al_reves(ref clave, 0, 4);
+        let dos = al_reves(ref clave, 4, 4);
+        let suma = al_reves(ref clave, 8, 2);
+        let tapa: U32 = clave[10];
+        // Lo que se ejecuta y lo que se lee como dato se descifran distinto.
+        for i in 0..32768 {
+            let a: U32 = i;
+            let v = b.ram[i];
+            b.ordenes.push(descifra(v, uno, dos, tapa, a + suma));
+            b.ram[i] = descifra(v, uno, dos, tapa, (a ^ 8128) + suma + 1);
+        }
+    }
+    // El chip siempre está listo para que le escriban.
+    b.ram[53255] = 128;
+    b.rom = rom;
+    Some(Qsf {
+        cpu: z80.nueva(), bus: b, chip: qsound.nuevo(muestras), alto: 0, bajo: 0, meta: 0.0, proxima: 32000, llama: false, fase: 0.0, paso: qsound.por_segundo() / salida.to_f64(),
+        izq: Array.fill(0.0), der: Array.fill(0.0),
+    })
+}
+
+/// El programa sigue hasta un momento: atiende la interrupción, que llega 250 veces por segundo, y lo que escribe al chip.
+fn corre(m: mut Qsf, hasta: U64) {
+    while m.cpu.t < hasta {
+        if m.cpu.t >= m.proxima { m.proxima += 32000; m.llama = true; }
+        if m.llama and m.cpu.iff1 and not m.cpu.espera { z80.interrumpe(mut m.cpu, mut m.bus); m.llama = false; }
+        z80.paso(mut m.cpu, mut m.bus);
+        for k in 0..m.bus.en_cola {
+            if k < 4 {
+                let v = m.bus.cola[k] & 255;
+                let a = (m.bus.cola[k] >> 8) & 7;
+                if a == 0 { m.alto = v; }
+                if a == 1 { m.bajo = v; }
+                if a == 2 { qsound.escribe(mut m.chip, v, m.alto << 8 | m.bajo); }
+                if a == 3 { m.bus.banco = v & 15; }
+            }
+        }
+        m.bus.en_cola = 0;
+    }
+}
+
+/// La curva que pasa por las cuatro muestras, entre la segunda y la tercera.
+fn entre(h: ref Array[F32, 4], x: F32) -> F32 {
+    let a = (h[3] - h[0]) * 0.5 + (h[1] - h[2]) * 1.5;
+    let b = h[0] - h[1] * 2.5 + h[2] * 2.0 - h[3] * 0.5;
+    let c = (h[2] - h[0]) * 0.5;
+    ((a * x + b) * x + c) * x + h[1]
+}
+
+/// Suma `n` instantes de sonido a `sale`.
+pub fn rellena(m: mut Qsf, sale: mut List[F32], n: U64) requires sale.len() >= n * 2 "cada instante lleva dos números" {
+    let pulsos = reloj() / qsound.por_segundo();
+    for i in 0..n {
+        m.fase += m.paso;
+        while m.fase >= 1.0 {
+            m.fase -= 1.0;
+            m.meta += pulsos;
+            let hasta: U64 = m.meta.to_i64();
+            corre(mut m, hasta);
+            let x = qsound.da(mut m.chip);
+            for k in 0..3 { m.izq[k] = m.izq[k + 1]; m.der[k] = m.der[k + 1]; }
+            m.izq[3] = x[0];
+            m.der[3] = x[1];
+        }
+        let x = m.fase.to_f32();
+        sale[i * 2] += entre(ref m.izq, x) * 24000.0;
+        sale[i * 2 + 1] += entre(ref m.der, x) * 24000.0;
+    }
+}
+
+/// Sigue el programa sin sonido un sesentavo de segundo, más o menos, y da una huella de lo que suena.
+pub fn sigue(m: mut Qsf) -> U64 {
+    let hasta = m.proxima + 96000;
+    corre(mut m, hasta);
+    m.meta = m.cpu.t.to_f64();
+    let mut h = resumen.vacia();
+    for k in 0..16 { let v: U64 = m.chip.golpes[k] << 32 | m.chip.banco[k] << 16 | (m.chip.ritmo[k] & 65535); if m.chip.vol[k] > 0 { h = resumen.suma(h, v & 4294967295); } else { h = resumen.suma(h, 0); } }
+    h
+}
+
+/// La huella más basta: solo las notas, sin sus temblores.
+pub fn gruesas(m: ref Qsf) -> U64 {
+    let mut h = resumen.vacia();
+    for k in 0..16 { let v: U64 = m.chip.ritmo[k] & 65535; h = resumen.suma(h, if m.chip.vol[k] > 0 { resumen.gruesa(v) } else { 0 }); }
+    h
+}
+
+/// Los segundos que lleva.
+pub fn va_por(m: ref Qsf) -> F64 { m.cpu.t.to_f64() / reloj() }
+
+/// Lo que se oye de una voz.
+pub fn escucha(m: ref Qsf, k: U64) -> Oida { if k < 16 { qsound.escucha(ref m.chip, k) } else { oida.nada() } }

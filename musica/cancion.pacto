@@ -89,6 +89,7 @@ use musica.sgc
 use musica.gsf
 use musica.psf
 use musica.psfuno
+use musica.qsf
 use musica.sseq
 use maquinas.spu
 use musica.midi
@@ -226,6 +227,7 @@ pub type Cancion {
     con_sgc: List[sgc.Sgc],
     con_gba: List[gba.Gba],
     con_psx: List[psfuno.Sonando],
+    con_qsf: List[qsf.Qsf],
     con_nds: List[sseq.Sonando],
     con_midi: List[midi.Partitura],
     con_adlib: List[adlib.Tocada],
@@ -333,7 +335,7 @@ pub type Cancion {
 
 fn vacia(formato: Text, titulo: Text) -> Cancion {
     Cancion {
-        formato: formato, titulo: titulo, autor: "", nota: "", canciones: 1, numeros: [], cual: 0, fuerza: 1.0, led: led.nuevo(), modulo: [], con_xm: [], con_it: [], con_zx: [], con_kss: [], con_sam: [], con_ym: [], con_pt: [], con_stc: [], con_fxm: [], con_sqt: [], con_ftc: [], con_gtr: [], con_psm: [], con_c64: [], con_sap: [], con_spc: [], con_nsf: [], con_hes: [], con_gbs: [], con_vgm: [], con_sgc: [], con_gba: [], con_psx: [], con_nds: [], con_midi: [], con_adlib: [], con_tfmx: [], con_ahx: [], con_fc: [], con_bp: [], con_puma: [], con_jam: [], con_quadra: [], con_dss: [], con_mug: [], con_sid2: [], con_sonix: [], con_sjs: [], con_zound: [], con_escultura: [], con_verswyvelen: [], con_shields: [], con_fashion: [], con_ems6: [], con_ems: [], con_speedy: [], con_gluemon: [], con_dream: [], con_robotham: [], con_aprosys: [], con_page: [], con_digisonix: [], con_silmarils: [], con_enlight: [], con_synthpack: [], con_maximo: [], con_lowe: [], con_mm: [], con_pap: [], con_info: [], con_lori: [], con_fpl: [], con_med: [], con_funk: [], con_amc: [], con_beep: [], con_aon: [], con_syph: [], con_mdx: [], con_s98: [], con_mgs: [], con_mpk: [], con_bgm: [], con_opx: [], con_hipc: [], con_arkos: [], con_maxtrax: [], con_hipst: [], con_fst: [], con_mbm: [], con_eup: [], con_fmp: [], con_tfe: [], con_starkos: [], con_pmd: [], con_sonic: [], con_syn: [], con_fab: [], con_ctrl: [], con_jos: [], con_fol: [], con_synt: [], con_is: [], con_is1: [], con_voo: [], con_delta: [], con_ml: [], con_q4: [], con_ssd: [], con_magico: [], con_magico25: [], con_mon: [], con_magico30: [], con_mmmo: [], con_elof: [], con_psgt: [], con_cyber: [], con_goat: [], con_mus: [], con_msxx: [], con_vict: [], con_schar: [], con_arma: [], con_cross: [], con_chipmon: [], con_stos: [], con_tfst: [], con_graft: [], con_dosound: [], con_ss: [], con_arq: [], con_gra: [], con_ftm: [], con_sndh: [], con_ymst: [], con_juego: [],
+        formato: formato, titulo: titulo, autor: "", nota: "", canciones: 1, numeros: [], cual: 0, fuerza: 1.0, led: led.nuevo(), modulo: [], con_xm: [], con_it: [], con_zx: [], con_kss: [], con_sam: [], con_ym: [], con_pt: [], con_stc: [], con_fxm: [], con_sqt: [], con_ftc: [], con_gtr: [], con_psm: [], con_c64: [], con_sap: [], con_spc: [], con_nsf: [], con_hes: [], con_gbs: [], con_vgm: [], con_sgc: [], con_gba: [], con_psx: [], con_qsf: [], con_nds: [], con_midi: [], con_adlib: [], con_tfmx: [], con_ahx: [], con_fc: [], con_bp: [], con_puma: [], con_jam: [], con_quadra: [], con_dss: [], con_mug: [], con_sid2: [], con_sonix: [], con_sjs: [], con_zound: [], con_escultura: [], con_verswyvelen: [], con_shields: [], con_fashion: [], con_ems6: [], con_ems: [], con_speedy: [], con_gluemon: [], con_dream: [], con_robotham: [], con_aprosys: [], con_page: [], con_digisonix: [], con_silmarils: [], con_enlight: [], con_synthpack: [], con_maximo: [], con_lowe: [], con_mm: [], con_pap: [], con_info: [], con_lori: [], con_fpl: [], con_med: [], con_funk: [], con_amc: [], con_beep: [], con_aon: [], con_syph: [], con_mdx: [], con_s98: [], con_mgs: [], con_mpk: [], con_bgm: [], con_opx: [], con_hipc: [], con_arkos: [], con_maxtrax: [], con_hipst: [], con_fst: [], con_mbm: [], con_eup: [], con_fmp: [], con_tfe: [], con_starkos: [], con_pmd: [], con_sonic: [], con_syn: [], con_fab: [], con_ctrl: [], con_jos: [], con_fol: [], con_synt: [], con_is: [], con_is1: [], con_voo: [], con_delta: [], con_ml: [], con_q4: [], con_ssd: [], con_magico: [], con_magico25: [], con_mon: [], con_magico30: [], con_mmmo: [], con_elof: [], con_psgt: [], con_cyber: [], con_goat: [], con_mus: [], con_msxx: [], con_vict: [], con_schar: [], con_arma: [], con_cross: [], con_chipmon: [], con_stos: [], con_tfst: [], con_graft: [], con_dosound: [], con_ss: [], con_arq: [], con_gra: [], con_ftm: [], con_sndh: [], con_ymst: [], con_juego: [],
     }
 }
 
@@ -627,6 +629,20 @@ fn abre_gsf(d: ref List[U8], salida: U32) -> Option[Cancion] effects { alloc } {
             c.autor = f.autor.copy();
             c.nota = f.nota.copy();
             c.con_gba.push(g);
+            Some(c)
+        },
+    }
+}
+
+fn abre_qsf(d: ref List[U8], salida: U32) -> Option[Cancion] effects { alloc } {
+    match qsf.monta(ref d, salida) {
+        None => None,
+        Some(m) => {
+            let f = psf.ficha(ref d);
+            let mut c = vacia("QSF", f.titulo.copy());
+            c.autor = f.autor.copy();
+            c.nota = f.nota.copy();
+            c.con_qsf.push(m);
             Some(c)
         },
     }
@@ -2153,6 +2169,7 @@ pub fn abre_con(d: ref List[U8], cual: U64, salida: U32, numeros: ref List[U64])
     if vgm.es(ref d) { return abre_vgm(ref d, salida); }
     if psf.clase(ref d) == 36 { return abre_dos_sf(ref d, salida); }
     if psfuno.es(ref d) { return abre_psf(ref d, salida); }
+    if qsf.es(ref d) { return abre_qsf(ref d, salida); }
     if gsf.es(ref d) { return abre_gsf(ref d, salida); }
     if sgc.es(ref d) { return Some(abre_sgc(ref d, cual, salida)); }
     if gbs.es(ref d) { return Some(abre_gbs(ref d, cual, salida)); }
@@ -2429,6 +2446,7 @@ pub fn rellena(c: mut Cancion, sale: mut List[F32], n: U64) effects { extern, al
     if c.con_midi.len() > 0 { midi.rellena(mut c.con_midi[0], mut sale, n); }
     if c.con_vgm.len() > 0 { vgm.rellena(mut c.con_vgm[0], mut sale, n); }
     if c.con_nds.len() > 0 { sseq.rellena(mut c.con_nds[0], mut sale, n); }
+    if c.con_qsf.len() > 0 { qsf.rellena(mut c.con_qsf[0], mut sale, n); }
     if c.con_psx.len() > 0 { psfuno.rellena(mut c.con_psx[0], mut sale, n); }
     if c.con_gba.len() > 0 { gsf.rellena(mut c.con_gba[0], mut sale, n); }
     if c.con_sgc.len() > 0 { sgc.rellena(mut c.con_sgc[0], mut sale, n); }
@@ -2471,6 +2489,7 @@ pub fn canales(c: ref Cancion) -> U64 {
     if c.con_gbs.len() + c.con_sgc.len() > 0 { return 4; }
     if c.con_nds.len() > 0 { return 16; }
     if c.con_psx.len() > 0 { return 24; }
+    if c.con_qsf.len() > 0 { return 16; }
     if c.con_gba.len() + c.con_hes.len() > 0 { return 6; }
     if c.con_vgm.len() > 0 { return vgm.voces(ref c.con_vgm[0]); }
     if c.con_nsf.len() > 0 { return nes.voces(ref c.con_nsf[0].bus.nes[0]); }
@@ -2675,6 +2694,7 @@ pub fn asoma(c: ref Cancion, sale: mut List[F32], donde: U64) effects { extern }
     }
     for m in c.con_vgm { for i in 0..cuantos { sale[donde + i] = vgm.ve(ref m, i); } }
     for m in c.con_nds { for i in 0..16 { sale[donde + i] = sseq.traza(ref m, i); } }
+    for m in c.con_qsf { for i in 0..16 { sale[donde + i] = m.chip.ve[i]; } }
     for m in c.con_psx { for i in 0..24 { sale[donde + i] = spu.traza(ref m.m.spu, i); } }
     for m in c.con_gba { for i in 0..6 { sale[donde + i] = if i < 2 { m.ve[i] } else { m.psg.ve[i - 2] }; } }
     for m in c.con_hes { for i in 0..6 { sale[donde + i] = m.m.ve[i]; } }
@@ -2994,7 +3014,7 @@ pub fn salta(c: mut Cancion, n: U64) -> Bool effects { alloc } {
 pub fn es_de_juego(c: ref Cancion) -> Bool { c.canciones > 1 and c.con_nsf.len() + c.con_gbs.len() + c.con_sgc.len() + c.con_hes.len() + c.con_kss.len() > 0 }
 
 /// ¿Se puede seguir el programa de la canción sin hacer su sonido?
-pub fn se_sigue(c: ref Cancion) -> Bool { c.con_c64.len() > 0 or c.con_kss.len() > 0 or c.con_juego.len() > 0 or c.con_sam.len() > 0 or c.con_sndh.len() > 0 or c.con_ymst.len() > 0 or c.con_sap.len() > 0 or c.con_nsf.len() + c.con_gbs.len() + c.con_sgc.len() + c.con_hes.len() > 0 }
+pub fn se_sigue(c: ref Cancion) -> Bool { c.con_qsf.len() > 0 or c.con_c64.len() > 0 or c.con_kss.len() > 0 or c.con_juego.len() > 0 or c.con_sam.len() > 0 or c.con_sndh.len() > 0 or c.con_ymst.len() > 0 or c.con_sap.len() > 0 or c.con_nsf.len() + c.con_gbs.len() + c.con_sgc.len() + c.con_hes.len() > 0 }
 
 /// Sigue el programa hasta la próxima llamada a su música, sin sonido, y da una huella de las notas que suenan.
 pub fn sigue(c: mut Cancion, nada: mut List[F32]) -> U64 effects { alloc } requires nada.len() >= 2 "un instante" {
@@ -3008,6 +3028,7 @@ pub fn sigue(c: mut Cancion, nada: mut List[F32]) -> U64 effects { alloc } requi
     if c.con_nsf.len() > 0 { return nsf.sigue(mut c.con_nsf[0]); }
     if c.con_hes.len() > 0 { return hes.sigue(mut c.con_hes[0]); }
     if c.con_gbs.len() > 0 { return gbs.sigue(mut c.con_gbs[0]); }
+    if c.con_qsf.len() > 0 { return qsf.sigue(mut c.con_qsf[0]); }
     if c.con_sgc.len() > 0 { return sgc.sigue(mut c.con_sgc[0]); }
     0
 }
@@ -3032,6 +3053,7 @@ pub fn gruesas(c: ref Cancion) -> U64 {
     if c.con_nsf.len() > 0 { return nsf.gruesas(ref c.con_nsf[0]); }
     if c.con_hes.len() > 0 { return hes.gruesas(ref c.con_hes[0]); }
     if c.con_gbs.len() > 0 { return gbs.gruesas(ref c.con_gbs[0]); }
+    if c.con_qsf.len() > 0 { return qsf.gruesas(ref c.con_qsf[0]); }
     if c.con_sgc.len() > 0 { return sgc.gruesas(ref c.con_sgc[0]); }
     0
 }
@@ -3048,6 +3070,7 @@ pub fn va_por(c: ref Cancion) -> F64 {
     if c.con_nsf.len() > 0 { return nsf.va_por(ref c.con_nsf[0]); }
     if c.con_hes.len() > 0 { return hes.va_por(ref c.con_hes[0]); }
     if c.con_gbs.len() > 0 { return gbs.va_por(ref c.con_gbs[0]); }
+    if c.con_qsf.len() > 0 { return qsf.va_por(ref c.con_qsf[0]); }
     if c.con_sgc.len() > 0 { return sgc.va_por(ref c.con_sgc[0]); }
     0.0
 }
@@ -3181,6 +3204,7 @@ pub fn escucha(c: ref Cancion, i: U64, salida: F64) -> Oida requires i < canales
     }
     for m in c.con_vgm { return vgm.escucha(ref m, i, salida); }
     for m in c.con_nds { return if i < 16 { sseq.escucha(ref m, i) } else { oida.nada() }; }
+    for m in c.con_qsf { return qsf.escucha(ref m, i); }
     for m in c.con_psx { return if i < 24 { spu.escucha(ref m.m.spu, i) } else { oida.nada() }; }
     for m in c.con_gba { return if i < 2 { oida.ruido(if m.nivel[i] == 0 { 0 } else { 40 }, 6, 0) } else { if i < 6 { gameboy.escucha(ref m.psg, i - 2) } else { oida.nada() } }; }
     for m in c.con_sgc { return if i < 4 { sn76489.escucha(ref m.sn, i, salida) } else { oida.nada() }; }

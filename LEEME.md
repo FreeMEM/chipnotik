@@ -61,6 +61,7 @@ También obedece a las teclas multimedia del escritorio.
 - **Spectrum, CPC y SAM Coupé:** AY, VTX, de PT1 a PT3, STC, ASC, SQT, Beepola, TurboFM, Starkos, Arkos Tracker 2 y 3.
 - **Atari:** SNDH, SC68, YMST (las de Atari ST preparadas para MYST, del Amiga), YM, MusicMon 2, SidSound Designer, Magic Synth, SAP.
 - **Consolas:** NES (NSF, también con los chips VRC6, MMC5, Namco 163, Sunsoft 5B y el de discos), Super Nintendo (SPC), Game Boy (GBS), Game Boy Advance (GSF), Nintendo DS (2SF, los que usan el programa de música de Nintendo), PC Engine (HES), PlayStation (PSF), Mega Drive (VGM, VGZ y GYM), Master System, Game Gear y ColecoVision (SGC, VGM y VGZ).
+- **Recreativas:** las de Capcom con chip QSound (QSF).
 - **MSX y ordenadores japoneses:** KSS, MGSDRV, MPK, MoonBlaster, MuSICA, FAC SoundTracker, MDX, S98, PMD, FMP, EUP.
 - **PC:** S3M, XM, IT, STM, MTM, 669, FAR, ULT, D00, RAD, Loudness ("Tyrian"), RIX (los juegos de Softstar), ROL (Visual Composer de AdLib), los de LucasArts (Monkey Island, Indiana Jones, Day of the Tentacle), AdLib Tracker 2 (OPL3), las aventuras SCI de Sierra (King's Quest, Laura Bow; hace falta el `patch.003` del juego), KSM ("Ken's Labyrinth"), BAM, MK-Jamz, AMusic, Surprise! AdLib Tracker, Mlat, Digital FM y Master Tracker, IMF (los juegos de Id Software y Apogee), capturas DRO de DOSBox, HSC, CMF y más, y MIDI con FluidSynth.
 
