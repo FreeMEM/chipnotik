@@ -66,6 +66,11 @@ pub fn degradado(l: mut Lienzo, x: I32, y: I32, an: I32, al: I32, arriba: U32, a
     for j in 0..al { caja(mut l, x, y + j, an, 1, mezcla(arriba, abajo, j * 255 / al)); }
 }
 
+// Una fila de puntos del mismo color.
+fn raya(l: mut Lienzo, x: I32, y: I32, an: I32, color: U32, cuanto: U32) {
+    if cuanto >= 255 { caja(mut l, x, y, an, 1, color); } else { for i in x..x + an { punto(mut l, i, y, color, cuanto); } }
+}
+
 /// Una caja con las esquinas redondeadas. `cuanto` es lo opaca que es, hasta 255.
 pub fn redonda(l: mut Lienzo, x: I32, y: I32, an: I32, al: I32, radio: I32, color: U32, cuanto: U32) {
     let tope = menor(an, al) / 2;
@@ -73,18 +78,19 @@ pub fn redonda(l: mut Lienzo, x: I32, y: I32, an: I32, al: I32, radio: I32, colo
     let rf = r.to_f32();
     for j in mayor(y, l.y0)..menor(y + al, l.y1) {
         let dy = if j - y < r { rf - (j - y).to_f32() - 0.5 } else { if j - y >= al - r { (j - y - al + r).to_f32() + 0.5 } else { 0.0 } };
-        for i in mayor(x, l.x0)..menor(x + an, l.x1) {
-            let dx = if i - x < r { rf - (i - x).to_f32() - 0.5 } else { if i - x >= an - r { (i - x - an + r).to_f32() + 0.5 } else { 0.0 } };
-            if dx > 0.0 and dy > 0.0 {
+        if dy > 0.0 {
+            // Solo las esquinas llevan cuentas; lo de en medio es una raya.
+            for k in 0..r {
+                let dx = rf - k.to_f32() - 0.5;
                 let fuera = (dx * dx + dy * dy).sqrt() - rf + 0.5;
                 if fuera < 1.0 {
                     let tapa: U32 = if fuera <= 0.0 { 255 } else { ((1.0 - fuera) * 255.0).to_i64() };
-                    punto(mut l, i, j, color, tapa * cuanto / 255);
+                    punto(mut l, x + k, j, color, tapa * cuanto / 255);
+                    punto(mut l, x + an - 1 - k, j, color, tapa * cuanto / 255);
                 }
-            } else {
-                punto(mut l, i, j, color, cuanto);
             }
-        }
+            raya(mut l, x + r, j, an - r * 2, color, cuanto);
+        } else { raya(mut l, x, j, an, color, cuanto); }
     }
 }
 
