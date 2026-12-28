@@ -1,0 +1,598 @@
+module maquinas.nes level 1
+
+use maquinas.oida
+use maquinas.oida.{Oida}
+
+// El sonido de la NES: dos ondas cuadradas, una triangular, un ruido y un canal de muestras, dentro de su procesador. Y los chips que
+// algunos cartuchos japoneses añadían: VRC6, MMC5, Namco 163, Sunsoft 5B y el de la unidad de discos. Hecho con los documentos de NESdev.
+
+/// Una onda cuadrada de la consola o del MMC5.
+type Cuadrada {
+    r: Array[U32, 4],
+    periodo: U32,
+    falta: U32,
+    paso: U32,
+    largo: U32,
+    /// El volumen que baja solo: por dónde va, su reloj y si tiene que volver a empezar.
+    baja: U32,
+    reloj: U32,
+    empieza: Bool,
+    /// El tono que se desliza solo.
+    desliza: U32,
+    recarga: Bool,
+    golpes: U64,
+}
+
+/// Un canal del Namco 163, o uno del 5B o del VRC6: lo que suena ahora.
+type Extra { falta: U32, paso: U32, suma: U32, nivel: F32 }
+
+/// El chip de la unidad de discos.
+type Discos {
+    onda: List[U32],
+    tabla: List[U32],
+    r: Array[U32, 16],
+    fase: U64,
+    fase_mod: U64,
+    va_mod: U64,
+    sitio: I32,
+    vol: U32,
+    gana: U32,
+    reloj_vol: U64,
+    reloj_gana: U64,
+}
+
+pub type Nes {
+    cuadros: List[Cuadrada],
+    /// La triangular y el ruido, con sus cuentas.
+    tri: Array[U32, 4],
+    tri_largo: U32, tri_lineal: U32, tri_recarga: Bool, tri_falta: U32, tri_paso: U32,
+    rui: Array[U32, 4],
+    rui_largo: U32, rui_baja: U32, rui_reloj: U32, rui_empieza: Bool, rui_falta: U32, azar: U32,
+    /// Las muestras: sus mandos, por dónde van y lo que queda.
+    dmc: Array[U32, 4],
+    dmc_dir: U32, dmc_quedan: U32, dmc_byte: U32, dmc_bits: U32, dmc_falta: U32, dmc_nivel: U32, dmc_suena: Bool,
+    abiertos: U32,
+    /// El reloj que mueve volúmenes y largos: el ciclo del próximo golpe, cuál es y si da cinco pasos.
+    golpe: U64, golpe_va: U32, cinco: Bool,
+    /// Los chips de más: 1 VRC6, 4 discos, 8 MMC5, 16 Namco 163, 32 Sunsoft 5B.
+    chips: U32,
+    vrc: List[U32], vrc_e: List[Extra],
+    mmc: Array[U32, 4],
+    nam: List[U32], nam_dir: U32, nam_sube: Bool, nam_falta: U32, nam_va: U32, nam_sale: List[F32],
+    sun: List[U32], sun_dir: U32, sun_e: List[Extra],
+    fds: List[Discos],
+    /// Hasta dónde ha sonado, y lo sumado de cada voz en este instante.
+    t: U64,
+    desde: U64,
+    corte: F64,
+    paso: F64,
+    suma: List[F32],
+    sale: List[F32],
+    n: U64,
+    ve: List[F32],
+    media: F32,
+    sordo: Bool,
+}
+
+fn extra() -> Extra { Extra { falta: 1, paso: 0, suma: 0, nivel: 0.0 } }
+
+/// Una NES callada, con los chips de más que pida el cartucho. `reloj` son sus ciclos por segundo.
+pub fn nueva(chips: U32, reloj: F64, salida: U32) -> Nes effects { alloc } {
+    let mut cuadros: List[Cuadrada] = [];
+    for _i in 0..4 { cuadros.push(Cuadrada { r: [48, 0, 0, 0], periodo: 0, falta: 1, paso: 0, largo: 0, baja: 0, reloj: 0, empieza: false, desliza: 0, recarga: false, golpes: 0 }); }
+    let mut sale: List[F32] = [];
+    for _i in 0..8192 { sale.push(0.0); }
+    let mut suma: List[F32] = [];
+    let mut ve: List[F32] = [];
+    for _i in 0..24 { suma.push(0.0); ve.push(0.0); }
+    let mut vrc: List[U32] = [];
+    for _i in 0..12 { vrc.push(0); }
+    let mut nam: List[U32] = [];
+    for _i in 0..128 { nam.push(0); }
+    let mut sun: List[U32] = [];
+    for _i in 0..16 { sun.push(if _i == 7 { 255 } else { 0 }); }
+    let mut nam_sale: List[F32] = [];
+    for _i in 0..8 { nam_sale.push(0.0); }
+    let mut fds: List[Discos] = [];
+    if chips & 4 != 0 {
+        let mut onda: List[U32] = [];
+        for _i in 0..64 { onda.push(0); }
+        let mut tabla: List[U32] = [];
+        for _i in 0..64 { tabla.push(0); }
+        fds.push(Discos { onda: onda, tabla: tabla, r: [128, 0, 0, 128, 128, 0, 0, 128, 0, 0, 232, 0, 0, 0, 0, 0], fase: 0, fase_mod: 0, va_mod: 0, sitio: 0, vol: 0, gana: 0, reloj_vol: 0, reloj_gana: 0 });
+    }
+    let paso = reloj / salida.to_f64();
+    Nes {
+        cuadros: cuadros, tri: [0, 0, 0, 0], tri_largo: 0, tri_lineal: 0, tri_recarga: false, tri_falta: 1, tri_paso: 0,
+        rui: [48, 0, 0, 0], rui_largo: 0, rui_baja: 0, rui_reloj: 0, rui_empieza: false, rui_falta: 4, azar: 1,
+        dmc: [0, 0, 0, 0], dmc_dir: 49152, dmc_quedan: 0, dmc_byte: 0, dmc_bits: 0, dmc_falta: 428, dmc_nivel: 0, dmc_suena: false, abiertos: 15,
+        golpe: 7457, golpe_va: 0, cinco: false, chips: chips, vrc: vrc, vrc_e: [extra(), extra(), extra()], mmc: [0, 0, 0, 0],
+        nam: nam, nam_dir: 0, nam_sube: false, nam_falta: 15, nam_va: 0, nam_sale: nam_sale, sun: sun, sun_dir: 0, sun_e: [extra(), extra(), extra()], fds: fds,
+        t: 0, desde: 0, corte: paso, paso: paso, suma: suma, sale: sale, n: 0, ve: ve, media: 0.0, sordo: false,
+    }
+}
+
+/// Cuántas voces tiene, contando las de los chips de más.
+pub fn voces(s: ref Nes) -> U64 {
+    let c = s.chips;
+    5 + (if c & 1 != 0 { 3 } else { 0 }) + (if c & 8 != 0 { 3 } else { 0 }) + (if c & 16 != 0 { 8 } else { 0 }) + (if c & 32 != 0 { 3 } else { 0 }) + (if c & 4 != 0 { 1 } else { 0 })
+}
+
+fn largo(v: U32) -> U32 {
+    let l: Array[U32, 32] = [10, 254, 20, 2, 40, 4, 80, 6, 160, 8, 60, 10, 14, 12, 26, 14, 12, 16, 24, 18, 48, 20, 96, 22, 192, 24, 72, 26, 16, 28, 32, 30];
+    l[(v >> 3) & 31]
+}
+
+// ---- Lo que se escribe y se lee ----
+
+fn pon_cuadrada(c: mut Cuadrada, k: U32, v: U32, abierta: Bool) {
+    c.r[k & 3] = v;
+    if k == 1 { c.recarga = true; }
+    if k == 2 { c.periodo = (c.periodo & 1792) | v; }
+    if k == 3 {
+        c.periodo = (c.periodo & 255) | ((v & 7) << 8);
+        if abierta { c.largo = largo(v); }
+        c.paso = 0;
+        c.empieza = true;
+        c.golpes += 1;
+    }
+}
+
+/// ¿Es de un chip de sonido esta dirección?
+pub fn suya(s: ref Nes, a: U32) -> Bool {
+    if a >= 16384 and a <= 16407 { return true; }
+    let c = s.chips;
+    if c == 0 { return false; }
+    c & 4 != 0 and a >= 16448 and a <= 16530 or c & 8 != 0 and a >= 20480 and a <= 20501 or c & 1 != 0 and a >= 36864 and a < 49152 and a & 4095 < 4
+        or c & 16 != 0 and (a >= 18432 and a < 20480 or a >= 63488) or c & 32 != 0 and a >= 49152
+}
+
+/// Escribe en un chip en el ciclo `t`. `ram` es la memoria de la consola, de donde salen las muestras.
+pub fn pon(s: mut Nes, ram: ref List[U8], a: U32, v: U32, t: U64) {
+    avanza(mut s, ref ram, t);
+    if a < 16392 { let k: U64 = (a - 16384) / 4; let ab = s.abiertos; let j: U32 = k; pon_cuadrada(mut s.cuadros[k], a & 3, v, (ab >> j) & 1 == 1); return (); }
+    if a < 16396 {
+        s.tri[a & 3] = v;
+        if a & 3 == 3 { if s.abiertos & 4 != 0 { s.tri_largo = largo(v); } s.tri_recarga = true; }
+        return ();
+    }
+    if a < 16400 {
+        s.rui[a & 3] = v;
+        if a & 3 == 3 { if s.abiertos & 8 != 0 { s.rui_largo = largo(v); } s.rui_empieza = true; }
+        return ();
+    }
+    if a < 16404 {
+        s.dmc[a & 3] = v;
+        if a & 3 == 1 { s.dmc_nivel = v & 127; }
+        return ();
+    }
+    if a == 16405 {
+        s.abiertos = v & 31;
+        for k in 0..2 { let j: U32 = k; if (v >> j) & 1 == 0 { s.cuadros[k].largo = 0; } }
+        if v & 4 == 0 { s.tri_largo = 0; }
+        if v & 8 == 0 { s.rui_largo = 0; }
+        if v & 16 == 0 { s.dmc_quedan = 0; } else { if s.dmc_quedan == 0 { vuelve(mut s); } }
+        return ();
+    }
+    if a == 16407 {
+        s.cinco = v & 128 != 0;
+        s.golpe_va = 0;
+        s.golpe = t + 7457;
+        if s.cinco { golpea(mut s, true); }
+        return ();
+    }
+    if a < 16448 { return (); }
+    if a <= 16530 { if s.fds.len() > 0 { pon_discos(mut s.fds[0], a, v); } return (); }
+    if a < 20480 { s.nam[s.nam_dir & 127] = v; if s.nam_sube { s.nam_dir = (s.nam_dir + 1) & 127; } return (); }
+    if a <= 20501 {
+        if a < 20488 { let k: U64 = 2 + (a - 20480) / 4; let ab = s.mmc[0]; let j: U32 = k - 2; if a & 3 != 1 { pon_cuadrada(mut s.cuadros[k], a & 3, v, (ab >> j) & 1 == 1); } }
+        if a == 20497 and v > 0 { s.mmc[1] = v; }
+        if a == 20501 { s.mmc[0] = v & 3; for k in 0..2 { let j: U32 = k; if (v >> j) & 1 == 0 { s.cuadros[k + 2].largo = 0; } } }
+        return ();
+    }
+    if s.chips & 1 != 0 and a < 49152 { s.vrc[((a >> 12) - 9) * 4 + (a & 3)] = v; return (); }
+    if s.chips & 16 != 0 and a >= 63488 { s.nam_dir = v & 127; s.nam_sube = v & 128 != 0; return (); }
+    if s.chips & 32 != 0 { if a < 57344 { s.sun_dir = v & 15; } else { s.sun[s.sun_dir] = v; } }
+}
+
+fn vuelve(s: mut Nes) { s.dmc_dir = 49152 + s.dmc[2] * 64; s.dmc_quedan = s.dmc[3] * 16 + 1; }
+
+/// Lee de un chip en el ciclo `t`.
+pub fn lee(s: mut Nes, ram: ref List[U8], a: U32, t: U64) -> U32 {
+    avanza(mut s, ref ram, t);
+    if a == 16405 {
+        return (if s.cuadros[0].largo > 0 { 1 } else { 0 }) + (if s.cuadros[1].largo > 0 { 2 } else { 0 }) + (if s.tri_largo > 0 { 4 } else { 0 }) + (if s.rui_largo > 0 { 8 } else { 0 }) + (if s.dmc_quedan > 0 { 16 } else { 0 });
+    }
+    if a >= 18432 and a < 20480 { let v = s.nam[s.nam_dir & 127]; if s.nam_sube { s.nam_dir = (s.nam_dir + 1) & 127; } return v; }
+    for f in s.fds {
+        if a >= 16448 and a < 16512 { return f.onda[a - 16448] | 64; }
+        if a == 16528 { return f.vol | 64; }
+        if a == 16530 { return f.gana | 64; }
+    }
+    64
+}
+
+fn pon_discos(f: mut Discos, a: U32, v: U32) {
+    if a < 16512 { if f.r[9] & 128 != 0 { f.onda[a - 16448] = v & 63; } return (); }
+    let k = a - 16512;
+    if k > 15 { return (); }
+    f.r[k] = v;
+    if k == 0 { f.reloj_vol = 0; if v & 128 != 0 { f.vol = v & 63; } }
+    if k == 4 { f.reloj_gana = 0; if v & 128 != 0 { f.gana = v & 63; } }
+    if k == 5 { f.sitio = v & 127; f.va_mod = f.va_mod & 63; }
+    if k == 7 and v & 128 != 0 { f.fase_mod = 0; }
+    if k == 3 and v & 128 != 0 { f.fase = 0; }
+    // La tabla que tuerce el tono se escribe por detrás, y cada número vale por dos.
+    if k == 8 and f.r[7] & 128 != 0 { for _j in 0..2 { f.tabla[f.va_mod & 63] = v & 7; f.va_mod = (f.va_mod + 1) & 63; } }
+}
+
+// ---- Los relojes lentos ----
+
+fn baja_volumen(c: mut Cuadrada) {
+    let cada = c.r[0] & 15;
+    if c.empieza { c.empieza = false; c.baja = 15; c.reloj = cada; return (); }
+    if c.reloj > 0 { c.reloj -= 1; return (); }
+    c.reloj = cada;
+    if c.baja > 0 { c.baja -= 1; } else { if c.r[0] & 32 != 0 { c.baja = 15; } }
+}
+
+/// El tono al que lleva el deslizamiento. La primera cuadrada resta uno de más.
+fn destino(c: ref Cuadrada, primera: Bool) -> U32 {
+    let d = c.periodo >> (c.r[1] & 7);
+    if c.r[1] & 8 == 0 { return c.periodo + d; }
+    let quita = if primera { d + 1 } else { d };
+    if quita > c.periodo { 0 } else { c.periodo - quita }
+}
+
+fn callada(c: ref Cuadrada, primera: Bool, desliza: Bool) -> Bool {
+    c.largo == 0 or c.periodo < 8 or desliza and c.r[1] & 8 == 0 and destino(ref c, primera) > 2047
+}
+
+/// Un golpe del reloj lento. Los volúmenes van en todos; los largos y los deslizamientos, en uno de cada dos.
+fn golpea(s: mut Nes, entero: Bool) {
+    for i in 0..4 { baja_volumen(mut s.cuadros[i]); }
+    if s.rui_empieza { s.rui_empieza = false; s.rui_baja = 15; s.rui_reloj = s.rui[0] & 15; } else {
+        if s.rui_reloj > 0 { s.rui_reloj -= 1; } else { s.rui_reloj = s.rui[0] & 15; if s.rui_baja > 0 { s.rui_baja -= 1; } else { if s.rui[0] & 32 != 0 { s.rui_baja = 15; } } }
+    }
+    if s.tri_recarga { s.tri_lineal = s.tri[0] & 127; } else { if s.tri_lineal > 0 { s.tri_lineal -= 1; } }
+    if s.tri[0] & 128 == 0 { s.tri_recarga = false; }
+    // El MMC5 mueve los largos en cada golpe.
+    for i in 2..4 { if s.cuadros[i].r[0] & 32 == 0 and s.cuadros[i].largo > 0 { s.cuadros[i].largo -= 1; } }
+    if not entero { return (); }
+    for i in 0..2 {
+        if s.cuadros[i].r[0] & 32 == 0 and s.cuadros[i].largo > 0 { s.cuadros[i].largo -= 1; }
+        let m = s.cuadros[i].r[1];
+        if s.cuadros[i].desliza == 0 and m & 128 != 0 and m & 7 != 0 and not callada(ref s.cuadros[i], i == 0, true) { s.cuadros[i].periodo = destino(ref s.cuadros[i], i == 0); }
+        if s.cuadros[i].desliza == 0 or s.cuadros[i].recarga { s.cuadros[i].desliza = (m >> 4) & 7; s.cuadros[i].recarga = false; } else { s.cuadros[i].desliza -= 1; }
+    }
+    if s.tri[0] & 128 == 0 and s.tri_largo > 0 { s.tri_largo -= 1; }
+    if s.rui[0] & 32 == 0 and s.rui_largo > 0 { s.rui_largo -= 1; }
+}
+
+// ---- Lo que suena durante unos ciclos: cada función da el nivel sumado de esos ciclos ----
+
+fn anda_cuadrada(c: mut Cuadrada, d: U32, primera: Bool, desliza: Bool) -> F32 {
+    let ciclo: Array[U32, 4] = [64, 96, 120, 159];
+    let forma = ciclo[c.r[0] >> 6];
+    let vol = if callada(ref c, primera, desliza) { 0 } else { if c.r[0] & 16 != 0 { c.r[0] & 15 } else { c.baja } };
+    let cada = (c.periodo + 1) * 2;
+    let mut quedan = d;
+    let mut alto: U32 = 0;
+    while quedan > 0 {
+        let k = if c.falta < quedan { c.falta } else { quedan };
+        if (forma >> (7 - c.paso)) & 1 == 1 { alto += k; }
+        c.falta -= k;
+        quedan -= k;
+        if c.falta == 0 { c.falta = cada; c.paso = (c.paso + 1) & 7; }
+    }
+    (alto * vol).to_f32()
+}
+
+fn anda_triangular(s: mut Nes, d: U32) -> F32 {
+    let periodo = s.tri[2] | ((s.tri[3] & 7) << 8);
+    let anda = s.tri_largo > 0 and s.tri_lineal > 0 and periodo > 1;
+    let mut quedan = d;
+    let mut total: U32 = 0;
+    while quedan > 0 {
+        let k = if anda and s.tri_falta < quedan { s.tri_falta } else { quedan };
+        total += (if s.tri_paso < 16 { 15 - s.tri_paso } else { s.tri_paso - 16 }) * k;
+        quedan -= k;
+        if anda { s.tri_falta -= k; if s.tri_falta == 0 { s.tri_falta = periodo + 1; s.tri_paso = (s.tri_paso + 1) & 31; } }
+    }
+    total.to_f32()
+}
+
+fn anda_ruido(s: mut Nes, d: U32) -> F32 {
+    let tarda: Array[U32, 16] = [4, 8, 16, 32, 64, 96, 128, 160, 202, 254, 380, 508, 762, 1016, 2034, 4068];
+    let cada = tarda[s.rui[2] & 15];
+    let vol = if s.rui_largo == 0 { 0 } else { if s.rui[0] & 16 != 0 { s.rui[0] & 15 } else { s.rui_baja } };
+    let otro: U32 = if s.rui[2] & 128 != 0 { 6 } else { 1 };
+    let mut quedan = d;
+    let mut alto: U32 = 0;
+    while quedan > 0 {
+        let k = if s.rui_falta < quedan { s.rui_falta } else { quedan };
+        if s.azar & 1 == 0 { alto += k; }
+        s.rui_falta -= k;
+        quedan -= k;
+        if s.rui_falta == 0 { s.rui_falta = cada; let b = (s.azar ^ (s.azar >> otro)) & 1; s.azar = (s.azar >> 1) | (b << 14); }
+    }
+    (alto * vol).to_f32()
+}
+
+fn anda_muestras(s: mut Nes, ram: ref List[U8], d: U32) -> F32 {
+    let tarda: Array[U32, 16] = [428, 380, 340, 320, 286, 254, 226, 214, 190, 160, 142, 128, 106, 84, 72, 54];
+    let cada = tarda[s.dmc[0] & 15];
+    let mut quedan = d;
+    let mut total: U32 = 0;
+    while quedan > 0 {
+        let k = if s.dmc_falta < quedan { s.dmc_falta } else { quedan };
+        total += s.dmc_nivel * k;
+        s.dmc_falta -= k;
+        quedan -= k;
+        if s.dmc_falta == 0 {
+            s.dmc_falta = cada;
+            if s.dmc_bits == 0 {
+                s.dmc_bits = 8;
+                s.dmc_suena = s.dmc_quedan > 0;
+                if s.dmc_suena {
+                    s.dmc_byte = ram[s.dmc_dir & 65535];
+                    s.dmc_dir = if s.dmc_dir == 65535 { 32768 } else { s.dmc_dir + 1 };
+                    s.dmc_quedan -= 1;
+                    if s.dmc_quedan == 0 and s.dmc[0] & 64 != 0 { vuelve(mut s); }
+                }
+            }
+            if s.dmc_suena {
+                if s.dmc_byte & 1 == 1 { if s.dmc_nivel < 126 { s.dmc_nivel += 2; } } else { if s.dmc_nivel > 1 { s.dmc_nivel -= 2; } }
+                s.dmc_byte = s.dmc_byte >> 1;
+            }
+            s.dmc_bits -= 1;
+        }
+    }
+    total.to_f32()
+}
+
+fn anda_vrc6(s: mut Nes, i: U64, d: U32) -> F32 requires i < 3 "hay tres voces" {
+    let r0 = s.vrc[i * 4];
+    let r1 = s.vrc[i * 4 + 1];
+    let r2 = s.vrc[i * 4 + 2];
+    if r2 & 128 == 0 { s.vrc_e[i].paso = 0; s.vrc_e[i].suma = 0; return 0.0; }
+    let cada = (r1 | ((r2 & 15) << 8)) + 1;
+    let mut quedan = d;
+    let mut total: U32 = 0;
+    while quedan > 0 {
+        let k = if s.vrc_e[i].falta < quedan { s.vrc_e[i].falta } else { quedan };
+        let sale = if i == 2 { (s.vrc_e[2].suma & 255) >> 3 } else { if r0 & 128 != 0 or s.vrc_e[i].paso <= (r0 >> 4) & 7 { r0 & 15 } else { 0 } };
+        total += sale * k;
+        s.vrc_e[i].falta -= k;
+        quedan -= k;
+        if s.vrc_e[i].falta == 0 {
+            s.vrc_e[i].falta = cada;
+            let p = s.vrc_e[i].paso + 1;
+            if i == 2 {
+                s.vrc_e[2].paso = p % 14;
+                if p == 14 { s.vrc_e[2].suma = 0; } else { if p % 2 == 0 { s.vrc_e[2].suma = (s.vrc_e[2].suma + (r0 & 63)) & 255; } }
+            } else { s.vrc_e[i].paso = p & 15; }
+        }
+    }
+    total.to_f32()
+}
+
+fn anda_5b(s: mut Nes, i: U64, d: U32) -> F32 requires i < 3 "hay tres voces" {
+    let k: U32 = i;
+    let vol = s.sun[8 + i] & 15;
+    if vol == 0 or (s.sun[7] >> k) & 1 == 1 { return 0.0; }
+    let p = s.sun[i * 2] | ((s.sun[i * 2 + 1] & 15) << 8);
+    let cada = (if p == 0 { 1 } else { p }) * 16;
+    let mut quedan = d;
+    let mut alto: U32 = 0;
+    while quedan > 0 {
+        let q = if s.sun_e[i].falta < quedan { s.sun_e[i].falta } else { quedan };
+        if s.sun_e[i].paso == 1 { alto += q; }
+        s.sun_e[i].falta -= q;
+        quedan -= q;
+        if s.sun_e[i].falta == 0 { s.sun_e[i].falta = cada; s.sun_e[i].paso = s.sun_e[i].paso ^ 1; }
+    }
+    // Cada paso del volumen son tres decibelios.
+    let fuerza: Array[F32, 16] = [0.0, 0.0079, 0.0112, 0.0158, 0.0224, 0.0316, 0.0447, 0.0631, 0.0891, 0.1259, 0.1778, 0.2512, 0.3548, 0.5012, 0.7079, 1.0];
+    alto.to_f32() * fuerza[vol]
+}
+
+fn anda_namco(s: mut Nes, d: U32) {
+    let cuantas = ((s.nam[127] >> 4) & 7) + 1;
+    let mut quedan = d;
+    while quedan > 0 {
+        let k = if s.nam_falta < quedan { s.nam_falta } else { quedan };
+        s.nam_falta -= k;
+        quedan -= k;
+        for i in 0..8 { s.suma[11 + i] += s.nam_sale[i] * k.to_f32(); }
+        if s.nam_falta == 0 {
+            // Las voces se turnan: cuantas más hay, menos suena cada una.
+            s.nam_falta = 15;
+            s.nam_va = (s.nam_va + 1) % cuantas;
+            for i in cuantas..8 { s.nam_sale[i] = 0.0; }
+            let b = 120 - s.nam_va * 8;
+            let tono: U64 = s.nam[b] | (s.nam[b + 2] << 8) | ((s.nam[b + 4] & 3) << 16);
+            let largo: U64 = 256 - (s.nam[b + 4] & 252);
+            let mut fase: U64 = s.nam[b + 1] | (s.nam[b + 3] << 8) | (s.nam[b + 5] << 16);
+            fase = (fase + tono) % (largo << 16);
+            s.nam[b + 1] = fase & 255;
+            s.nam[b + 3] = (fase >> 8) & 255;
+            s.nam[b + 5] = (fase >> 16) & 255;
+            let j: U32 = ((fase >> 16) + s.nam[b + 6]) & 255;
+            let x = (s.nam[j >> 1] >> ((j & 1) * 4)) & 15;
+            s.nam_sale[s.nam_va] = (x.to_f32() - 8.0) * (s.nam[b + 7] & 15).to_f32() / cuantas.to_f32();
+        }
+    }
+}
+
+/// Mueve uno de los dos volúmenes del chip de discos.
+fn sube_o_baja(r: U32, v: U32) -> U32 { if r & 64 != 0 { if v < 32 { v + 1 } else { v } } else { if v > 0 { v - 1 } else { 0 } } }
+
+fn anda_discos(f: mut Discos, d: U32) -> F32 {
+    if f.r[3] & 192 == 0 and f.r[10] > 0 {
+        let base: U64 = 8 * (f.r[10] + 1);
+        if f.r[0] & 128 == 0 {
+            f.reloj_vol += d;
+            let cada = base * ((f.r[0] & 63) + 1);
+            while f.reloj_vol >= cada { f.reloj_vol -= cada; f.vol = sube_o_baja(f.r[0], f.vol); }
+        }
+        if f.r[4] & 128 == 0 {
+            f.reloj_gana += d;
+            let cada = base * ((f.r[4] & 63) + 1);
+            while f.reloj_gana >= cada { f.reloj_gana -= cada; f.gana = sube_o_baja(f.r[4], f.gana); }
+        }
+    }
+    if f.r[7] & 128 == 0 {
+        f.fase_mod += (f.r[6] | ((f.r[7] & 15) << 8)) * d;
+        while f.fase_mod >= 65536 {
+            f.fase_mod -= 65536;
+            let salto: Array[I32, 8] = [0, 1, 2, 4, 0, -4, -2, -1];
+            let q = f.tabla[f.va_mod & 63];
+            f.va_mod = (f.va_mod + 1) & 63;
+            f.sitio = if q == 4 { 0 } else { (f.sitio + salto[q & 7] + 128) & 127 };
+        }
+    }
+    if f.r[3] & 128 != 0 { return 0.0; }
+    let tono: I32 = f.r[2] | ((f.r[3] & 15) << 8);
+    // Cuánto se tuerce el tono, con los redondeos raros del chip.
+    let sitio: I32 = if f.sitio >= 64 { f.sitio - 128 } else { f.sitio };
+    let gana: I32 = f.gana;
+    let mut x = sitio * gana;
+    let resto = x & 15;
+    x = x >> 4;
+    if resto > 0 and x & 128 == 0 { x += if sitio < 0 { -1 } else { 2 }; }
+    while x >= 192 { x -= 256; }
+    while x < -64 { x += 256; }
+    x = tono * x;
+    let sobra = x & 63;
+    x = x >> 6;
+    if sobra >= 32 { x += 1; }
+    let mut final = tono + x;
+    if final < 0 { final = 0; }
+    let va: U64 = final;
+    f.fase = (f.fase + va * d) & 4194303;
+    let fuerza: Array[F32, 4] = [1.0, 0.6667, 0.5, 0.4];
+    let vol = if f.vol > 32 { 32 } else { f.vol };
+    (f.onda[f.fase >> 16] * vol * d).to_f32() * fuerza[f.r[9] & 3]
+}
+
+/// Avanza hasta el ciclo `hasta` y deja en `sale` los instantes que vayan saliendo.
+pub fn avanza(s: mut Nes, ram: ref List[U8], hasta: U64) {
+    // Sin sonido, solo andan los relojes lentos.
+    if s.sordo {
+        while s.golpe <= hasta { s.golpe += if s.cinco and s.golpe_va == 2 { 14910 } else { 7457 }; golpea(mut s, s.golpe_va & 1 == 1); s.golpe_va = (s.golpe_va + 1) & 3; }
+        if hasta > s.t { s.t = hasta; }
+        return ();
+    }
+    while s.t < hasta {
+        let mut fin: U64 = s.corte.to_i64();
+        if fin <= s.t { fin = s.t + 1; }
+        let acaba = fin;
+        if s.golpe < fin { fin = s.golpe; }
+        if hasta < fin { fin = hasta; }
+        if fin > s.t {
+            let d: U32 = fin - s.t;
+            for i in 0..2 { s.suma[i] += anda_cuadrada(mut s.cuadros[i], d, i == 0, true); }
+            s.suma[2] += anda_triangular(mut s, d);
+            s.suma[3] += anda_ruido(mut s, d);
+            s.suma[4] += anda_muestras(mut s, ref ram, d);
+            if s.chips != 0 {
+                if s.chips & 1 != 0 { for i in 0..3 { s.suma[5 + i] += anda_vrc6(mut s, i, d); } }
+                if s.chips & 8 != 0 { for i in 2..4 { s.suma[6 + i] += anda_cuadrada(mut s.cuadros[i], d, false, false); } s.suma[10] += (s.mmc[1] * d).to_f32(); }
+                if s.chips & 16 != 0 { anda_namco(mut s, d); }
+                if s.chips & 32 != 0 { for i in 0..3 { s.suma[19 + i] += anda_5b(mut s, i, d); } }
+                if s.fds.len() > 0 { s.suma[22] += anda_discos(mut s.fds[0], d); }
+            }
+            s.t = fin;
+        }
+        if s.t >= s.golpe {
+            s.golpe += if s.cinco and s.golpe_va == 2 { 14910 } else { 7457 };
+            golpea(mut s, s.golpe_va & 1 == 1);
+            s.golpe_va = (s.golpe_va + 1) & 3;
+        }
+        if s.t >= acaba { instante(mut s); }
+    }
+}
+
+/// Junta lo sumado en un instante de salida. La mezcla de la consola no es una suma: cuanto más suena, menos se nota lo que se añade.
+fn instante(s: mut Nes) {
+    let ciclos: F32 = (s.t - s.desde).to_f32();
+    let mut v: Array[F32, 24] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    for i in 0..24 { v[i] = s.suma[i] / ciclos; s.suma[i] = 0.0; }
+    let c = v[0] + v[1];
+    let g = v[2] / 8227.0 + v[3] / 12241.0 + v[4] / 22638.0;
+    let mut y = (if c > 0.0 { 95.88 / (8128.0 / c + 100.0) } else { 0.0 }) + (if g > 0.0 { 159.79 / (1.0 / g + 100.0) } else { 0.0 });
+    for i in 0..5 { s.ve[i] = v[i] / (if i == 4 { 127.0 } else { 15.0 }) - 0.5; }
+    if s.chips != 0 {
+        y += (v[5] + v[6] + v[7] + v[8] + v[9]) * 0.0095 + v[10] * 0.0018;
+        for i in 11..19 { y += v[i] * 0.0040; }
+        y += (v[19] + v[20] + v[21]) * 0.15 + v[22] * 0.000178;
+        let mut k: U64 = 5;
+        if s.chips & 1 != 0 { for i in 5..8 { s.ve[k] = v[i] / 16.0 - 0.4; k += 1; } }
+        if s.chips & 8 != 0 { for i in 8..11 { s.ve[k] = v[i] / (if i == 10 { 255.0 } else { 15.0 }) - 0.4; k += 1; } }
+        if s.chips & 16 != 0 { for i in 11..19 { s.ve[k] = v[i] / 60.0; k += 1; } }
+        if s.chips & 32 != 0 { for i in 19..22 { s.ve[k] = v[i] - 0.4; k += 1; } }
+        if s.chips & 4 != 0 { s.ve[k] = v[22] / 1300.0 - 0.5; }
+    }
+    s.media += (y - s.media) * 0.0012;
+    if s.n < s.sale.len() { s.sale[s.n] = y - s.media; s.n += 1; }
+    s.desde = s.t;
+    s.corte += s.paso;
+}
+
+/// Lo que hay escrito en los registros que deciden qué se oye: uno por voz. Con `basta`, solo los tonos.
+pub fn huella(s: ref Nes, i: U64, basta: Bool) -> U64 requires i < 20 "veinte sitios" {
+    if i < 4 { let p: U64 = s.cuadros[i].periodo; let r: U64 = s.cuadros[i].r[0]; return if basta { p } else { p | r << 16 }; }
+    if i == 4 { let p: U64 = s.tri[2] | (s.tri[3] & 7) << 8; let r: U64 = s.tri[0]; return if basta { p } else { p | r << 16 }; }
+    if i == 5 { let p: U64 = if basta { 0 } else { s.rui[2] | s.rui[0] << 8 | s.dmc[2] << 16 }; return p; }
+    if i < 9 { let k = (i - 6) * 4; let p: U64 = s.vrc[k + 1] | (s.vrc[k + 2] & 15) << 8; let r: U64 = s.vrc[k]; return if basta { p } else { p | r << 16 }; }
+    if i < 17 { let b = 64 + (i - 9) * 8; let p: U64 = s.nam[b] | s.nam[b + 2] << 8 | (s.nam[b + 4] & 3) << 16; let r: U64 = s.nam[b + 7] & 15; return if basta { p >> 6 } else { p | r << 20 }; }
+    let k = (i - 17) * 2;
+    let p: U64 = s.sun[k] | (s.sun[k + 1] & 15) << 8;
+    if i == 17 { for f in s.fds { let q: U64 = f.r[2] | (f.r[3] & 15) << 8; return p | q << 12; } }
+    p
+}
+
+/// Lo que toca una voz. `reloj` son los ciclos por segundo.
+pub fn escucha(s: ref Nes, i: U64, reloj: F64) -> Oida {
+    if i < 2 {
+        let vol = if callada(ref s.cuadros[i], i == 0, true) { 0 } else { (if s.cuadros[i].r[0] & 16 != 0 { s.cuadros[i].r[0] & 15 } else { s.cuadros[i].baja }) * 4 };
+        return Oida { hz: reloj / (16.0 * (s.cuadros[i].periodo + 1).to_f64()), vol: vol, timbre: s.cuadros[i].r[0] >> 6, golpe: 4294967296 - s.cuadros[i].golpes };
+    }
+    if i == 2 {
+        let p = s.tri[2] | ((s.tri[3] & 7) << 8);
+        return Oida { hz: reloj / (32.0 * (p + 1).to_f64()), vol: if s.tri_largo > 0 and s.tri_lineal > 0 { 48 } else { 0 }, timbre: 4, golpe: 0 };
+    }
+    if i == 3 { return oida.ruido(if s.rui_largo == 0 { 0 } else { (if s.rui[0] & 16 != 0 { s.rui[0] & 15 } else { s.rui_baja }) * 4 }, 5, 0); }
+    if i == 4 { return oida.ruido(if s.dmc_quedan > 0 { 48 } else { 0 }, 6, s.dmc_quedan); }
+    let mut k = i - 5;
+    if s.chips & 1 != 0 {
+        if k < 3 {
+            let p = s.vrc[k * 4 + 1] | ((s.vrc[k * 4 + 2] & 15) << 8);
+            let entre = if k == 2 { 14.0 } else { 16.0 };
+            return Oida { hz: reloj / (entre * (p + 1).to_f64()), vol: if s.vrc[k * 4 + 2] & 128 == 0 { 0 } else { if k == 2 { s.vrc[8] & 63 } else { (s.vrc[k * 4] & 15) * 4 } }, timbre: 7 + k, golpe: 0 };
+        }
+        k -= 3;
+    }
+    if s.chips & 8 != 0 { return oida.nada(); }
+    if s.chips & 16 != 0 {
+        if k < 8 {
+            let b = 120 - k * 8;
+            let cuantas: U64 = ((s.nam[127] >> 4) & 7) + 1;
+            let tono: U64 = s.nam[b] | (s.nam[b + 2] << 8) | ((s.nam[b + 4] & 3) << 16);
+            let largo: U64 = 256 - (s.nam[b + 4] & 252);
+            return Oida { hz: reloj / 15.0 / cuantas.to_f64() * tono.to_f64() / 65536.0 / largo.to_f64(), vol: if k < cuantas { (s.nam[b + 7] & 15) * 4 } else { 0 }, timbre: 12 + (s.nam[b + 6] & 63), golpe: 0 };
+        }
+        k -= 8;
+    }
+    if s.chips & 32 != 0 {
+        if k < 3 {
+            let j: U32 = k;
+            let p = s.sun[k * 2] | ((s.sun[k * 2 + 1] & 15) << 8);
+            return Oida { hz: reloj / (32.0 * (p + 1).to_f64()), vol: if (s.sun[7] >> j) & 1 == 1 { 0 } else { (s.sun[8 + k] & 15) * 4 }, timbre: 10, golpe: 0 };
+        }
+        k -= 3;
+    }
+    for f in s.fds { if k == 0 { let p = f.r[2] | ((f.r[3] & 15) << 8); return Oida { hz: reloj * p.to_f64() / 4194304.0, vol: f.vol * 2, timbre: 11, golpe: 0 }; } }
+    oida.nada()
+}

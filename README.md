@@ -7,11 +7,11 @@
 ![Chipnotik playing an Amiga module](docs/ventana.png)
 
 Amiga, Commodore 64, ZX Spectrum, Atari ST, MSX, Amstrad CPC, PC-98, Sharp X68000, VIC-20, SAM Coupé, Archimedes, Apple IIGS
-and the PCs of the time. Computers only, no consoles.
+and the PCs of the time. And the 8 and 16-bit consoles.
 
 The formats are read and played by code written in [Pacto](https://github.com/FreeMEM/pacto), a language written by an AI and
 reviewed by a person. The sound chips and the processors are emulated in Pacto too: SID, Paula, AY, POKEY, VIC, OPL2, OPL3, OPLL,
-YM2151, YM2203, YM2608, SCC, SAA1099, Ensoniq 5503, 6502, Z80 and 68000.
+YM2151, YM2203, YM2608, YM2612, SN76489, SCC, SAA1099, Ensoniq 5503, the sound of the NES, the Game Boy, the Super Nintendo, the PC Engine and the PlayStation, 6502, Z80, SPC700, ARM7, R3000 and 68000.
 
 ## Install
 
@@ -31,6 +31,9 @@ Only Linux on x86-64 for now.
 To change folders from the window, click "Elegir carpeta", next to the search box, or drag the folder onto the window: it closes and
 opens again there. If you drag single songs, it copies them to `añadidas`, inside your folder, and plays the first one. Songs that
 keep their samples in separate files (TFMX, for example) need all of them: drag them together.
+
+Above the list there is a filter for each folder inside yours: `amiga`, `c64`, `msx`… If everything is inside a single one, you get the
+folders inside it.
 
 It reads the files of that folder and writes in it `coleccion.db`, with your favorites and lists, and whatever you drag. The window
 is in Spanish.
@@ -58,6 +61,7 @@ It also answers to the media keys of your desktop.
 - **Commodore 64 and VIC-20:** SID, GoatTracker (1 and 2), Sidplayer (the thousands of `.mus` songs of COMPUTE!, also in stereo for two chips), CyberTracker, VIC-Tracker.
 - **Spectrum, CPC and SAM Coupé:** AY, VTX, PT1 to PT3, STC, ASC, SQT, Beepola, TurboFM, Starkos, Arkos Tracker 2 and 3.
 - **Atari:** SNDH, SC68, YMST (Atari ST tunes prepared for MYST on the Amiga), YM, MusicMon 2, SidSound Designer, Magic Synth, SAP.
+- **Consoles:** NES (NSF, also with the VRC6, MMC5, Namco 163, Sunsoft 5B and disk system chips), Super Nintendo (SPC), Game Boy (GBS), Game Boy Advance (GSF), Nintendo DS (2SF, those that use Nintendo's own music driver), PC Engine (HES), PlayStation (PSF), Mega Drive (VGM, VGZ and GYM), Master System, Game Gear and ColecoVision (SGC, VGM and VGZ).
 - **MSX and Japanese computers:** KSS, MGSDRV, MPK, MoonBlaster, MuSICA, FAC SoundTracker, MDX, S98, PMD, FMP, EUP.
 - **PC:** S3M, XM, IT, STM, MTM, 669, FAR, ULT, D00, RAD, Loudness ("Tyrian"), RIX (the Softstar games), ROL (AdLib Visual Composer), LucasArts AdLib (Monkey Island, Indiana Jones, Day of the Tentacle), AdLib Tracker 2 (OPL3), Sierra's SCI adventures (King's Quest, Laura Bow; the songs need the game's `patch.003`), KSM ("Ken's Labyrinth"), BAM, MK-Jamz, AMusic, Surprise! AdLib Tracker, Mlat, Digital FM and Master Tracker, IMF (the Id Software and Apogee games), DRO captures from DOSBox, HSC, CMF and more, and MIDI with FluidSynth.
 

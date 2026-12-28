@@ -3,6 +3,7 @@ module musica.coleccion level 1
 use comun.llano
 use musica.cancion
 use musica.fichero
+use musica.hes
 use musica.kss
 use musica.vueltas.{Dura}
 use bibliotecas.sqlite
@@ -53,7 +54,7 @@ pub fn abrir(leer: ref Key[FsRead], escribir: ref Key[FsWrite]) -> Result[Db, Fa
     sqlite.ejecutar(ref db, ref "create table if not exists en_lista (lista text not null, ruta text not null, orden integer not null, primary key (lista, ruta))", ref nada)?;
     // Lo fuerte que suena cada canción, en cien millonésimas de energía: medirlo cuesta, y solo se hace una vez.
     sqlite.ejecutar(ref db, ref "create table if not exists fuerza (ruta text not null, cual integer not null, energia integer not null, primary key (ruta, cual))", ref nada)?;
-    // Los números de las canciones de un KSS: hay que escucharlo entero para saberlos.
+    // Los números de las canciones de un KSS o un HES: hay que escucharlo entero para saberlos.
     sqlite.ejecutar(ref db, ref "create table if not exists duran (ruta text not null, cual integer not null, ms integer not null, baja integer not null, primary key (ruta, cual))", ref nada)?;
     sqlite.ejecutar(ref db, ref "create table if not exists numeros (ruta text primary key, lista text not null)", ref nada)?;
     // Los ficheros que no son canciones, para no volver a mirarlos cada vez. Se olvidan a los siete días, y cuando el programa
@@ -120,10 +121,10 @@ fn prueba(leer: ref Key[FsRead], db: ref Db, ruta: ref Text) -> Result[Bool, Fal
     match fichero.lee(ref leer, ref ruta) {
         Err(_) => Ok(false),
         Ok(d) => {
-            // Para saber cuáles de los números de un KSS son canciones hay que escucharlos todos, un segundo con todos los
+            // Para saber cuáles de los números de un KSS o un HES son canciones hay que escucharlos todos, un segundo con todos los
             // procesadores: se deja para cuando se toque, y mientras vale el primero.
-            let sin_contar = kss.es(ref d);
-            let numeros: List[U64] = if sin_contar { [0] } else { [] };
+            let sin_contar = kss.es(ref d) or hes.es(ref d);
+            let numeros: List[U64] = if hes.es(ref d) { [hes.primera(ref d)] } else { if sin_contar { [0] } else { [] } };
             // 999 pide la canción que el fichero ponga primera.
             match cancion.abre_con(ref d, 999, 48000, ref numeros) {
                 None => Ok(false),
@@ -170,7 +171,7 @@ fn ficha(f: ref List[Dato]) -> Ficha effects { alloc } {
 }
 
 /// Las canciones que tienen todas las palabras de `busca` en el título, el autor, la ruta o el formato. `lista` es "" (todas),
-/// "*" (favoritas), "maquina:x" o "lista:x".
+/// "*" (favoritas), "maquina:carpeta" o "lista:x".
 pub fn busca(db: ref Db, lista: ref Text, que: ref Text) -> Result[List[Ficha], Fallo] effects { extern, alloc, fs.read, fs.write } {
     let mut sql = "select c.ruta, c.titulo, c.autor, c.formato, c.maquina, c.canciones, c.segundos, c.favorita from canciones c";
     let mut v: List[Dato] = [];
@@ -179,7 +180,9 @@ pub fn busca(db: ref Db, lista: ref Text, que: ref Text) -> Result[List[Ficha], 
         sql = sql + " where c.favorita = 1";
     } else {
         if lista.starts_with("maquina:") {
-            sql = sql + " where 'maquina:' || c.maquina = ?";
+            // Las que están dentro de esa carpeta: "maquina:" son ocho letras.
+            sql = sql + " where substr(c.ruta, 1, length(?) - 7) = substr(?, 9) || '/'";
+            v.push(Dato.Texto(lista.copy()));
             v.push(Dato.Texto(lista.copy()));
         } else {
             if lista == "" { sql = sql + " where 1"; } else {
@@ -207,11 +210,39 @@ pub fn busca(db: ref Db, lista: ref Text, que: ref Text) -> Result[List[Ficha], 
     Ok(l)
 }
 
-/// Los nombres de las máquinas, en orden.
+/// Las carpetas de las máquinas, en orden: las primeras que hay. Si todo está dentro de una sola ("retro/amiga",
+/// "retro/msx"…), las de dentro de esa, si no son demasiadas para elegir entre ellas. Lo arrastrado ("añadidas") no cuenta.
 pub fn maquinas(db: ref Db) -> Result[List[Text], Fallo] effects { extern, alloc, fs.read, fs.write } {
     let nada: List[Dato] = [];
     let mut l: List[Text] = [];
-    for f in sqlite.consultar(ref db, ref "select distinct maquina from canciones where maquina <> '' order by 1", ref nada)? { l.push(texto(ref f[0])); }
+    let mut suyas: List[Text] = [];
+    let mut sueltas = false;
+    for f in sqlite.consultar(ref db, ref "select distinct maquina from canciones order by 1", ref nada)? {
+        let m = texto(ref f[0]);
+        if m == "" { sueltas = true; } else {
+            if m.starts_with("añadidas") { l.push(m.copy()); } else { suyas.push(m.copy()); }
+        }
+    }
+    if suyas.len() == 1 and not sueltas {
+        let mut base = suyas[0].copy();
+        let mut sigue = true;
+        while sigue {
+            let dentro = carpetas_de(ref db, ref base)?;
+            // Una vacía es que hay canciones sueltas.
+            sigue = dentro.len() == 1 and dentro[0] != "";
+            if sigue { base = dentro[0].copy(); }
+            if dentro.len() > 1 and dentro.len() <= 24 and dentro[0] != "" { suyas = dentro; }
+        }
+    }
+    for m in suyas { l.push(m.copy()); }
+    Ok(l)
+}
+
+/// Las carpetas con canciones que hay dentro de otra, en orden, y "" la primera si tiene canciones sueltas.
+fn carpetas_de(db: ref Db, base: ref Text) -> Result[List[Text], Fallo] effects { extern, alloc, fs.read, fs.write } {
+    let v = [Dato.Texto(base + "/")];
+    let mut l: List[Text] = [];
+    for f in sqlite.consultar(ref db, ref "select distinct case when instr(resto, '/') > 0 then b || substr(resto, 1, instr(resto, '/') - 1) else '' end from (select b, substr(ruta, length(b) + 1) resto from canciones, (select ? b) where substr(ruta, 1, length(b)) = b) order by 1", ref v)? { l.push(texto(ref f[0])); }
     Ok(l)
 }
 
@@ -277,11 +308,11 @@ pub fn una(db: ref Db, ruta: ref Text) -> Result[List[Ficha], Fallo] effects { e
     Ok(l)
 }
 
-/// ¿Acaba como la música, los vídeos y las fotos de ahora? No se abren: no son de aquí y pueden ocupar mucho.
+/// ¿Acaba como la música, los vídeos y las fotos de ahora, o como los juegos de los que salen otras canciones? No se abren.
 pub fn es_ajeno(ruta: ref Text) -> Bool effects { alloc } {
     let mut fin = "";
     for t in ruta.split(".") { fin = t.copy(); }
-    let ajenos: List[Text] = ["FLAC", "MP3", "OGG", "OPUS", "M4A", "AAC", "WAV", "WMA", "APE", "MKV", "MP4", "AVI", "MOV", "WEBM", "ISO", "JPG", "JPEG", "PNG", "PDF"];
+    let ajenos: List[Text] = ["FLAC", "MP3", "OGG", "OPUS", "M4A", "AAC", "WAV", "WMA", "APE", "MKV", "MP4", "AVI", "MOV", "WEBM", "ISO", "JPG", "JPEG", "PNG", "PDF", "GSFLIB", "PSFLIB", "PSF2LIB", "2SFLIB", "SSFLIB", "DSFLIB", "USFLIB", "SNSFLIB"];
     ajenos.contains(fin.to_upper())
 }
 

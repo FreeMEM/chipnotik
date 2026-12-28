@@ -1,0 +1,504 @@
+module maquinas.gameboy level 1
+
+use maquinas.oida
+use maquinas.oida.{Oida}
+
+// La Game Boy: su procesador (un pariente del Z80 y del 8080), la memoria con sus bancos, el reloj y su chip de sonido, con dos ondas
+// cuadradas, una que se dibuja con 32 números y un ruido. Hecho con los documentos de Pan Docs y de gbdev.
+
+type Canal {
+    /// Encendido, lo que le queda, el volumen y sus cuentas.
+    suena: Bool,
+    largo: U32,
+    vol: U32,
+    reloj_vol: U32,
+    /// Ciclos hasta el paso siguiente, y por qué paso va.
+    falta: U32,
+    paso: U32,
+    golpes: U64,
+}
+
+pub type Gameboy {
+    /// Lo que se ve, y el cartucho entero.
+    ram: List[U8],
+    rom: List[U8],
+    banco: U32,
+    a: U32, b: U32, c: U32, d: U32, e: U32, h: U32, l: U32, sp: U32, pc: U32,
+    /// Los indicadores: cero, resta, medio acarreo y acarreo.
+    fz: U32, fn_: U32, fh: U32, fc: U32,
+    /// Parado hasta la próxima interrupción, o colgado del todo.
+    duerme: Bool,
+    colgado: Bool,
+    t: U64,
+    /// Los registros del sonido, de FF10 a FF3F.
+    r: List[U32],
+    canales: List[Canal],
+    /// El deslizamiento de la primera voz.
+    tono: U32, reloj_tono: U32, desliza: Bool,
+    azar: U32,
+    /// El reloj lento del sonido, a 512 golpes por segundo.
+    golpe: U64, golpe_va: U32,
+    sonado: U64, desde: U64, corte: F64, por: F64,
+    suma: List[F32],
+    izq: List[F32], der: List[F32], n: U64,
+    media_i: F32, media_d: F32,
+    ve: List[F32],
+    /// Sigue el programa sin hacer el sonido.
+    sordo: Bool,
+}
+
+/// Una Game Boy callada. Va a 4194304 ciclos por segundo.
+pub fn nueva(salida: U32) -> Gameboy effects { alloc } {
+    let mut ram: List[U8] = [];
+    for _i in 0..65536 { ram.push(0); }
+    let mut r: List[U32] = [];
+    for _i in 0..48 { r.push(0); }
+    let mut canales: List[Canal] = [];
+    for _i in 0..4 { canales.push(Canal { suena: false, largo: 0, vol: 0, reloj_vol: 0, falta: 4, paso: 0, golpes: 0 }); }
+    let mut izq: List[F32] = [];
+    let mut der: List[F32] = [];
+    for _i in 0..8192 { izq.push(0.0); der.push(0.0); }
+    let por = 4194304.0 / salida.to_f64();
+    let nada: List[U8] = [];
+    Gameboy {
+        ram: ram, rom: nada, banco: 1, a: 0, b: 0, c: 0, d: 0, e: 0, h: 0, l: 0, sp: 65534, pc: 0, fz: 0, fn_: 0, fh: 0, fc: 0, duerme: false, colgado: false, t: 0,
+        r: r, canales: canales, tono: 0, reloj_tono: 0, desliza: false, azar: 32767, golpe: 8192, golpe_va: 0, sonado: 0, desde: 0, corte: por, por: por,
+        suma: [0.0, 0.0, 0.0, 0.0], izq: izq, der: der, n: 0, media_i: 0.0, media_d: 0.0, ve: [0.0, 0.0, 0.0, 0.0], sordo: false,
+    }
+}
+
+/// Pone a la vista un trozo de 16 KB del cartucho en 4000.
+pub fn pon_banco(g: mut Gameboy, v: U32) {
+    let q: U64 = if v == 0 { 1 } else { v };
+    let total = (g.rom.len() + 16383) / 16384;
+    let de = (if total > 0 { q % total } else { 0 }) * 16384;
+    g.banco = q;
+    for i in 0..16384 { g.ram[16384 + i] = if de + i < g.rom.len() { g.rom[de + i] } else { 0 }; }
+}
+
+// ---- La memoria ----
+
+fn lee(g: mut Gameboy, a: U32) -> U32 {
+    let x = a & 65535;
+    if x < 65280 or x >= 65408 { return g.ram[x]; }
+    if x >= 65296 and x < 65344 {
+        let t = g.t;
+        avanza(mut g, t);
+        let k: U64 = x - 65296;
+        if x == 65318 { let mut v = g.r[22] & 128 | 112; for i in 0..4 { let j: U32 = i; if g.canales[i].suena { v = v | (1 << j); } } return v; }
+        // Hay partes que no se dejan leer.
+        let tapa: Array[U32, 23] = [128, 63, 0, 255, 191, 255, 63, 0, 255, 191, 127, 255, 159, 255, 191, 255, 255, 0, 0, 191, 0, 0, 112];
+        return if k < 23 { g.r[k] | tapa[k] } else { if k < 32 { 255 } else { g.r[k] } };
+    }
+    if x == 65284 { return (g.t >> 8) & 255; }
+    if x == 65348 { return g.t / 456 % 154; }
+    g.ram[x]
+}
+
+fn escribe(g: mut Gameboy, a: U32, v: U32) {
+    let x = a & 65535;
+    let b = v & 255;
+    if x < 32768 { if x >= 8192 and x < 16384 { pon_banco(mut g, b); } return (); }
+    if x >= 65296 and x < 65344 { pon(mut g, x - 65296, b); return (); }
+    g.ram[x] = b;
+}
+
+// ---- El sonido ----
+
+/// Escribe un registro del sonido: 0 es FF10.
+pub fn pon(g: mut Gameboy, k: U32, v: U32) requires k < 48 "hay 48 registros" {
+    let t = g.t;
+    avanza(mut g, t);
+    // Apagado, no hace caso a nada más que a encenderse y a los números de la onda.
+    if g.r[22] & 128 == 0 and k < 22 { return (); }
+    g.r[k] = v;
+    if k == 22 and v & 128 == 0 { for i in 0..22 { g.r[i] = 0; } for i in 0..4 { g.canales[i].suena = false; } return (); }
+    if k >= 20 { return (); }
+    let i: U64 = k / 5;
+    let que = k % 5;
+    if que == 1 { g.canales[i].largo = if i == 2 { 256 - v } else { 64 - (v & 63) }; }
+    // Con el volumen a cero, la voz se apaga del todo.
+    if que == 2 and i != 2 and v & 248 == 0 or que == 0 and i == 2 and v & 128 == 0 { g.canales[i].suena = false; }
+    if que == 4 and v & 128 != 0 {
+        g.canales[i].suena = if i == 2 { g.r[10] & 128 != 0 } else { g.r[i * 5 + 2] & 248 != 0 };
+        g.canales[i].golpes += 1;
+        if g.canales[i].largo == 0 { g.canales[i].largo = if i == 2 { 256 } else { 64 }; }
+        g.canales[i].vol = g.r[i * 5 + 2] >> 4;
+        let cada = g.r[i * 5 + 2] & 7;
+        g.canales[i].reloj_vol = if cada == 0 { 8 } else { cada };
+        g.canales[i].falta = periodo(ref g, i);
+        if i == 2 { g.canales[2].paso = 0; }
+        if i == 3 { g.azar = 32767; }
+        if i == 0 {
+            g.tono = tono(ref g, 0);
+            let p = (g.r[0] >> 4) & 7;
+            g.reloj_tono = if p == 0 { 8 } else { p };
+            g.desliza = g.r[0] & 119 != 0;
+            if g.r[0] & 7 != 0 { let _n = deslizado(mut g); }
+        }
+    }
+}
+
+fn tono(g: ref Gameboy, i: U64) -> U32 requires i < 4 "hay cuatro voces" { g.r[i * 5 + 3] | ((g.r[i * 5 + 4] & 7) << 8) }
+
+fn periodo(g: ref Gameboy, i: U64) -> U32 requires i < 4 "hay cuatro voces" {
+    if i < 2 { return (2048 - tono(ref g, i)) * 4; }
+    if i == 2 { return (2048 - tono(ref g, 2)) * 2; }
+    let q = g.r[18] & 7;
+    (if q == 0 { 8 } else { q * 16 }) << (g.r[18] >> 4)
+}
+
+/// El tono siguiente del deslizamiento; si se sale, la voz se calla.
+fn deslizado(g: mut Gameboy) -> U32 {
+    let d = g.tono >> (g.r[0] & 7);
+    let n = if g.r[0] & 8 != 0 { g.tono - d } else { g.tono + d };
+    if n > 2047 { g.canales[0].suena = false; }
+    n
+}
+
+fn golpea(g: mut Gameboy) {
+    let k = g.golpe_va;
+    g.golpe_va = (k + 1) & 7;
+    if k & 1 == 0 { for i in 0..4 { if g.r[i * 5 + 4] & 64 != 0 and g.canales[i].largo > 0 { g.canales[i].largo -= 1; if g.canales[i].largo == 0 { g.canales[i].suena = false; } } } }
+    if k == 2 or k == 6 {
+        if g.reloj_tono > 0 { g.reloj_tono -= 1; }
+        if g.reloj_tono == 0 {
+            let p = (g.r[0] >> 4) & 7;
+            g.reloj_tono = if p == 0 { 8 } else { p };
+            if g.desliza and p > 0 {
+                let n = deslizado(mut g);
+                if n < 2048 and g.r[0] & 7 != 0 { g.tono = n; g.r[3] = n & 255; g.r[4] = g.r[4] & 248 | (n >> 8); let _m = deslizado(mut g); }
+            }
+        }
+    }
+    if k == 7 {
+        for q in 0..3 {
+            let i: U64 = if q == 2 { 3 } else { q };
+            let m = g.r[i * 5 + 2];
+            if m & 7 != 0 {
+                if g.canales[i].reloj_vol > 0 { g.canales[i].reloj_vol -= 1; }
+                if g.canales[i].reloj_vol == 0 {
+                    g.canales[i].reloj_vol = m & 7;
+                    if m & 8 != 0 { if g.canales[i].vol < 15 { g.canales[i].vol += 1; } } else { if g.canales[i].vol > 0 { g.canales[i].vol -= 1; } }
+                }
+            }
+        }
+    }
+}
+
+/// Lo que suma una voz en `d` ciclos.
+fn anda(g: mut Gameboy, i: U64, d: U32) -> F32 requires i < 4 "hay cuatro voces" {
+    if not g.canales[i].suena { return 0.0; }
+    let cada = periodo(ref g, i);
+    let forma: Array[U32, 4] = [1, 129, 135, 126];
+    let f = forma[(g.r[(i % 2) * 5 + 1] >> 6) & 3];
+    let baja: Array[U32, 4] = [4, 0, 1, 2];
+    let quita = baja[(g.r[12] >> 5) & 3];
+    let vol = g.canales[i].vol;
+    let mut quedan = d;
+    let mut total: U32 = 0;
+    while quedan > 0 {
+        let k = if g.canales[i].falta < quedan { g.canales[i].falta } else { quedan };
+        let p = g.canales[i].paso;
+        if i < 2 { if (f >> p) & 1 == 1 { total += vol * k; } }
+        if i == 2 { let b = g.r[32 + p / 2]; total += ((if p & 1 == 0 { b >> 4 } else { b & 15 }) >> quita) * k; }
+        if i == 3 { if g.azar & 1 == 0 { total += vol * k; } }
+        g.canales[i].falta -= k;
+        quedan -= k;
+        if g.canales[i].falta == 0 {
+            g.canales[i].falta = cada;
+            g.canales[i].paso = (p + 1) & (if i == 2 { 31 } else { 7 });
+            if i == 3 {
+                let x = (g.azar ^ (g.azar >> 1)) & 1;
+                g.azar = (g.azar >> 1) | (x << 14);
+                if g.r[18] & 8 != 0 { g.azar = g.azar & 32703 | (x << 6); }
+            }
+        }
+    }
+    total.to_f32()
+}
+
+/// Hace sonar el chip hasta el ciclo `hasta`.
+pub fn avanza(g: mut Gameboy, hasta: U64) {
+    if g.sordo {
+        while g.golpe <= hasta { g.golpe += 8192; golpea(mut g); }
+        if hasta > g.sonado { g.sonado = hasta; }
+        return ();
+    }
+    while g.sonado < hasta {
+        let mut fin: U64 = g.corte.to_i64();
+        if fin <= g.sonado { fin = g.sonado + 1; }
+        let acaba = fin;
+        if g.golpe < fin { fin = g.golpe; }
+        if hasta < fin { fin = hasta; }
+        if fin > g.sonado {
+            let d: U32 = fin - g.sonado;
+            for i in 0..4 { g.suma[i] += anda(mut g, i, d); }
+            g.sonado = fin;
+        }
+        if g.sonado >= g.golpe { g.golpe += 8192; golpea(mut g); }
+        if g.sonado >= acaba {
+            let ciclos: F32 = (g.sonado - g.desde).to_f32();
+            let reparte = g.r[21];
+            let mut iz: F32 = 0.0;
+            let mut de: F32 = 0.0;
+            for i in 0..4 {
+                let k: U32 = i;
+                let v = g.suma[i] / ciclos / 15.0;
+                g.suma[i] = 0.0;
+                g.ve[i] = v - 0.5;
+                if (reparte >> (k + 4)) & 1 == 1 { iz += v; }
+                if (reparte >> k) & 1 == 1 { de += v; }
+            }
+            iz = iz * (((g.r[20] >> 4) & 7) + 1).to_f32() / 32.0;
+            de = de * ((g.r[20] & 7) + 1).to_f32() / 32.0;
+            // El condensador de la salida quita lo que no se mueve.
+            g.media_i += (iz - g.media_i) * 0.002;
+            g.media_d += (de - g.media_d) * 0.002;
+            if g.n < g.izq.len() { g.izq[g.n] = iz - g.media_i; g.der[g.n] = de - g.media_d; g.n += 1; }
+            g.desde = g.sonado;
+            g.corte += g.por;
+        }
+    }
+}
+
+/// Lo que toca una voz.
+pub fn escucha(g: ref Gameboy, i: U64) -> Oida requires i < 4 "hay cuatro voces" {
+    let golpe = 4294967296 - g.canales[i].golpes;
+    let suena = g.canales[i].suena;
+    if i == 3 { return oida.ruido(if suena { g.canales[3].vol * 4 } else { 0 }, 5, golpe); }
+    let hz = (if i == 2 { 65536.0 } else { 131072.0 }) / (2048 - tono(ref g, i)).to_f64();
+    if i == 2 { return Oida { hz: hz, vol: if suena and (g.r[12] >> 5) & 3 != 0 { 48 } else { 0 }, timbre: 4, golpe: golpe }; }
+    Oida { hz: hz, vol: if suena { g.canales[i].vol * 4 } else { 0 }, timbre: g.r[i * 5 + 1] >> 6, golpe: golpe }
+}
+
+// ---- El procesador ----
+
+fn coge(g: mut Gameboy) -> U32 { let p = g.pc; g.pc = (p + 1) & 65535; lee(mut g, p) }
+fn coge16(g: mut Gameboy) -> U32 { let b = coge(mut g); let a = coge(mut g); b | (a << 8) }
+fn mete(g: mut Gameboy, v: U32) {
+    g.sp = (g.sp + 65535) & 65535;
+    let p = g.sp;
+    escribe(mut g, p, v >> 8);
+    g.sp = (g.sp + 65535) & 65535;
+    let q = g.sp;
+    escribe(mut g, q, v & 255);
+}
+fn saca(g: mut Gameboy) -> U32 {
+    let p = g.sp;
+    let b = lee(mut g, p);
+    let c = lee(mut g, p + 1);
+    g.sp = (p + 2) & 65535;
+    b | (c << 8)
+}
+
+/// Los registros por su número: B, C, D, E, H, L, lo que hay en HL, y A.
+fn dame(g: mut Gameboy, i: U32) -> U32 {
+    match i & 7 { 0 => g.b, 1 => g.c, 2 => g.d, 3 => g.e, 4 => g.h, 5 => g.l, 6 => { let p = g.h << 8 | g.l; lee(mut g, p) }, _ => g.a }
+}
+fn guarda(g: mut Gameboy, i: U32, v: U32) {
+    match i & 7 {
+        0 => { g.b = v; }, 1 => { g.c = v; }, 2 => { g.d = v; }, 3 => { g.e = v; }, 4 => { g.h = v; }, 5 => { g.l = v; },
+        6 => { let p = g.h << 8 | g.l; escribe(mut g, p, v); }, _ => { g.a = v; },
+    }
+}
+/// Las parejas BC, DE, HL y SP.
+fn pareja(g: ref Gameboy, i: U32) -> U32 { match i & 3 { 0 => g.b << 8 | g.c, 1 => g.d << 8 | g.e, 2 => g.h << 8 | g.l, _ => g.sp } }
+fn pon_pareja(g: mut Gameboy, i: U32, v: U32) {
+    let x = v & 65535;
+    match i & 3 { 0 => { g.b = x >> 8; g.c = x & 255; }, 1 => { g.d = x >> 8; g.e = x & 255; }, 2 => { g.h = x >> 8; g.l = x & 255; }, _ => { g.sp = x; } }
+}
+fn cero(v: U32) -> U32 { if v & 255 == 0 { 1 } else { 0 } }
+
+/// Las ocho cuentas con A: ADD, ADC, SUB, SBC, AND, XOR, OR y CP.
+fn cuenta(g: mut Gameboy, que: U32, v: U32) {
+    let a = g.a;
+    if que < 2 {
+        let c = if que == 1 { g.fc } else { 0 };
+        let r = a + v + c;
+        g.fh = if (a & 15) + (v & 15) + c > 15 { 1 } else { 0 };
+        g.fc = r >> 8;
+        g.fn_ = 0;
+        g.a = r & 255;
+        g.fz = cero(r);
+        return ();
+    }
+    if que < 4 or que == 7 {
+        let c = if que == 3 { g.fc } else { 0 };
+        let r = (a + 512 - v - c) & 511;
+        g.fh = if (a & 15) < (v & 15) + c { 1 } else { 0 };
+        g.fc = r >> 8;
+        g.fn_ = 1;
+        g.fz = cero(r);
+        if que != 7 { g.a = r & 255; }
+        return ();
+    }
+    let r = if que == 4 { a & v } else { if que == 5 { a ^ v } else { a | v } };
+    g.a = r;
+    g.fz = cero(r);
+    g.fn_ = 0;
+    g.fc = 0;
+    g.fh = if que == 4 { 1 } else { 0 };
+}
+
+/// RLC, RRC, RL, RR, SLA, SRA, SWAP y SRL.
+fn gira(g: mut Gameboy, que: U32, v: U32) -> U32 {
+    let c = g.fc;
+    let mut r: U32 = 0;
+    match que & 7 {
+        0 => { r = v << 1 | v >> 7; g.fc = v >> 7; },
+        1 => { r = v >> 1 | v << 7; g.fc = v & 1; },
+        2 => { r = v << 1 | c; g.fc = v >> 7; },
+        3 => { r = v >> 1 | c << 7; g.fc = v & 1; },
+        4 => { r = v << 1; g.fc = v >> 7; },
+        5 => { r = v >> 1 | v & 128; g.fc = v & 1; },
+        6 => { r = v >> 4 | v << 4; g.fc = 0; },
+        _ => { r = v >> 1; g.fc = v & 1; },
+    }
+    g.fn_ = 0;
+    g.fh = 0;
+    g.fz = cero(r);
+    r & 255
+}
+
+fn condicion(g: ref Gameboy, i: U32) -> Bool { match i & 3 { 0 => g.fz == 0, 1 => g.fz == 1, 2 => g.fc == 0, _ => g.fc == 1 } }
+fn con_signo(v: U32) -> U32 { ((v ^ 128) + 65408) & 65535 }
+
+/// SP más un número con signo, con sus indicadores.
+fn desplaza(g: mut Gameboy) -> U32 {
+    let v = coge(mut g);
+    let s = g.sp;
+    g.fz = 0;
+    g.fn_ = 0;
+    g.fh = if (s & 15) + (v & 15) > 15 { 1 } else { 0 };
+    g.fc = if (s & 255) + v > 255 { 1 } else { 0 };
+    (s + con_signo(v)) & 65535
+}
+
+/// Hace una orden.
+pub fn paso(g: mut Gameboy) {
+    let op = coge(mut g);
+    let x = op >> 6;
+    let y = (op >> 3) & 7;
+    let z = op & 7;
+    let mut tarda: U64 = 4;
+    if x == 1 {
+        if op == 118 { g.duerme = true; g.t += 4; return (); }
+        let v = dame(mut g, z);
+        guarda(mut g, y, v);
+        if z == 6 or y == 6 { tarda = 8; }
+        g.t += tarda;
+        return ();
+    }
+    if x == 2 { let v = dame(mut g, z); cuenta(mut g, y, v); g.t += if z == 6 { 8 } else { 4 }; return (); }
+    if x == 0 {
+        match z {
+            0 => {
+                if y == 1 { let d = coge16(mut g); let s = g.sp; escribe(mut g, d, s & 255); escribe(mut g, d + 1, s >> 8); tarda = 20; }
+                if y == 2 { g.duerme = true; }
+                if y >= 3 { let d = con_signo(coge(mut g)); let si = y == 3 or condicion(ref g, y); tarda = 8; if si { g.pc = (g.pc + d) & 65535; tarda = 12; } }
+            },
+            1 => {
+                if y & 1 == 0 { let v = coge16(mut g); pon_pareja(mut g, y >> 1, v); tarda = 12; } else {
+                    let v = pareja(ref g, y >> 1);
+                    let q = pareja(ref g, 2);
+                    let r = q + v;
+                    g.fn_ = 0;
+                    g.fh = if (q & 4095) + (v & 4095) > 4095 { 1 } else { 0 };
+                    g.fc = r >> 16;
+                    pon_pareja(mut g, 2, r);
+                    tarda = 8;
+                }
+            },
+            2 => {
+                let k = y >> 1;
+                let d = pareja(ref g, if k > 1 { 2 } else { k });
+                if y & 1 == 0 { let a = g.a; escribe(mut g, d, a); } else { g.a = lee(mut g, d); }
+                if k == 2 { pon_pareja(mut g, 2, d + 1); }
+                if k == 3 { pon_pareja(mut g, 2, d + 65535); }
+                tarda = 8;
+            },
+            3 => { let v = pareja(ref g, y >> 1); pon_pareja(mut g, y >> 1, if y & 1 == 0 { v + 1 } else { v + 65535 }); tarda = 8; },
+            4 => { let v = dame(mut g, y); let r = (v + 1) & 255; guarda(mut g, y, r); g.fz = cero(r); g.fn_ = 0; g.fh = if v & 15 == 15 { 1 } else { 0 }; if y == 6 { tarda = 12; } },
+            5 => { let v = dame(mut g, y); let r = (v + 255) & 255; guarda(mut g, y, r); g.fz = cero(r); g.fn_ = 1; g.fh = if v & 15 == 0 { 1 } else { 0 }; if y == 6 { tarda = 12; } },
+            6 => { let v = coge(mut g); guarda(mut g, y, v); tarda = if y == 6 { 12 } else { 8 }; },
+            _ => {
+                if y < 4 { let a = g.a; g.a = gira(mut g, y, a); g.fz = 0; }
+                if y == 4 {
+                    // Arregla A después de una cuenta decimal.
+                    let mut v = g.a;
+                    if g.fn_ == 0 {
+                        let alto = g.fc == 1 or v > 153;
+                        if g.fh == 1 or v & 15 > 9 { v += 6; }
+                        if alto { v += 96; g.fc = 1; }
+                    } else {
+                        if g.fh == 1 { v += 250; }
+                        if g.fc == 1 { v += 160; }
+                    }
+                    g.a = v & 255;
+                    g.fz = cero(v);
+                    g.fh = 0;
+                }
+                if y == 5 { g.a = g.a ^ 255; g.fn_ = 1; g.fh = 1; }
+                if y == 6 { g.fc = 1; g.fn_ = 0; g.fh = 0; }
+                if y == 7 { g.fc = g.fc ^ 1; g.fn_ = 0; g.fh = 0; }
+            },
+        }
+        g.t += tarda;
+        return ();
+    }
+    match z {
+        0 => {
+            if y < 4 { tarda = 8; if condicion(ref g, y) { g.pc = saca(mut g); tarda = 20; } }
+            if y == 4 { let d = 65280 + coge(mut g); let a = g.a; escribe(mut g, d, a); tarda = 12; }
+            if y == 5 { g.sp = desplaza(mut g); tarda = 16; }
+            if y == 6 { let d = 65280 + coge(mut g); g.a = lee(mut g, d); tarda = 12; }
+            if y == 7 { let v = desplaza(mut g); pon_pareja(mut g, 2, v); tarda = 12; }
+        },
+        1 => {
+            tarda = 12;
+            if y & 1 == 0 {
+                let v = saca(mut g);
+                if y == 6 { g.a = v >> 8; g.fz = v >> 7 & 1; g.fn_ = v >> 6 & 1; g.fh = v >> 5 & 1; g.fc = v >> 4 & 1; } else { pon_pareja(mut g, y >> 1, v); }
+            }
+            if y == 1 or y == 3 { g.pc = saca(mut g); tarda = 16; }
+            if y == 5 { g.pc = pareja(ref g, 2); tarda = 4; }
+            if y == 7 { g.sp = pareja(ref g, 2); tarda = 8; }
+        },
+        2 => {
+            if y < 4 { let d = coge16(mut g); tarda = 12; if condicion(ref g, y) { g.pc = d; tarda = 16; } }
+            if y == 4 { let d = 65280 + g.c; let a = g.a; escribe(mut g, d, a); tarda = 8; }
+            if y == 5 { let d = coge16(mut g); let a = g.a; escribe(mut g, d, a); tarda = 16; }
+            if y == 6 { let d = 65280 + g.c; g.a = lee(mut g, d); tarda = 8; }
+            if y == 7 { let d = coge16(mut g); g.a = lee(mut g, d); tarda = 16; }
+        },
+        3 => {
+            if y == 0 { g.pc = coge16(mut g); tarda = 16; }
+            if y == 1 {
+                let q = coge(mut g);
+                let i = q & 7;
+                let k = (q >> 3) & 7;
+                let v = dame(mut g, i);
+                match q >> 6 {
+                    0 => { let r = gira(mut g, k, v); guarda(mut g, i, r); },
+                    1 => { g.fz = (v >> k & 1) ^ 1; g.fn_ = 0; g.fh = 1; },
+                    2 => { guarda(mut g, i, v & (255 - (1 << k))); },
+                    _ => { guarda(mut g, i, v | (1 << k)); },
+                }
+                tarda = if i == 6 { 16 } else { 8 };
+            }
+            if y > 1 and y < 6 { g.colgado = true; }
+        },
+        4 => { if y < 4 { let d = coge16(mut g); tarda = 12; if condicion(ref g, y) { let p = g.pc; mete(mut g, p); g.pc = d; tarda = 24; } } else { g.colgado = true; } },
+        5 => {
+            if y & 1 == 0 {
+                let v = if y == 6 { g.a << 8 | g.fz << 7 | g.fn_ << 6 | g.fh << 5 | g.fc << 4 } else { pareja(ref g, y >> 1) };
+                mete(mut g, v);
+                tarda = 16;
+            } else { if y == 1 { let d = coge16(mut g); let p = g.pc; mete(mut g, p); g.pc = d; tarda = 24; } else { g.colgado = true; } }
+        },
+        6 => { let v = coge(mut g); cuenta(mut g, y, v); tarda = 8; },
+        _ => { let p = g.pc; mete(mut g, p); g.pc = y * 8; tarda = 16; },
+    }
+    g.t += tarda;
+}

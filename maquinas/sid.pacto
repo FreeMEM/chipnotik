@@ -193,13 +193,31 @@ fn onda(s: ref Sid, i: U64, c: U32, base: U64) -> U32 {
 }
 
 /// Lo que tarda la envolvente en dar un paso, para cada velocidad.
-fn mueve_env(s: mut Sid, i: U64, base: U64) {
-    let tarda: Array[U32, 16] = [9, 32, 63, 95, 149, 220, 267, 313, 392, 977, 1954, 3126, 3907, 11720, 19532, 31251];
+/// Los ciclos que tarda cada paso del volumen de una voz.
+fn tarda(s: ref Sid, i: U64, base: U64) -> U32 {
+    let cada: Array[U32, 16] = [9, 32, 63, 95, 149, 220, 267, 313, 392, 977, 1954, 3126, 3907, 11720, 19532, 31251];
     let f = s.fase[i];
     let v = if f == 0 { s.r[base + 5] >> 4 } else { if f == 1 { s.r[base + 5] & 15 } else { s.r[base + 6] & 15 } };
+    cada[v & 15]
+}
+
+/// Mueve el volumen de una voz `pasan` ciclos de golpe, de paso en paso.
+fn salta_env(s: mut Sid, i: U64, base: U64, pasan: U64) {
+    let mut quedan = pasan;
+    while quedan > 0 {
+        let falta: U64 = ((tarda(ref s, i, base) + 32767 - s.reloj_env[i]) & 32767) + 1;
+        if quedan < falta { s.reloj_env[i] = (s.reloj_env[i] + quedan) & 32767; return (); }
+        s.reloj_env[i] = (s.reloj_env[i] + falta - 1) & 32767;
+        mueve_env(mut s, i, base);
+        quedan -= falta;
+    }
+}
+
+fn mueve_env(s: mut Sid, i: U64, base: U64) {
+    let f = s.fase[i];
     // El contador es de 15 bits: si se le pasa el momento, tiene que dar la vuelta entera.
     s.reloj_env[i] = (s.reloj_env[i] + 1) & 32767;
-    if s.reloj_env[i] != tarda[v & 15] { return (); }
+    if s.reloj_env[i] != tarda(ref s, i, base) { return (); }
     s.reloj_env[i] = 0;
     let e = s.env[i];
     if f == 0 {
@@ -223,7 +241,22 @@ fn mueve_env(s: mut Sid, i: U64, base: U64) {
 
 /// Avanza hasta el ciclo `hasta` y deja en `sale` los instantes que vayan saliendo.
 pub fn avanza(s: mut Sid, hasta: U64) {
-    if s.sordo { s.t = hasta; return (); }
+    if s.sordo {
+        // Sin sonido, las ondas y los volúmenes siguen su marcha: así al volver a oírse están donde deben.
+        if hasta > s.t {
+            let pasan = hasta - s.t;
+            for i in 0..3 {
+                let base = i * 7;
+                if s.r[base + 4] & 8 == 0 {
+                    let tono: U64 = s.r[base] | (s.r[base + 1] << 8);
+                    s.acu[i] = (s.acu[i] + tono * pasan) & 16777215;
+                }
+                salta_env(mut s, i, base, pasan);
+            }
+        }
+        s.t = hasta;
+        return ();
+    }
     let cero: F32 = if s.es_8580 { 2048.0 } else { 896.0 };
     let continua: F32 = if s.es_8580 { 0.0 } else { 0.5 };
     let mezclador: F32 = if s.es_8580 { 0.3 } else { -0.0556 };

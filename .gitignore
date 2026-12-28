@@ -2,3 +2,5 @@
 /a_wav
 /salida/
 *.db
+/empaquetar/pkg/
+/empaquetar/*.pkg.tar.zst

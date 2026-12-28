@@ -1,0 +1,38 @@
+module pruebas.salta level 1
+
+use musica.fichero
+use musica.tocador
+
+// Saltar dentro de una canción llega al mismo sitio que tocarla entera: compara la fuerza de cada décima de segundo tras el
+// salto. Lee el nombre de un fichero (dentro de --root) y el segundo al que saltar.
+
+fn main(c: Key[Console], disco: Key[FsRead]) -> Result[(), Text] effects { par, extern, console.print, console.read, fs.read, alloc } {
+    let nombre = c.read_line().unwrap_or("");
+    let seg: U64 = c.read_line().unwrap_or("60").parse_int().unwrap_or(60);
+    let de = match fichero.lee(ref disco, ref nombre) { Ok(d) => d, Err(e) => { return Err(e.to_text()); }, };
+    let dd = match fichero.lee(ref disco, ref nombre) { Ok(d) => d, Err(e) => { return Err(e.to_text()); }, };
+    let Some(x) = tocador.nuevo(de, 0, 0, 48000) else { return Err("no la conozco"); };
+    let Some(y) = tocador.nuevo(dd, 0, 0, 48000) else { return Err("no la conozco"); };
+    let mut a = x;
+    let mut b = y;
+    for _k in 0..seg * 10 { let mut m: List[I16] = []; tocador.toca(mut a, mut m, 4800); }
+    tocador.salta(mut b, seg * 48000);
+    while not tocador.camina(mut b) {}
+    let mut lejos: F64 = 0.0;
+    let mut total: F64 = 0.0;
+    for _k in 0..50 {
+        let mut m: List[I16] = [];
+        let mut n: List[I16] = [];
+        tocador.toca(mut a, mut m, 4800);
+        tocador.toca(mut b, mut n, 4800);
+        let mut p: F64 = 0.0;
+        let mut q: F64 = 0.0;
+        for v in m { let w: I64 = v; p += (w * w).to_f64(); }
+        for v in n { let w: I64 = v; q += (w * w).to_f64(); }
+        let d = p.sqrt() - q.sqrt();
+        lejos += if d < 0.0 { 0.0 - d } else { d };
+        total += p.sqrt();
+    }
+    c.print(nombre + ": se aparta " + (lejos * 100.0 / total).to_text() + " %");
+    Ok(())
+}

@@ -1,0 +1,362 @@
+module maquinas.spu level 1
+
+use comun.mates
+use maquinas.oida
+use maquinas.oida.{Oida}
+
+// El sonido de la PlayStation: veinticuatro voces de muestras comprimidas a cuatro bits, cada una con su envolvente, y un eco. Hace 44100
+// instantes por segundo. Hecho con los documentos de Martin Korth (psx-spx). La curva con la que une las muestras se calcula: es la misma
+// fórmula que la de la Super Nintendo con el corte en 2,048, que da el mismo centro que la de verdad, pero no se ha cotejado número a número.
+
+type Voz {
+    /// Los 28 instantes del trozo que suena, detrás de los tres últimos del anterior.
+    d: Array[I32, 32],
+    pos: U32,
+    a1: I32, a2: I32,
+    /// Dónde está el trozo siguiente y dónde se vuelve, en palabras de dos bytes.
+    sitio: U32,
+    vuelve: U32,
+    acaba: U32,
+    /// Lo que hace la envolvente: 0 callada, 1 sube, 2 baja, 3 aguanta, 4 se va.
+    fase: U32,
+    nivel: I32,
+    espera: U32,
+    /// El volumen de cada lado, y lo que falta para que cambie si va solo.
+    vol: Array[I32, 2],
+    pausa: Array[U32, 2],
+    sale: I32,
+}
+
+pub type Spu {
+    reg: List[U32],
+    ram: List[U16],
+    voces: List[Voz],
+    curva: List[I32],
+    /// Por dónde se meten datos.
+    entra: U32,
+    ruido: I32, cuenta_ruido: I32,
+    /// El eco: por dónde va, y lo último que ha dado.
+    eco: U32, par: Bool,
+    mete: Array[I32, 2],
+    da: Array[I32, 2], daba: Array[I32, 2],
+    avisa: Bool,
+    sordo: Bool,
+    izq: I32, der: I32,
+}
+
+fn curva() -> List[I32] effects { alloc } {
+    let mut t: List[F64] = [];
+    for _i in 0..512 { t.push(0.0); }
+    let pi = 3.141592653589793;
+    for i in 0..512 {
+        let k = i.to_f64() + 0.5;
+        let s = mates.seno(pi * k * 2.048 / 1024.0);
+        let a = (mates.coseno(pi * k * 2.0 / 1023.0) - 1.0) * 0.5;
+        let b = (mates.coseno(pi * k * 4.0 / 1023.0) - 1.0) * 0.08;
+        t[511 - i] = s * (a + b + 1.0) / k;
+    }
+    let mut r: List[I32] = [];
+    for _i in 0..512 { r.push(0); }
+    for i in 0..128 {
+        let e = 32640.0 / (t[i] + t[i + 256] + t[511 - i] + t[255 - i]);
+        for k in [i, i + 256, 511 - i, 255 - i] { r[k] = (t[k] * e + 0.5).to_i64(); }
+    }
+    r
+}
+
+/// Un chip callado.
+pub fn nueva() -> Spu effects { alloc } {
+    let mut reg: List[U32] = [];
+    for _i in 0..256 { reg.push(0); }
+    let mut ram: List[U16] = [];
+    for _i in 0..262144 { ram.push(0); }
+    let mut voces: List[Voz] = [];
+    for _i in 0..24 { voces.push(Voz { d: Array.fill(0), pos: 0, a1: 0, a2: 0, sitio: 0, vuelve: 0, acaba: 0, fase: 0, nivel: 0, espera: 0, vol: [0, 0], pausa: [0, 0], sale: 0 }); }
+    Spu { reg: reg, ram: ram, voces: voces, curva: curva(), entra: 0, ruido: 1, cuenta_ruido: 0, eco: 0, par: false, mete: [0, 0], da: [0, 0], daba: [0, 0], avisa: false, sordo: false, izq: 0, der: 0 }
+}
+
+fn con_signo(v: U32) -> I32 { let x: I32 = v & 65535; if x > 32767 { x - 65536 } else { x } }
+fn recorta(x: I32) -> I32 { if x > 32767 { 32767 } else { if x < -32768 { -32768 } else { x } } }
+fn hay(s: ref Spu, r: U64, v: U64) -> Bool requires r + v / 16 < 256 "hay 256 registros" { (s.reg[r + v / 16] >> (v & 15)) & 1 == 1 }
+
+fn mira(s: mut Spu, a: U32, n: U32) {
+    if s.reg[213] & 64 == 0 { return (); }
+    let q = (s.reg[210] * 4) & 262143;
+    if q >= a and q < a + n { s.avisa = true; }
+}
+
+/// Mete dos bytes en su memoria, uno detrás de otro.
+pub fn mete(s: mut Spu, v: U32) {
+    let a = s.entra & 262143;
+    s.ram[a] = v & 65535;
+    mira(mut s, a, 1);
+    s.entra = (a + 1) & 262143;
+}
+
+/// Saca dos bytes de su memoria.
+pub fn saca(s: mut Spu) -> U32 {
+    let a = s.entra & 262143;
+    s.entra = (a + 1) & 262143;
+    s.ram[a]
+}
+
+/// Lee un registro; `r` es su número, de dos en dos bytes.
+pub fn lee(s: ref Spu, r: U32) -> U32 {
+    if r < 192 {
+        let v: U64 = r >> 3;
+        if r & 7 == 6 { return s.voces[v % 24].nivel & 65535; }
+        if r & 7 == 7 { return (s.voces[v % 24].vuelve >> 2) & 65535; }
+    }
+    // El estado repite los mandos.
+    if r == 215 { return s.reg[213] & 63 | (if s.avisa { 64 } else { 0 }); }
+    if r < 256 { s.reg[r] } else { 0 }
+}
+
+/// Escribe un registro.
+pub fn pon(s: mut Spu, r: U32, x: U32) {
+    if r >= 256 { return (); }
+    let v = x & 65535;
+    if r < 192 {
+        s.reg[r] = v;
+        let k: U64 = r >> 3;
+        if k > 23 { return (); }
+        let q = r & 7;
+        if q < 2 { if v & 32768 == 0 { s.voces[k].vol[q] = con_signo(v << 1); } s.voces[k].pausa[q] = 0; }
+        if q == 6 { s.voces[k].nivel = v & 32767; }
+        if q == 7 { s.voces[k].vuelve = v * 4; }
+        return ();
+    }
+    if r == 196 or r == 197 {
+        let de: U64 = (r - 196) * 16;
+        for i in 0..16 { if (v >> i) & 1 == 1 and de + i < 24 { empieza(mut s, de + i); } }
+        return ();
+    }
+    if r == 198 or r == 199 {
+        let de: U64 = (r - 198) * 16;
+        for i in 0..16 { if (v >> i) & 1 == 1 and de + i < 24 and s.voces[de + i].fase > 0 { s.voces[de + i].fase = 4; s.voces[de + i].espera = 0; } }
+        return ();
+    }
+    if r == 212 { mete(mut s, v); return (); }
+    if r == 206 or r == 207 or r == 215 { return (); }
+    s.reg[r] = v;
+    if r == 211 { s.entra = v * 4; }
+    if r == 209 { s.eco = v * 4; }
+    if r == 213 and v & 64 == 0 { s.avisa = false; }
+}
+
+fn empieza(s: mut Spu, k: U64) requires k < 24 "hay 24 voces" {
+    let de = s.reg[k * 8 + 3] * 4;
+    s.voces[k].sitio = de;
+    s.voces[k].vuelve = de;
+    s.voces[k].fase = 1;
+    s.voces[k].nivel = 0;
+    s.voces[k].espera = 0;
+    s.voces[k].a1 = 0;
+    s.voces[k].a2 = 0;
+    s.voces[k].acaba = 0;
+    for i in 0..31 { s.voces[k].d[i] = 0; }
+    // El primer trozo se lee al llegar al final de este, que está vacío.
+    s.voces[k].pos = 114688;
+    let j: U64 = 206 + k / 16;
+    if j < 256 { s.reg[j] = s.reg[j] & (65535 ^ (1 << (k & 15))); }
+}
+
+/// Lee los 28 instantes siguientes de una voz.
+fn descifra(s: mut Spu, k: U64) requires k < 24 "hay 24 voces" {
+    for i in 0..3 { s.voces[k].d[i] = s.voces[k].d[i + 28]; }
+    if s.voces[k].acaba & 1 == 1 {
+        let j: U64 = 206 + k / 16;
+        if j < 256 { s.reg[j] = s.reg[j] | 1 << (k & 15); }
+        s.voces[k].sitio = s.voces[k].vuelve;
+        if s.voces[k].acaba & 2 == 0 and not hay(ref s, 202, k) { s.voces[k].fase = 0; s.voces[k].nivel = 0; }
+    }
+    let a = s.voces[k].sitio & 262143;
+    mira(mut s, a, 8);
+    let cabeza: U32 = s.ram[a];
+    let marcas = cabeza >> 8;
+    if marcas & 4 != 0 { s.voces[k].vuelve = a; }
+    s.voces[k].acaba = marcas & 3;
+    let corre: I32 = if cabeza & 15 > 12 { 9 } else { cabeza & 15 };
+    let filtro = if (cabeza >> 4) & 15 > 4 { 0 } else { (cabeza >> 4) & 15 };
+    let f0: Array[I32, 5] = [0, 60, 115, 98, 122];
+    let f1: Array[I32, 5] = [0, 0, -52, -55, -60];
+    let p = f0[filtro % 5];
+    let q = f1[filtro % 5];
+    let mut a1 = s.voces[k].a1;
+    let mut a2 = s.voces[k].a2;
+    for i in 0..28 {
+        let w: U32 = s.ram[(a + 1 + i / 4) & 262143];
+        let n = (w >> ((i & 3) * 4)) & 15;
+        let x = con_signo(n << 12) >> corre;
+        let y = recorta(x + ((a1 * p + a2 * q + 32) >> 6));
+        s.voces[k].d[i + 3] = y;
+        a2 = a1;
+        a1 = y;
+    }
+    s.voces[k].a1 = a1;
+    s.voces[k].a2 = a2;
+    s.voces[k].sitio = (a + 8) & 262143;
+}
+
+/// Un paso de una envolvente: el nivel nuevo y lo que hay que esperar.
+fn escalon(nivel: I32, corre: U32, paso: U32, baja: Bool, curva: Bool) -> Array[I32, 2] {
+    let mut espera: I32 = if corre > 11 { 1 << (corre - 11) } else { 1 };
+    let p: I32 = paso & 3;
+    let mut x: I32 = if baja { p - 8 } else { 7 - p };
+    if corre < 11 { x = x * (1 << (11 - corre)); }
+    if curva and not baja and nivel > 24576 { espera = espera * 4; }
+    if curva and baja { x = (x * nivel) >> 15; }
+    let y = nivel + x;
+    let r: Array[I32, 2] = [if y > 32767 { 32767 } else { if y < 0 { 0 } else { y } }, espera];
+    r
+}
+
+fn envuelve(s: mut Spu, k: U64) requires k < 24 "hay 24 voces" {
+    if s.voces[k].espera > 1 { s.voces[k].espera -= 1; return (); }
+    let bajo = s.reg[k * 8 + 4];
+    let alto = s.reg[k * 8 + 5];
+    let nivel = s.voces[k].nivel;
+    let f = s.voces[k].fase;
+    let mut r: Array[I32, 2] = [nivel, 1];
+    if f == 1 {
+        if (bajo >> 8) & 127 < 127 { r = escalon(nivel, (bajo >> 10) & 31, (bajo >> 8) & 3, false, bajo & 32768 != 0); }
+        if r[0] == 32767 { s.voces[k].fase = 2; }
+    }
+    if f == 2 {
+        r = escalon(nivel, (bajo >> 4) & 15, 0, true, true);
+        let tope: I32 = ((bajo & 15) + 1) * 2048;
+        if r[0] <= tope { s.voces[k].fase = 3; }
+    }
+    if f == 3 and (alto >> 6) & 127 < 127 { r = escalon(nivel, (alto >> 8) & 31, (alto >> 6) & 3, alto & 16384 != 0, alto & 32768 != 0); }
+    if f == 4 {
+        r = escalon(nivel, alto & 31, 0, true, alto & 32 != 0);
+        if r[0] == 0 { s.voces[k].fase = 0; }
+    }
+    s.voces[k].nivel = r[0];
+    s.voces[k].espera = r[1];
+}
+
+/// Un volumen que sube o baja solo.
+fn resbala(s: mut Spu, k: U64, q: U64) requires k < 24 and q < 2 "hay 24 voces de dos lados" {
+    let m = s.reg[k * 8 + q];
+    if m & 32768 == 0 { return (); }
+    if s.voces[k].pausa[q] > 1 { s.voces[k].pausa[q] -= 1; return (); }
+    let v = s.voces[k].vol[q];
+    let al_reves = m & 4096 != 0;
+    let r = escalon(if v < 0 { 0 - v } else { v }, (m >> 2) & 31, m & 3, m & 8192 != 0, m & 16384 != 0);
+    s.voces[k].vol[q] = if al_reves { 0 - r[0] } else { r[0] };
+    s.voces[k].pausa[q] = r[1];
+}
+
+fn ruge(s: mut Spu) {
+    let m = s.reg[213] >> 8;
+    let paso: I32 = (m & 3) + 4;
+    let r = s.ruido;
+    let bit = ((r >> 15) ^ (r >> 12) ^ (r >> 11) ^ (r >> 10) ^ 1) & 1;
+    let recarga: I32 = 131072 >> ((m >> 2) & 15);
+    s.cuenta_ruido -= paso;
+    if s.cuenta_ruido < 0 { s.ruido = (r * 2 + bit) & 65535; s.cuenta_ruido += recarga; }
+    if s.cuenta_ruido < 0 { s.cuenta_ruido += recarga; }
+    if s.cuenta_ruido < 0 { s.cuenta_ruido = 0; }
+}
+
+// ---- El eco ----
+
+fn sitio(s: ref Spu, d: U32) -> U32 {
+    let base = s.reg[209] * 4;
+    let largo = 262144 - base;
+    let a = s.eco + d % largo;
+    if a >= 262144 { a - largo } else { a }
+}
+fn oye(s: ref Spu, r: U64) -> I32 requires r < 256 "hay 256 registros" { let a = sitio(ref s, s.reg[r] * 4); con_signo(s.ram[a & 262143]) }
+fn oye_antes(s: ref Spu, r: U64, menos: U32) -> I32 requires r < 256 "hay 256 registros" {
+    let d = (s.reg[r] * 4 + 524288 - menos % 524288) % 262144;
+    let a = sitio(ref s, d);
+    con_signo(s.ram[a & 262143])
+}
+fn deja(s: mut Spu, r: U64, x: I32) requires r < 256 "hay 256 registros" { if s.reg[213] & 128 != 0 { let a = sitio(ref s, s.reg[r] * 4); s.ram[a & 262143] = recorta(x) & 65535; } }
+fn por(s: ref Spu, r: U64, x: I32) -> I32 requires r < 256 "hay 256 registros" { (con_signo(s.reg[r]) * recorta(x)) >> 15 }
+
+/// Una vuelta del eco, para un lado. Los registros van del 224 en adelante.
+fn resuena(s: mut Spu, q: U64) requires q < 2 "dos lados" {
+    let entra = por(ref s, 254 + q, s.mete[q]);
+    let mismo = oye_antes(ref s, 234 + q, 1);
+    let v = recorta(entra + por(ref s, 231, oye(ref s, 240 + q)) - mismo);
+    deja(mut s, 234 + q, por(ref s, 226, v) + mismo);
+    let otro = oye_antes(ref s, 242 + q, 1);
+    let w = recorta(entra + por(ref s, 231, oye(ref s, 249 - q)) - otro);
+    deja(mut s, 242 + q, por(ref s, 226, w) + otro);
+    let mut x = por(ref s, 227, oye(ref s, 236 + q)) + por(ref s, 228, oye(ref s, 238 + q)) + por(ref s, 229, oye(ref s, 244 + q)) + por(ref s, 230, oye(ref s, 246 + q));
+    let a = oye_antes(ref s, 250 + q, s.reg[224] * 4);
+    x = recorta(x - por(ref s, 232, a));
+    deja(mut s, 250 + q, x);
+    x = recorta(por(ref s, 232, x) + a);
+    let b = oye_antes(ref s, 252 + q, s.reg[225] * 4);
+    x = recorta(x - por(ref s, 233, b));
+    deja(mut s, 252 + q, x);
+    x = recorta(por(ref s, 233, x) + b);
+    s.daba[q] = s.da[q];
+    s.da[q] = por(ref s, 194 + q, x);
+}
+
+/// Hace un instante de sonido.
+pub fn corre(s: mut Spu) {
+    ruge(mut s);
+    let ruido = con_signo(s.ruido);
+    let mut izq: I32 = 0;
+    let mut der: I32 = 0;
+    let mut eco_i: I32 = 0;
+    let mut eco_d: I32 = 0;
+    let mut antes: I32 = 0;
+    for k in 0..24 {
+        if s.voces[k].fase > 0 {
+            let mut paso = s.reg[k * 8 + 2];
+            if k > 0 and hay(ref s, 200, k) { let p: I64 = paso; let o: I64 = antes; let x = (p * (o + 32768)) >> 15; paso = if x < 0 { 0 } else { if x > 65535 { 65535 } else { x } }; }
+            if paso > 16383 { paso = 16384; }
+            let mut pos = s.voces[k].pos + paso;
+            while pos >= 114688 { pos -= 114688; descifra(mut s, k); }
+            s.voces[k].pos = pos;
+            envuelve(mut s, k);
+            let mut x: I32 = 0;
+            if not s.sordo {
+                if hay(ref s, 202, k) { x = ruido; } else {
+                    let i: U64 = pos >> 12;
+                    let g: U64 = (pos >> 4) & 255;
+                    if i < 28 {
+                        x = (s.curva[255 - g] * s.voces[k].d[i] + s.curva[511 - g] * s.voces[k].d[i + 1] + s.curva[256 + g] * s.voces[k].d[i + 2] + s.curva[g] * s.voces[k].d[i + 3]) >> 15;
+                    }
+                }
+                x = (recorta(x) * s.voces[k].nivel) >> 15;
+                resbala(mut s, k, 0);
+                resbala(mut s, k, 1);
+                let a = (x * s.voces[k].vol[0]) >> 15;
+                let b = (x * s.voces[k].vol[1]) >> 15;
+                izq += a;
+                der += b;
+                if hay(ref s, 204, k) { eco_i += a; eco_d += b; }
+            }
+            antes = x;
+            s.voces[k].sale = x;
+        } else { antes = 0; s.voces[k].sale = 0; }
+    }
+    if s.sordo { return (); }
+    if not s.par { s.mete[0] = recorta(eco_i); s.mete[1] = recorta(eco_d); } else {
+        s.mete[0] = (s.mete[0] + recorta(eco_i)) >> 1;
+        s.mete[1] = (s.mete[1] + recorta(eco_d)) >> 1;
+        resuena(mut s, 0);
+        resuena(mut s, 1);
+        s.eco = if s.eco + 1 >= 262144 { s.reg[209] * 4 } else { s.eco + 1 };
+    }
+    s.par = not s.par;
+    let e = if s.par { (s.da[0] + s.daba[0]) >> 1 } else { s.da[0] };
+    let f = if s.par { (s.da[1] + s.daba[1]) >> 1 } else { s.da[1] };
+    let abierto = s.reg[213] & 49152 == 49152;
+    s.izq = if abierto { (recorta(izq + e) * con_signo(s.reg[192] << 1)) >> 15 } else { 0 };
+    s.der = if abierto { (recorta(der + f) * con_signo(s.reg[193] << 1)) >> 15 } else { 0 };
+}
+
+/// Lo que suena en una voz, para la partitura.
+pub fn escucha(s: ref Spu, k: U64) -> Oida requires k < 24 "hay 24 voces" { if s.voces[k].fase == 0 or s.voces[k].nivel < 200 { oida.nada() } else { oida.ruido((s.voces[k].nivel >> 9) & 63, 4, 0) } }
+
+/// La última muestra de una voz, de -1 a 1.
+pub fn traza(s: ref Spu, k: U64) -> F32 requires k < 24 "hay 24 voces" { s.voces[k].sale.to_f32() / 32768.0 }

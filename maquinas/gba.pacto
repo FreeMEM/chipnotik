@@ -1,0 +1,858 @@
+module maquinas.gba level 1
+
+use comun.mates
+use maquinas.gameboy
+use maquinas.gameboy.{Gameboy}
+
+// La Game Boy Advance, lo justo para que toque: su procesador ARM7 con las dos clases de órdenes, la memoria, los cuatro relojes, las
+// copias automáticas, los avisos de la pantalla, y el sonido, que son dos canales de muestras y los cuatro de la Game Boy. En vez de su
+// programa de fábrica, que tiene dueño, las llamadas se atienden aquí. Hecho con los documentos de GBATEK y del propio ARM.
+
+pub type Gba {
+    /// Los dieciséis registros; el 15 es lo que lee una orden cuando mira por dónde va.
+    r: Array[U32, 16],
+    pc: U32,
+    /// Los indicadores: negativo, cero, acarreo y desborde.
+    fn_: Bool, fz: Bool, fc: U32, fv: Bool,
+    thumb: Bool,
+    /// No deja interrumpir.
+    tapada: Bool,
+    modo: U32,
+    /// La pila y la vuelta de cada modo, y el estado que guardó.
+    bancos: Array[U32, 8],
+    guardados: Array[U32, 4],
+    /// El acarreo que sale de un desplazamiento.
+    sale_c: U32,
+    t: U64,
+    duerme: Bool,
+    /// Está dentro de una espera de las del sistema.
+    aguarda: Bool,
+    colgado: Bool,
+    /// La memoria va en palabras de cuatro bytes.
+    rom: List[U32], grande: List[U32], chica: List[U32], sistema: List[U32],
+    io: List[U8],
+    /// Los relojes: lo que ponen al dar la vuelta, sus mandos, cuándo la dan, y por dónde van si están parados.
+    recarga: Array[U32, 4], mando: Array[U32, 4], fin: Array[U64, 4], va: Array[U32, 4],
+    /// Las copias: de dónde, adónde y cuántas.
+    de: Array[U32, 4], a: Array[U32, 4], veces: Array[U32, 4],
+    linea: U32,
+    linea_fin: U64,
+    suceso: U64,
+    /// Las dos colas de muestras: lo que hay dentro, por dónde se lee y cuántas quedan.
+    cola: List[U32], lee: Array[U32, 2], hay: Array[U32, 2], nivel: Array[I32, 2],
+    psg: Gameboy,
+    ondas: List[U32],
+    sonado: U64, desde: U64, corte: F64, por: F64,
+    suma: Array[F32, 2],
+    izq: List[F32], der: List[F32], n: U64,
+    ve: Array[F32, 2],
+}
+
+fn ceros(n: U64) -> List[U32] effects { alloc } { let mut l: List[U32] = []; for _i in 0..n { l.push(0); } l }
+
+/// Una consola recién encendida, con el cartucho vacío.
+pub fn nueva(salida: U32) -> Gba effects { alloc } requires salida > 0 "instantes por segundo" {
+    let mut io: List[U8] = [];
+    for _i in 0..1024 { io.push(0); }
+    let mut izq: List[F32] = [];
+    let mut der: List[F32] = [];
+    for _i in 0..8192 { izq.push(0.0); der.push(0.0); }
+    let por = 16777216.0 / salida.to_f64();
+    let mut sistema = ceros(128);
+    // Atender una interrupción: guardar unos registros, saltar adonde diga el juego (3007FFC), y volver.
+    sistema[6] = 3912060943;
+    sistema[7] = 3818914561;
+    sistema[8] = 3801079808;
+    sistema[9] = 3843092484;
+    sistema[10] = 3904720911;
+    sistema[11] = 3797872644;
+    let mut g = Gba {
+        r: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 50364160, 0, 0], pc: 134217728, fn_: false, fz: false, fc: 0, fv: false, thumb: false, tapada: false, modo: 31,
+        bancos: [50364160, 0, 50364320, 0, 50364384, 0, 50364160, 0], guardados: [0, 0, 0, 0], sale_c: 0, t: 0, duerme: false, aguarda: false, colgado: false,
+        rom: [], grande: ceros(65536), chica: ceros(8192), sistema: sistema, io: io, recarga: [0, 0, 0, 0], mando: [0, 0, 0, 0], fin: [0, 0, 0, 0], va: [0, 0, 0, 0],
+        de: [0, 0, 0, 0], a: [0, 0, 0, 0], veces: [0, 0, 0, 0], linea: 0, linea_fin: 1232, suceso: 1232, cola: ceros(64), lee: [0, 0], hay: [0, 0], nivel: [0, 0],
+        psg: gameboy.nueva(salida), ondas: ceros(32), sonado: 0, desde: 0, corte: por, por: por, suma: [0.0, 0.0], izq: izq, der: der, n: 0, ve: [0.0, 0.0],
+    };
+    // El sonido viene encendido de fábrica, y el centro de la salida, a la mitad.
+    gameboy.pon(mut g.psg, 22, 128);
+    g.io[132] = 128;
+    g.io[137] = 2;
+    g
+}
+
+// ---- La memoria ----
+
+/// Lee una palabra. La dirección se redondea.
+pub fn lee32(g: mut Gba, a: U32) -> U32 {
+    let z = a >> 24;
+    if z == 3 { return g.chica[(a & 32767) >> 2]; }
+    if z >= 8 and z < 14 { let k: U64 = (a & 33554431) >> 2; return if k < g.rom.len() { g.rom[k] } else { 0 }; }
+    if z == 2 { return g.grande[(a & 262143) >> 2]; }
+    if z == 4 { if a & 16777215 >= 1024 { return 0; } let b = a & 1020; return lee_io(mut g, b) | lee_io(mut g, b + 2) << 16; }
+    if z == 0 and a < 512 { return g.sistema[a >> 2]; }
+    0
+}
+fn lee16(g: mut Gba, a: U32) -> U32 {
+    if a >> 24 == 4 { return if a & 16777215 >= 1024 { 0 } else { lee_io(mut g, a & 1022) }; }
+    (lee32(mut g, a) >> ((a & 2) * 8)) & 65535
+}
+fn lee8(g: mut Gba, a: U32) -> U32 {
+    if a >> 24 == 4 { return if a & 16777215 >= 1024 { 0 } else { (lee_io(mut g, a & 1022) >> ((a & 1) * 8)) & 255 }; }
+    (lee32(mut g, a) >> ((a & 3) * 8)) & 255
+}
+
+/// Escribe `ancho` bytes (1, 2 o 4).
+pub fn pon(g: mut Gba, a: U32, v: U32, ancho: U32) {
+    let z = a >> 24;
+    if z == 4 { if a & 16777215 < 1024 { pon_io(mut g, a & (1024 - ancho), v, ancho); } return (); }
+    if z != 2 and z != 3 { return (); }
+    if ancho == 4 { if z == 3 { g.chica[(a & 32767) >> 2] = v; } else { g.grande[(a & 262143) >> 2] = v; } return (); }
+    let corre = if ancho == 2 { (a & 2) * 8 } else { (a & 3) * 8 };
+    let tapa: U32 = if ancho == 2 { 65535 } else { 255 };
+    let q = tapa << corre;
+    let x = (v & tapa) << corre;
+    if z == 3 { let k = (a & 32767) >> 2; g.chica[k] = g.chica[k] & (4294967295 ^ q) | x; } else { let k = (a & 262143) >> 2; g.grande[k] = g.grande[k] & (4294967295 ^ q) | x; }
+}
+
+fn io16(g: ref Gba, a: U32) -> U32 requires a < 1023 "hay 1024 bytes" { let b: U32 = g.io[a + 1]; b << 8 | g.io[a] }
+fn pon_io16(g: mut Gba, a: U32, v: U32) requires a < 1023 "hay 1024 bytes" { g.io[a] = v & 255; g.io[a + 1] = (v >> 8) & 255; }
+
+fn lee_io(g: mut Gba, a: U32) -> U32 {
+    if a >= 1023 { return 0; }
+    if a == 4 {
+        let dentro = if g.linea >= 160 and g.linea < 227 { 1 } else { 0 };
+        let fuera = if g.linea_fin - g.t < 226 { 2 } else { 0 };
+        return io16(ref g, 4) & 65528 | dentro | fuera | (if g.linea == io16(ref g, 4) >> 8 { 4 } else { 0 });
+    }
+    if a == 6 { return g.linea; }
+    if a >= 256 and a < 272 { let k = (a - 256) >> 2; return if a & 2 == 0 { cuenta(ref g, k) } else { g.mando[k] }; }
+    if a == 304 { return 1023; }
+    if a == 132 { let t = g.t; suena(mut g, t); let mut v = io16(ref g, 132) & 128; for i in 0..4 { let j: U32 = i; if g.psg.canales[i].suena { v = v | 1 << j; } } return v; }
+    io16(ref g, a)
+}
+
+fn cada(mando: U32) -> U64 { let c: Array[U64, 4] = [1, 64, 256, 1024]; c[mando & 3] }
+
+/// Por dónde va un reloj.
+fn cuenta(g: ref Gba, k: U64) -> U32 requires k < 4 "hay cuatro relojes" {
+    if g.mando[k] & 132 != 128 { return g.va[k]; }
+    if g.fin[k] <= g.t { return g.recarga[k]; }
+    let faltan = (g.fin[k] - g.t + cada(g.mando[k]) - 1) / cada(g.mando[k]);
+    if faltan > 65536 { 0 } else { (65536 - faltan) & 65535 }
+}
+
+/// Mira cuándo llega lo próximo.
+fn siguiente(g: mut Gba) {
+    let mut s = g.linea_fin;
+    for k in 0..4 { if g.mando[k] & 132 == 128 and g.fin[k] < s { s = g.fin[k]; } }
+    g.suceso = s;
+}
+
+fn pon_io(g: mut Gba, a: U32, v: U32, ancho: U32) {
+    if a >= 160 and a < 168 {
+        let t = g.t;
+        suena(mut g, t);
+        let q: U64 = (a - 160) >> 2;
+        for i in 0..ancho { if g.hay[q] < 32 { g.cola[q * 32 + ((g.lee[q] + g.hay[q]) & 31)] = (v >> (i * 8)) & 255; g.hay[q] += 1; } }
+        return ();
+    }
+    if a >= 96 and a < 160 { for i in 0..ancho { sonido(mut g, a + i, (v >> (i * 8)) & 255); } return (); }
+    for i in 0..ancho {
+        let b = a + i;
+        let x = (v >> (i * 8)) & 255;
+        // Los avisos se dan por atendidos escribiendo un uno.
+        if b == 514 or b == 515 { let antes: U32 = g.io[b]; g.io[b] = antes & (255 ^ x); } else {
+            let antes: U32 = if b < 1024 { g.io[b] } else { 0 };
+            if b < 1024 { g.io[b] = x; }
+            if b == 769 and x & 128 == 0 { g.duerme = true; }
+            if b >= 176 and b < 224 and (b - 176) % 12 == 11 { copia_nueva(mut g, (b - 176) / 12, antes); }
+        }
+    }
+    if a >= 256 and a < 272 { for k in 0..4 { reloj(mut g, k); } }
+}
+
+/// Un reloj cuyos mandos pueden haber cambiado.
+fn reloj(g: mut Gba, k: U64) requires k < 4 "hay cuatro relojes" {
+    let b: U32 = 256 + k * 4;
+    g.recarga[k] = io16(ref g, b);
+    let nuevo = io16(ref g, b + 2) & 199;
+    let viejo = g.mando[k];
+    if nuevo == viejo { return (); }
+    let va = cuenta(ref g, k);
+    g.va[k] = if viejo & 128 == 0 { g.recarga[k] } else { va };
+    g.mando[k] = nuevo;
+    if nuevo & 132 == 128 { let faltan: U64 = 65536 - g.va[k]; g.fin[k] = g.t + faltan * cada(nuevo); }
+    siguiente(mut g);
+}
+
+fn avisa(g: mut Gba, cual: U32) { let v = io16(ref g, 514) | 1 << cual; pon_io16(mut g, 514, v); }
+
+fn copia_nueva(g: mut Gba, k: U64, antes: U32) {
+    if k > 3 { return (); }
+    let b: U32 = 176 + k * 12;
+    if g.io[b + 11] & 128 == 0 or antes & 128 != 0 { return (); }
+    g.de[k] = io16(ref g, b) | io16(ref g, b + 2) << 16;
+    g.a[k] = io16(ref g, b + 4) | io16(ref g, b + 6) << 16;
+    g.veces[k] = io16(ref g, b + 8);
+    if io16(ref g, b + 10) >> 12 & 3 == 0 { copia(mut g, k, false); }
+}
+
+/// Hace una copia. Las del sonido son de cuatro palabras, siempre al mismo sitio.
+fn copia(g: mut Gba, k: U64, de_sonido: Bool) requires k < 4 "hay cuatro copias" {
+    let b: U32 = 176 + k * 12;
+    let m = io16(ref g, b + 10);
+    let ancho: U32 = if de_sonido or m & 1024 != 0 { 4 } else { 2 };
+    let tope: U32 = if k == 3 { 65536 } else { 16384 };
+    let n = if de_sonido { 4 } else { if g.veces[k] & (tope - 1) == 0 { tope } else { g.veces[k] & (tope - 1) } };
+    let baja_a = m >> 5 & 3;
+    let baja_de = m >> 7 & 3;
+    let mut s = g.de[k];
+    let mut d = g.a[k];
+    for _i in 0..n {
+        let v = if ancho == 4 { lee32(mut g, s) } else { lee16(mut g, s) };
+        pon(mut g, d, v, ancho);
+        if baja_de == 0 { s = s +% ancho; }
+        if baja_de == 1 { s = s -% ancho; }
+        if not de_sonido { if baja_a == 0 or baja_a == 3 { d = d +% ancho; } if baja_a == 1 { d = d -% ancho; } }
+    }
+    let gasta: U64 = n * 2;
+    g.t += gasta;
+    g.de[k] = s;
+    g.a[k] = if baja_a == 3 and not de_sonido { io16(ref g, b + 4) | io16(ref g, b + 6) << 16 } else { d };
+    if m & 16384 != 0 { let j: U32 = k; avisa(mut g, 8 + j); }
+    if m & 512 == 0 or m >> 12 & 3 == 0 { g.io[b + 11] = g.io[b + 11] & 127; } else { g.veces[k] = io16(ref g, b + 8); }
+}
+
+/// Las copias que esperaban a la pantalla.
+fn copian(g: mut Gba, cuando: U32) { for k in 0..4 { let m = io16(ref g, 186 + k * 12); if m & 32768 != 0 and m >> 12 & 3 == cuando { copia(mut g, k, false); } } }
+
+/// Un reloj ha dado la vuelta.
+fn vuelta(g: mut Gba, k: U64) requires k < 4 "hay cuatro relojes" {
+    let j: U32 = k;
+    if g.mando[k] & 64 != 0 { avisa(mut g, 3 + j); }
+    let h: U32 = g.io[131];
+    for q in 0..2 {
+        let cual = if q == 0 { h >> 2 & 1 } else { h >> 6 & 1 };
+        if cual == j {
+            let t = g.t;
+            suena(mut g, t);
+            if g.hay[q] > 0 {
+                let x: I32 = g.cola[q * 32 + (g.lee[q] & 31)];
+                g.nivel[q] = if x > 127 { x - 256 } else { x };
+                g.lee[q] = (g.lee[q] + 1) & 31;
+                g.hay[q] -= 1;
+            }
+            if g.hay[q] <= 16 {
+                for c in 1..3 {
+                    let b: U32 = 176 + c * 12;
+                    let m = io16(ref g, b + 10);
+                    if m & 32768 != 0 and m >> 12 & 3 == 3 and g.a[c] & 255 == 160 + q * 4 { copia(mut g, c, true); }
+                }
+            }
+        }
+    }
+    if k < 3 and g.mando[k + 1] & 132 == 132 {
+        if g.va[k + 1] == 65535 { g.va[k + 1] = g.recarga[k + 1]; vuelta(mut g, k + 1); } else { g.va[k + 1] += 1; }
+    }
+}
+
+/// Atiende lo que ya haya llegado.
+fn sucede(g: mut Gba) {
+    for k in 0..4 {
+        while g.mando[k] & 132 == 128 and g.fin[k] <= g.t {
+            let largo: U64 = 65536 - g.recarga[k];
+            g.fin[k] += largo * cada(g.mando[k]);
+            vuelta(mut g, k);
+        }
+    }
+    while g.linea_fin <= g.t {
+        g.linea_fin += 1232;
+        let m = io16(ref g, 4);
+        if m & 16 != 0 { avisa(mut g, 1); }
+        if g.linea < 160 { copian(mut g, 2); }
+        g.linea = if g.linea >= 227 { 0 } else { g.linea + 1 };
+        if g.linea == 160 { if m & 8 != 0 { avisa(mut g, 0); } copian(mut g, 1); }
+        if g.linea == m >> 8 and m & 32 != 0 { avisa(mut g, 2); }
+    }
+    siguiente(mut g);
+}
+
+// ---- El sonido ----
+
+/// Un byte de los registros del sonido. Los de la Game Boy están repartidos de otra manera.
+fn sonido(g: mut Gba, a: U32, v: U32) requires a < 1024 "hay 1024 bytes" {
+    let t = g.t;
+    suena(mut g, t);
+    g.io[a] = v;
+    if a >= 144 {
+        // Se escribe en las ondas que no están sonando.
+        let otra: U32 = if g.io[112] & 64 != 0 { 0 } else { 16 };
+        g.ondas[otra + (a & 15)] = v;
+        return ();
+    }
+    if a == 112 {
+        let esta: U32 = if v & 64 != 0 { 16 } else { 0 };
+        for i in 0..16 { let x = g.ondas[esta + i]; let j: U32 = i; gameboy.pon(mut g.psg, 32 + j, x); }
+    }
+    let sitios: Array[U32, 38] = [0, 99, 1, 2, 3, 4, 99, 99, 6, 7, 99, 99, 8, 9, 99, 99, 10, 99, 11, 12, 13, 14, 99, 99, 16, 17, 99, 99, 18, 19, 99, 99, 20, 21, 99, 99, 22, 99];
+    if a < 134 { let k = sitios[a - 96]; if k < 48 { gameboy.pon(mut g.psg, k, v); } }
+    if a == 131 {
+        if v & 8 != 0 { g.hay[0] = 0; g.lee[0] = 0; }
+        if v & 128 != 0 { g.hay[1] = 0; g.lee[1] = 0; }
+    }
+}
+
+/// Hace sonar todo hasta el ciclo `hasta`.
+pub fn suena(g: mut Gba, hasta: U64) {
+    if hasta <= g.sonado { return (); }
+    gameboy.avanza(mut g.psg, hasta >> 2);
+    g.psg.t = hasta >> 2;
+    while g.sonado < hasta {
+        let mut fin: U64 = g.corte.to_i64();
+        if fin <= g.sonado { fin = g.sonado + 1; }
+        let acaba = fin;
+        if hasta < fin { fin = hasta; }
+        let d: F32 = (fin - g.sonado).to_f32();
+        g.suma[0] += g.nivel[0].to_f32() * d;
+        g.suma[1] += g.nivel[1].to_f32() * d;
+        g.sonado = fin;
+        if fin >= acaba {
+            let ciclos: F32 = (g.sonado - g.desde).to_f32() * 128.0;
+            let bajo: U32 = g.io[130];
+            let alto: U32 = g.io[131];
+            let a = g.suma[0] / ciclos;
+            let b = g.suma[1] / ciclos;
+            g.suma[0] = 0.0;
+            g.suma[1] = 0.0;
+            g.ve[0] = a;
+            g.ve[1] = b;
+            let va = if bajo & 4 != 0 { a } else { a * 0.5 };
+            let vb = if bajo & 8 != 0 { b } else { b * 0.5 };
+            if g.n < g.izq.len() {
+                g.izq[g.n] = (if alto & 2 != 0 { va } else { 0.0 }) + (if alto & 32 != 0 { vb } else { 0.0 });
+                g.der[g.n] = (if alto & 1 != 0 { va } else { 0.0 }) + (if alto & 16 != 0 { vb } else { 0.0 });
+                g.n += 1;
+            }
+            g.desde = g.sonado;
+            g.corte += g.por;
+        }
+    }
+}
+
+/// Cuánto pesan los canales de la Game Boy junto a los de muestras.
+pub fn pesa(g: ref Gba) -> F32 { let k: U32 = g.io[130] & 3; if k == 0 { 0.5 } else { if k == 1 { 1.0 } else { 2.0 } } }
+
+// ---- El procesador ----
+
+fn banco(modo: U32) -> U64 { if modo == 31 or modo == 16 { 0 } else { if modo == 18 { 1 } else { if modo == 19 { 2 } else { 3 } } } }
+
+fn cambia_modo(g: mut Gba, modo: U32) {
+    let de = banco(g.modo);
+    let a = banco(modo);
+    if de != a {
+        g.bancos[de * 2] = g.r[13];
+        g.bancos[de * 2 + 1] = g.r[14];
+        g.r[13] = g.bancos[a * 2];
+        g.r[14] = g.bancos[a * 2 + 1];
+    }
+    g.modo = modo;
+}
+
+fn estado(g: ref Gba) -> U32 {
+    (if g.fn_ { 2147483648 } else { 0 }) | (if g.fz { 1073741824 } else { 0 }) | g.fc << 29 | (if g.fv { 268435456 } else { 0 }) | (if g.tapada { 128 } else { 0 }) | (if g.thumb { 32 } else { 0 }) | g.modo
+}
+fn pon_estado(g: mut Gba, v: U32) {
+    cambia_modo(mut g, v & 31);
+    g.fn_ = v & 2147483648 != 0;
+    g.fz = v & 1073741824 != 0;
+    g.fc = v >> 29 & 1;
+    g.fv = v & 268435456 != 0;
+    g.tapada = v & 128 != 0;
+    g.thumb = v & 32 != 0;
+}
+
+fn interrumpe(g: mut Gba) {
+    let antes = estado(ref g);
+    let vuelve = g.pc +% 4;
+    cambia_modo(mut g, 18);
+    g.guardados[1] = antes;
+    g.r[14] = vuelve;
+    g.thumb = false;
+    g.tapada = true;
+    g.pc = 24;
+}
+
+fn nz(g: mut Gba, v: U32) { g.fn_ = v >= 2147483648; g.fz = v == 0; }
+
+fn suma3(g: mut Gba, a: U32, b: U32, c: U32) -> U32 {
+    let x: U64 = a;
+    let y: U64 = b;
+    let z: U64 = c;
+    let r = x + y + z;
+    let v: U32 = r & 4294967295;
+    g.fc = r >> 32;
+    g.fv = ((a ^ v) & (b ^ v)) >= 2147483648;
+    nz(mut g, v);
+    v
+}
+fn resta(g: mut Gba, a: U32, b: U32, c: U32) -> U32 { suma3(mut g, a, 4294967295 ^ b, c) }
+
+/// Desplaza un número: a la izquierda, a la derecha, a la derecha con signo, o en redondo. Deja en `sale_c` el acarreo.
+fn desplaza(g: mut Gba, como: U32, v: U32, n: U32) -> U32 {
+    if n == 0 { g.sale_c = g.fc; return v; }
+    match como & 3 {
+        0 => { if n > 32 { g.sale_c = 0; return 0; } if n == 32 { g.sale_c = v & 1; return 0; } g.sale_c = v >> (32 - n) & 1; let x: U64 = v; (x << n) & 4294967295 },
+        1 => { if n > 32 { g.sale_c = 0; return 0; } if n == 32 { g.sale_c = v >> 31; return 0; } g.sale_c = v >> (n - 1) & 1; v >> n },
+        2 => {
+            let s: U32 = if v >= 2147483648 { 4294967295 } else { 0 };
+            if n > 31 { g.sale_c = v >> 31; return s; }
+            g.sale_c = v >> (n - 1) & 1;
+            let x: U64 = s;
+            v >> n | ((x << (32 - n)) & 4294967295)
+        },
+        _ => { let k = n & 31; if k == 0 { g.sale_c = v >> 31; return v; } g.sale_c = v >> (k - 1) & 1; gira(v, k) },
+    }
+}
+fn gira(v: U32, k: U32) -> U32 { if k == 0 { return v; } let x: U64 = v; v >> k | ((x << (32 - k)) & 4294967295) }
+/// Un desplazamiento escrito en la propia orden: el cero quiere decir otra cosa.
+fn desplaza_fijo(g: mut Gba, como: U32, v: U32, n: U32) -> U32 {
+    if n > 0 or como == 0 { return desplaza(mut g, como, v, n); }
+    if como < 3 { return desplaza(mut g, como, v, 32); }
+    g.sale_c = v & 1;
+    v >> 1 | g.fc << 31
+}
+
+fn cumple(g: ref Gba, c: U32) -> Bool {
+    match c {
+        0 => g.fz, 1 => not g.fz, 2 => g.fc == 1, 3 => g.fc == 0, 4 => g.fn_, 5 => not g.fn_, 6 => g.fv, 7 => not g.fv,
+        8 => g.fc == 1 and not g.fz, 9 => g.fc == 0 or g.fz, 10 => g.fn_ == g.fv, 11 => g.fn_ != g.fv, 12 => not g.fz and g.fn_ == g.fv, 13 => g.fz or g.fn_ != g.fv, 14 => true, _ => false,
+    }
+}
+
+/// Las dieciséis cuentas del ARM.
+fn cuentas(g: mut Gba, que: U32, d: U32, a: U32, b: U32, avisa: Bool) {
+    let guarda = que < 8 or que > 11;
+    let c = g.fc;
+    let mut v: U32 = 0;
+    let v_antes = g.fv;
+    let n_antes = g.fn_;
+    let z_antes = g.fz;
+    match que {
+        2 => { v = resta(mut g, a, b, 1); }, 10 => { v = resta(mut g, a, b, 1); }, 3 => { v = resta(mut g, b, a, 1); }, 4 => { v = suma3(mut g, a, b, 0); }, 11 => { v = suma3(mut g, a, b, 0); },
+        5 => { v = suma3(mut g, a, b, c); }, 6 => { v = resta(mut g, a, b, c); }, 7 => { v = resta(mut g, b, a, c); },
+        0 => { v = a & b; }, 8 => { v = a & b; }, 1 => { v = a ^ b; }, 9 => { v = a ^ b; }, 12 => { v = a | b; }, 13 => { v = b; }, 14 => { v = a & (4294967295 ^ b); }, _ => { v = 4294967295 ^ b; },
+    }
+    let logica = que < 2 or que == 8 or que == 9 or que > 11;
+    if avisa { if logica { nz(mut g, v); g.fc = g.sale_c; } } else { if not logica { g.fc = c; g.fv = v_antes; g.fn_ = n_antes; g.fz = z_antes; } }
+    if not guarda { return (); }
+    if d == 15 {
+        if avisa { let e = g.guardados[banco(g.modo)]; pon_estado(mut g, e); }
+        g.pc = if g.thumb { v & 4294967294 } else { v & 4294967292 };
+    } else { g.r[d] = v; }
+}
+
+/// Lee una palabra; si la dirección no es redonda, sale girada.
+fn lee_girada(g: mut Gba, a: U32) -> U32 { let v = lee32(mut g, a); gira(v, (a & 3) * 8) }
+fn con_signo8(v: U32) -> U32 { if v & 128 != 0 { v | 4294967040 } else { v } }
+fn con_signo16(v: U32) -> U32 { if v & 32768 != 0 { v | 4294901760 } else { v } }
+
+/// Mete o saca varios registros. `lista` lleva un bit por cada uno.
+fn varios(g: mut Gba, lista: U32, desde: U32, saca: Bool) {
+    let mut a = desde;
+    for i in 0..16 {
+        let j: U32 = i;
+        if lista >> j & 1 == 1 {
+            if saca {
+                let v = lee32(mut g, a);
+                if i == 15 { g.pc = if g.thumb { v & 4294967294 } else { v & 4294967292 }; } else { g.r[i] = v; }
+            } else { let v = if i == 15 { g.r[15] +% (if g.thumb { 2 } else { 4 }) } else { g.r[i] }; pon(mut g, a, v, 4); }
+            a = a +% 4;
+        }
+    }
+}
+fn cuantos(v: U32) -> U32 { let mut n: U32 = 0; for i in 0..16 { n += v >> i & 1; } n }
+
+/// Hace una orden de las de cuatro bytes.
+fn de_arm(g: mut Gba, o: U32) {
+    if o >> 28 != 14 and not cumple(ref g, o >> 28) { return (); }
+    let k = o >> 25 & 7;
+    let rn: U64 = o >> 16 & 15;
+    let rd: U64 = o >> 12 & 15;
+    let rm: U64 = o & 15;
+    if k == 5 {
+        if o & 16777216 != 0 { g.r[14] = g.pc; }
+        let d = (o & 16777215) << 2;
+        g.pc = g.r[15] +% (if o & 8388608 != 0 { d | 4227858432 } else { d });
+        return ();
+    }
+    if k == 0 and o & 144 == 144 {
+        let q = o >> 5 & 3;
+        if q == 0 {
+            if o & 16777216 != 0 {
+                // Cambia un registro por lo que hay en la memoria.
+                let a = g.r[rn];
+                let byte = o & 4194304 != 0;
+                let v = if byte { lee8(mut g, a) } else { lee_girada(mut g, a) };
+                let x = g.r[rm];
+                pon(mut g, a, x, if byte { 1 } else { 4 });
+                g.r[rd] = v;
+                return ();
+            }
+            let rs: U64 = o >> 8 & 15;
+            g.t += 2;
+            if o & 8388608 != 0 {
+                let mut x: U64 = g.r[rm];
+                let mut y: U64 = g.r[rs];
+                let mut menos = false;
+                if o & 4194304 != 0 { if x >= 2147483648 { x = 4294967296 - x; menos = true; } if y >= 2147483648 { y = 4294967296 - y; menos = not menos; } }
+                let mut p = x *% y;
+                if menos { let nada: U64 = 0; p = nada -% p; }
+                if o & 2097152 != 0 { let alto: U64 = g.r[rn]; p = p +% (alto << 32 | g.r[rd]); }
+                g.r[rd] = p & 4294967295;
+                g.r[rn] = p >> 32;
+                if o & 1048576 != 0 { g.fn_ = p >> 63 == 1; g.fz = p == 0; }
+                return ();
+            }
+            let mut v = g.r[rm] *% g.r[rs];
+            if o & 2097152 != 0 { v = v +% g.r[rd]; }
+            g.r[rn] = v;
+            if o & 1048576 != 0 { nz(mut g, v); }
+            return ();
+        }
+        // Medias palabras y bytes con signo.
+        let d = if o & 4194304 != 0 { o >> 4 & 240 | o & 15 } else { g.r[rm] };
+        let otra = if o & 8388608 != 0 { g.r[rn] +% d } else { g.r[rn] -% d };
+        let antes = o & 16777216 != 0;
+        let a = if antes { otra } else { g.r[rn] };
+        let mut v: U32 = 0;
+        if o & 1048576 != 0 {
+            v = if q == 1 { lee16(mut g, a) } else { if q == 2 { con_signo8(lee8(mut g, a)) } else { con_signo16(lee16(mut g, a)) } };
+        } else { let x = g.r[rd]; if q == 1 { pon(mut g, a, x, 2); } }
+        if not antes or o & 2097152 != 0 { g.r[rn] = otra; }
+        if o & 1048576 != 0 { if rd == 15 { g.pc = v & 4294967292; } else { g.r[rd] = v; } }
+        g.t += 2;
+        return ();
+    }
+    if k < 2 {
+        let que = o >> 21 & 15;
+        let avisa = o & 1048576 != 0;
+        if que > 7 and que < 12 and not avisa {
+            if o & 268435440 == 19922704 {
+                let v = g.r[rm];
+                g.thumb = v & 1 == 1;
+                g.pc = v & (if v & 1 == 1 { 4294967294 } else { 4294967292 });
+                return ();
+            }
+            let suyo = banco(g.modo);
+            if o & 2097152 == 0 { g.r[rd] = if o & 4194304 != 0 { g.guardados[suyo] } else { estado(ref g) }; return (); }
+            let v = if k == 1 { gira(o & 255, (o >> 8 & 15) * 2) } else { g.r[rm] };
+            let mut tapa: U32 = 0;
+            if o & 65536 != 0 { tapa = tapa | 255; }
+            if o & 524288 != 0 { tapa = tapa | 4278190080; }
+            if o & 4194304 != 0 { g.guardados[suyo] = g.guardados[suyo] & (4294967295 ^ tapa) | v & tapa; return (); }
+            let nuevo = estado(ref g) & (4294967295 ^ tapa) | v & tapa;
+            let sigue = g.thumb;
+            pon_estado(mut g, nuevo);
+            g.thumb = sigue;
+            return ();
+        }
+        let mut b: U32 = 0;
+        let mut a = g.r[rn];
+        if k == 1 {
+            let n = (o >> 8 & 15) * 2;
+            b = gira(o & 255, n);
+            g.sale_c = if n == 0 { g.fc } else { b >> 31 };
+        } else {
+            let mut v = g.r[rm];
+            if o & 16 != 0 {
+                // Lo que se desplaza lo dice un registro: tarda uno más, y el contador va más adelantado.
+                if rm == 15 { v = v +% 4; }
+                if rn == 15 { a = a +% 4; }
+                let n = g.r[o >> 8 & 15] & 255;
+                b = desplaza(mut g, o >> 5 & 3, v, n);
+                g.t += 1;
+            } else { b = desplaza_fijo(mut g, o >> 5 & 3, v, o >> 7 & 31); }
+        }
+        cuentas(mut g, que, o >> 12 & 15, a, b, avisa);
+        return ();
+    }
+    if k < 4 {
+        let v0 = g.r[rm];
+        let d = if k == 2 { o & 4095 } else { desplaza_fijo(mut g, o >> 5 & 3, v0, o >> 7 & 31) };
+        let otra = if o & 8388608 != 0 { g.r[rn] +% d } else { g.r[rn] -% d };
+        let antes = o & 16777216 != 0;
+        let a = if antes { otra } else { g.r[rn] };
+        let byte = o & 4194304 != 0;
+        let mut v: U32 = 0;
+        if o & 1048576 != 0 { v = if byte { lee8(mut g, a) } else { lee_girada(mut g, a) }; } else { let x = if rd == 15 { g.r[15] +% 4 } else { g.r[rd] }; pon(mut g, a, x, if byte { 1 } else { 4 }); }
+        if not antes or o & 2097152 != 0 { g.r[rn] = otra; }
+        if o & 1048576 != 0 { if rd == 15 { g.pc = v & 4294967292; } else { g.r[rd] = v; } }
+        g.t += 2;
+        return ();
+    }
+    if k == 4 {
+        let lista = o & 65535;
+        let n = cuantos(lista) * 4;
+        let sube = o & 8388608 != 0;
+        let base = g.r[rn];
+        let final = if sube { base +% n } else { base -% n };
+        let antes = o & 16777216 != 0;
+        let mut a = if sube { base } else { final };
+        if antes == sube { a = a +% 4; }
+        let saca = o & 1048576 != 0;
+        let con_estado = o & 4194304 != 0;
+        // Con la marca del estado y sin el contador, son los registros del modo normal.
+        let modo = g.modo;
+        let otros = con_estado and not (saca and lista & 32768 != 0);
+        if otros { cambia_modo(mut g, 31); }
+        if o & 2097152 != 0 and saca { g.r[rn] = final; }
+        varios(mut g, lista, a, saca);
+        if o & 2097152 != 0 and not saca { g.r[rn] = final; }
+        if otros { cambia_modo(mut g, modo); }
+        if con_estado and saca and lista & 32768 != 0 { let e = g.guardados[banco(g.modo)]; pon_estado(mut g, e); }
+        let gasta: U64 = n / 2;
+        g.t += gasta;
+        return ();
+    }
+    if k == 7 and o & 16777216 != 0 { llamada(mut g, o >> 16 & 255); return (); }
+    g.colgado = true;
+}
+
+/// Hace una orden de las de dos bytes.
+fn de_thumb(g: mut Gba, o: U32) {
+    let rd: U64 = o & 7;
+    let rs: U64 = o >> 3 & 7;
+    let ro: U64 = o >> 6 & 7;
+    let r8: U64 = o >> 8 & 7;
+    let fijo = o & 255;
+    match o >> 12 {
+        0 => { let v = g.r[rs]; let x = desplaza_fijo(mut g, o >> 11 & 1, v, o >> 6 & 31); g.r[rd] = x; nz(mut g, x); g.fc = g.sale_c; },
+        1 => {
+            if o & 2048 == 0 { let v = g.r[rs]; let x = desplaza_fijo(mut g, 2, v, o >> 6 & 31); g.r[rd] = x; nz(mut g, x); g.fc = g.sale_c; } else {
+                let a = g.r[rs];
+                let b = if o & 1024 != 0 { o >> 6 & 7 } else { g.r[ro] };
+                g.r[rd] = if o & 512 != 0 { resta(mut g, a, b, 1) } else { suma3(mut g, a, b, 0) };
+            }
+        },
+        2 => { if o & 2048 == 0 { g.r[r8] = fijo; nz(mut g, fijo); } else { let a = g.r[r8]; let _v = resta(mut g, a, fijo, 1); } },
+        3 => { let a = g.r[r8]; g.r[r8] = if o & 2048 == 0 { suma3(mut g, a, fijo, 0) } else { resta(mut g, a, fijo, 1) }; },
+        4 => {
+            if o & 2048 != 0 { let a = (g.r[15] & 4294967292) +% fijo * 4; g.r[r8] = lee32(mut g, a); g.t += 2; return (); }
+            if o & 1024 != 0 {
+                let h: U64 = o >> 3 & 15;
+                let d: U64 = rd | (o >> 4 & 8);
+                let v = g.r[h];
+                match o >> 8 & 3 {
+                    0 => { let x = g.r[d] +% v; if d == 15 { g.pc = x & 4294967294; } else { g.r[d] = x; } },
+                    1 => { let a = g.r[d]; let _v = resta(mut g, a, v, 1); },
+                    2 => { if d == 15 { g.pc = v & 4294967294; } else { g.r[d] = v; } },
+                    _ => { g.thumb = v & 1 == 1; g.pc = v & (if v & 1 == 1 { 4294967294 } else { 4294967292 }); },
+                }
+                return ();
+            }
+            let a = g.r[rd];
+            let b = g.r[rs];
+            let c = g.fc;
+            let cero: U32 = 0;
+            match o >> 6 & 15 {
+                0 => { let x = a & b; g.r[rd] = x; nz(mut g, x); },
+                1 => { let x = a ^ b; g.r[rd] = x; nz(mut g, x); },
+                2 => { let x = desplaza(mut g, 0, a, b & 255); g.r[rd] = x; nz(mut g, x); g.fc = g.sale_c; },
+                3 => { let x = desplaza(mut g, 1, a, b & 255); g.r[rd] = x; nz(mut g, x); g.fc = g.sale_c; },
+                4 => { let x = desplaza(mut g, 2, a, b & 255); g.r[rd] = x; nz(mut g, x); g.fc = g.sale_c; },
+                5 => { g.r[rd] = suma3(mut g, a, b, c); },
+                6 => { g.r[rd] = resta(mut g, a, b, c); },
+                7 => { let x = desplaza(mut g, 3, a, b & 255); g.r[rd] = x; nz(mut g, x); g.fc = g.sale_c; },
+                8 => { nz(mut g, a & b); },
+                9 => { g.r[rd] = resta(mut g, cero, b, 1); },
+                10 => { let _v = resta(mut g, a, b, 1); },
+                11 => { let _v = suma3(mut g, a, b, 0); },
+                12 => { let x = a | b; g.r[rd] = x; nz(mut g, x); },
+                13 => { let x = a *% b; g.r[rd] = x; nz(mut g, x); g.t += 2; },
+                14 => { let x = a & (4294967295 ^ b); g.r[rd] = x; nz(mut g, x); },
+                _ => { let x = 4294967295 ^ b; g.r[rd] = x; nz(mut g, x); },
+            }
+        },
+        5 => {
+            let a = g.r[rs] +% g.r[ro];
+            let v = g.r[rd];
+            match o >> 9 & 7 {
+                0 => { pon(mut g, a, v, 4); }, 1 => { pon(mut g, a, v, 2); }, 2 => { pon(mut g, a, v, 1); }, 3 => { g.r[rd] = con_signo8(lee8(mut g, a)); },
+                4 => { g.r[rd] = lee_girada(mut g, a); }, 5 => { g.r[rd] = lee16(mut g, a); }, 6 => { g.r[rd] = lee8(mut g, a); }, _ => { g.r[rd] = con_signo16(lee16(mut g, a)); },
+            }
+            g.t += 2;
+        },
+        6 => { let a = g.r[rs] +% (o >> 6 & 31) * 4; if o & 2048 != 0 { g.r[rd] = lee_girada(mut g, a); } else { let v = g.r[rd]; pon(mut g, a, v, 4); } g.t += 2; },
+        7 => { let a = g.r[rs] +% (o >> 6 & 31); if o & 2048 != 0 { g.r[rd] = lee8(mut g, a); } else { let v = g.r[rd]; pon(mut g, a, v, 1); } g.t += 2; },
+        8 => { let a = g.r[rs] +% (o >> 6 & 31) * 2; if o & 2048 != 0 { g.r[rd] = lee16(mut g, a); } else { let v = g.r[rd]; pon(mut g, a, v, 2); } g.t += 2; },
+        9 => { let a = g.r[13] +% fijo * 4; if o & 2048 != 0 { g.r[r8] = lee_girada(mut g, a); } else { let v = g.r[r8]; pon(mut g, a, v, 4); } g.t += 2; },
+        10 => { g.r[r8] = (if o & 2048 != 0 { g.r[13] } else { g.r[15] & 4294967292 }) +% fijo * 4; },
+        11 => {
+            if o & 3840 == 0 { let d = (o & 127) * 4; g.r[13] = if o & 128 != 0 { g.r[13] -% d } else { g.r[13] +% d }; return (); }
+            if o & 1536 != 1024 { g.colgado = true; return (); }
+            let saca = o & 2048 != 0;
+            let lista = fijo | (if o & 256 != 0 { if saca { 32768 } else { 16384 } } else { 0 });
+            let n = cuantos(lista) * 4;
+            if saca { let a = g.r[13]; g.r[13] = a +% n; varios(mut g, lista, a, true); } else { let a = g.r[13] -% n; g.r[13] = a; varios(mut g, lista, a, false); }
+            let gasta: U64 = n / 2;
+            g.t += gasta;
+        },
+        12 => {
+            let a = g.r[r8];
+            let n = cuantos(fijo) * 4;
+            if o & 2048 != 0 { g.r[r8] = a +% n; varios(mut g, fijo, a, true); } else { varios(mut g, fijo, a, false); g.r[r8] = a +% n; }
+            let gasta: U64 = n / 2;
+            g.t += gasta;
+        },
+        13 => {
+            let c = o >> 8 & 15;
+            if c == 15 { llamada(mut g, fijo); return (); }
+            if c == 14 { g.colgado = true; return (); }
+            if cumple(ref g, c) { g.pc = g.r[15] +% con_signo8(fijo) *% 2; }
+        },
+        14 => { if o & 2048 != 0 { g.colgado = true; return (); } let d = o & 2047; g.pc = g.r[15] +% (if d & 1024 != 0 { d | 4294965248 } else { d }) *% 2; },
+        _ => {
+            // La llamada larga va en dos mitades.
+            let d = o & 2047;
+            if o & 2048 == 0 { g.r[14] = g.r[15] +% (if d & 1024 != 0 { d | 4294965248 } else { d }) *% 4096; } else { let vuelve = g.pc | 1; g.pc = (g.r[14] +% d * 2) & 4294967294; g.r[14] = vuelve; }
+        },
+    }
+}
+
+// ---- Las llamadas al programa de fábrica ----
+
+fn negativo(v: U32) -> Bool { v >= 2147483648 }
+fn sin_signo(v: U32) -> U32 { let nada: U32 = 0; if negativo(v) { nada -% v } else { v } }
+
+fn llamada(g: mut Gba, que: U32) {
+    let nada: U32 = 0;
+    if que == 2 or que == 3 { g.duerme = true; return (); }
+    if que == 4 or que == 5 {
+        // Espera a un aviso: el que lo atiende lo apunta en 3007FF8.
+        let cuales = if que == 5 { 1 } else { g.r[1] & 65535 };
+        let apuntados = lee16(mut g, 50364408);
+        if not g.aguarda { g.aguarda = true; if que == 5 or g.r[0] != 0 { pon(mut g, 50364408, apuntados & (65535 ^ cuales), 2); g.io[520] = 1; g.duerme = true; g.pc = g.pc -% (if g.thumb { 2 } else { 4 }); return (); } }
+        if apuntados & cuales != 0 { pon(mut g, 50364408, apuntados & (65535 ^ cuales), 2); g.aguarda = false; return (); }
+        g.io[520] = 1;
+        g.duerme = true;
+        g.pc = g.pc -% (if g.thumb { 2 } else { 4 });
+        return ();
+    }
+    if que == 6 or que == 7 {
+        let a = if que == 6 { g.r[0] } else { g.r[1] };
+        let b = if que == 6 { g.r[1] } else { g.r[0] };
+        if b == 0 { return (); }
+        let c = sin_signo(a) / sin_signo(b);
+        let resto = sin_signo(a) % sin_signo(b);
+        g.r[0] = if negativo(a) != negativo(b) { nada -% c } else { c };
+        g.r[1] = if negativo(a) { nada -% resto } else { resto };
+        g.r[3] = c;
+        g.t += 60;
+        return ();
+    }
+    if que == 8 {
+        let v: U64 = g.r[0];
+        let mut x: U64 = 0;
+        for k in 0..16 { let y = x | 1 << (15 - k); if y * y <= v { x = y; } }
+        g.r[0] = x;
+        g.t += 60;
+        return ();
+    }
+    if que == 11 or que == 12 {
+        let m = g.r[2];
+        let palabras = que == 12 or m & 67108864 != 0;
+        let ancho: U32 = if palabras { 4 } else { 2 };
+        let mut n = m & 2097151;
+        if que == 12 { n = (n + 7) & 2097144; }
+        let mut s = g.r[0] & (4294967295 ^ (ancho - 1));
+        let mut d = g.r[1] & (4294967295 ^ (ancho - 1));
+        for _i in 0..n {
+            let v = if palabras { lee32(mut g, s) } else { lee16(mut g, s) };
+            pon(mut g, d, v, ancho);
+            if m & 16777216 == 0 { s = s +% ancho; }
+            d = d +% ancho;
+        }
+        let gasta: U64 = n * 2;
+        g.t += gasta;
+        return ();
+    }
+    if que == 17 or que == 18 or que == 20 or que == 21 {
+        // Lo comprimido: repeticiones a distancia (LZ77) o de un solo byte.
+        let mut s = g.r[0];
+        let mut d = g.r[1];
+        let total = lee32(mut g, s) >> 8;
+        let mut hecho: U32 = 0;
+        s = s +% 4;
+        while hecho < total {
+            let c = lee8(mut g, s);
+            s = s +% 1;
+            if que < 20 {
+                for k in 0..8 {
+                    if hecho < total {
+                        if c >> (7 - k) & 1 == 1 {
+                            let x = lee8(mut g, s);
+                            let y = lee8(mut g, s +% 1);
+                            s = s +% 2;
+                            for _j in 0..(x >> 4) + 3 { if hecho < total { let v = lee8(mut g, d -% ((x & 15) << 8 | y) -% 1); pon(mut g, d, v, 1); d = d +% 1; hecho += 1; } }
+                        } else { let v = lee8(mut g, s); pon(mut g, d, v, 1); s = s +% 1; d = d +% 1; hecho += 1; }
+                    }
+                }
+            } else {
+                let repite = c & 128 != 0;
+                let n = (c & 127) + (if repite { 3 } else { 1 });
+                for _j in 0..n { if hecho < total { let v = lee8(mut g, s); pon(mut g, d, v, 1); d = d +% 1; hecho += 1; if not repite { s = s +% 1; } } }
+                if repite { s = s +% 1; }
+            }
+        }
+        let gasta: U64 = total * 4;
+        g.t += gasta;
+        return ();
+    }
+    if que == 31 {
+        // De una nota a lo rápido que hay que leer una muestra.
+        let a = g.r[0];
+        let base = lee32(mut g, a +% 4);
+        let nota = (g.r[1] & 255).to_f64() + (g.r[2] & 255).to_f64() / 256.0;
+        let x = base.to_f64() * mates.dos_a((nota - 180.0) / 12.0);
+        g.r[0] = if x > 4000000000.0 { 4000000000 } else { x.to_i64() };
+    }
+}
+
+/// Sigue el programa hasta el ciclo `hasta`.
+pub fn corre(g: mut Gba, hasta: U64) {
+    while g.t < hasta {
+        if g.t >= g.suceso { sucede(mut g); }
+        let avisos: U32 = (g.io[512] & g.io[514]) | (g.io[513] & g.io[515]);
+        if avisos != 0 {
+            g.duerme = false;
+            if not g.tapada and g.io[520] & 1 == 1 { interrumpe(mut g); }
+        }
+        if g.duerme or g.colgado {
+            g.t = if g.suceso < hasta { if g.suceso > g.t { g.suceso } else { g.t + 1 } } else { hasta };
+        } else {
+            // Un puñado de órdenes seguidas, mientras no pase nada.
+            let tope = if g.suceso < hasta { g.suceso } else { hasta };
+            let mut sigue = true;
+            while sigue {
+                let a = g.pc;
+                let z = a >> 24;
+                if g.thumb {
+                    let w = if z == 3 { g.chica[(a & 32767) >> 2] } else { lee32(mut g, a) };
+                    g.pc = a +% 2;
+                    g.r[15] = a +% 4;
+                    g.t += if z == 3 { 1 } else { 2 };
+                    de_thumb(mut g, w >> ((a & 2) * 8) & 65535);
+                } else {
+                    let w = if z == 3 { g.chica[(a & 32767) >> 2] } else { lee32(mut g, a) };
+                    g.pc = a +% 4;
+                    g.r[15] = a +% 8;
+                    g.t += if z == 3 or z == 0 { 1 } else { 4 };
+                    de_arm(mut g, w);
+                }
+                sigue = g.t < tope and not g.duerme and not g.colgado and g.io[514] & g.io[512] == 0 and g.io[515] & g.io[513] == 0;
+                // Con las interrupciones tapadas, un aviso pendiente no para nada.
+                if not sigue and g.tapada and g.t < tope and not g.duerme and not g.colgado { sigue = true; }
+            }
+        }
+    }
+}

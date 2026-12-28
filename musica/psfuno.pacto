@@ -1,0 +1,79 @@
+module musica.psfuno level 1
+
+use comun.bytes
+use maquinas.psx
+use maquinas.psx.{Psx}
+use musica.psf
+
+// Los ficheros PSF de la PlayStation: el programa de un juego, recortado para que al arrancar toque una canción.
+
+pub type Sonando { m: Psx, izq: Array[F32, 4], der: Array[F32, 4], fase: F64, paso: F64 }
+
+/// ¿Es un PSF de la primera PlayStation?
+pub fn es(d: ref List[U8]) -> Bool { psf.clase(ref d) == 1 }
+
+/// Enciende la consola con el programa dentro. Manda el primero que se carga, que es el que comparten las canciones.
+pub fn monta(d: ref List[U8], salida: U32) -> Option[Sonando] effects { alloc } requires salida > 0 "instantes por segundo" {
+    let mut m = psx.nueva();
+    let mut primero = true;
+    let mut imagenes = 0.0;
+    for p in psf.partes(ref d) {
+        let x = psf.programa(ref d, ref p, 2099200);
+        if psx.carga(mut m, ref x, primero) { primero = false; }
+        let r = psf.etiqueta(ref d, ref p, ref "_refresh");
+        if r != "" { imagenes = psf.tiempo(ref r); }
+    }
+    if primero { return None; }
+    if imagenes == 50.0 { psx.cincuenta(mut m); }
+    if imagenes == 60.0 { psx.sesenta(mut m); }
+    Some(Sonando { m: m, izq: [0.0, 0.0, 0.0, 0.0], der: [0.0, 0.0, 0.0, 0.0], fase: 0.0, paso: 44100.0 / salida.to_f64() })
+}
+
+/// La curva que pasa por las cuatro muestras, entre la segunda y la tercera.
+fn entre(h: ref Array[F32, 4], x: F32) -> F32 {
+    let a = (h[3] - h[0]) * 0.5 + (h[1] - h[2]) * 1.5;
+    let b = h[0] - h[1] * 2.5 + h[2] * 2.0 - h[3] * 0.5;
+    let c = (h[2] - h[0]) * 0.5;
+    ((a * x + b) * x + c) * x + h[1]
+}
+
+/// Suma `n` instantes de sonido a `sale`.
+pub fn rellena(s: mut Sonando, sale: mut List[F32], n: U64) effects { alloc } requires sale.len() >= n * 2 "cada instante lleva dos números" {
+    let mut hecho: U64 = 0;
+    while hecho < n {
+        let tramo = if n - hecho > 1024 { 1024 } else { n - hecho };
+        let quiero: U64 = (s.fase + s.paso * tramo.to_f64()).to_i64();
+        if quiero <= 8192 { psx.corre(mut s.m, quiero); }
+        let mut va: U64 = 0;
+        for i in 0..tramo {
+            s.fase += s.paso;
+            while s.fase >= 1.0 {
+                s.fase -= 1.0;
+                for k in 0..3 { s.izq[k] = s.izq[k + 1]; s.der[k] = s.der[k + 1]; }
+                if va < s.m.izq.len() and va < s.m.der.len() { s.izq[3] = s.m.izq[va]; s.der[3] = s.m.der[va]; }
+                va += 1;
+            }
+            let x = s.fase.to_f32();
+            sale[(hecho + i) * 2] += entre(ref s.izq, x);
+            sale[(hecho + i) * 2 + 1] += entre(ref s.der, x);
+        }
+        psx.gasta(mut s.m, va);
+        hecho += tramo;
+    }
+}
+
+/// Avanza `n` instantes sin hacer el sonido.
+pub fn salta(s: mut Sonando, n: U64) effects { alloc } {
+    s.m.spu.sordo = true;
+    let mut hecho: U64 = 0;
+    while hecho < n {
+        let tramo = if n - hecho > 4096 { 4096 } else { n - hecho };
+        s.fase += s.paso * tramo.to_f64();
+        let k: U64 = s.fase.to_i64();
+        if k <= 8192 { psx.corre(mut s.m, k); }
+        s.fase -= k.to_f64();
+        psx.gasta(mut s.m, k);
+        hecho += tramo;
+    }
+    s.m.spu.sordo = false;
+}

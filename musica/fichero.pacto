@@ -29,6 +29,7 @@ use musica.midi
 use musica.page
 use musica.pierre
 use musica.pokeynoise
+use musica.psf
 use musica.quartet
 use musica.robotham
 use musica.sonix
@@ -420,6 +421,29 @@ fn de_mdx(leer: ref Key[FsRead], ruta: ref Text, quiero: ref List[U8]) -> Option
     }
 }
 
+/// Una canción de consola de 32 bits con el juego que comparte con otras: primero lo que nombra `_lib`, luego ella, y luego `_lib2` y las demás.
+fn con_libreria(leer: ref Key[FsRead], ruta: ref Text, d: ref List[U8]) -> Result[List[U8], Text] effects { alloc, fs.read } {
+    let mut l: List[List[U8]] = [];
+    let yo = psf.partes(ref d);
+    for vez in 1..10 {
+        if vez == 2 { l.push(d.copy()); }
+        let cual = if vez == 1 { "_lib" } else { "_lib" + vez.to_text() };
+        let nombre = psf.etiqueta(ref d, ref yo[0], ref cual);
+        if nombre != "" {
+            let otra = suyo(ref leer, ref ruta, minusculas(ref nombre));
+            if otra.len() == 0 { return Err("falta el juego del que sale, " + nombre); }
+            // La librería puede pedir otra a su vez.
+            let suyas = psf.partes(ref otra);
+            if suyas.len() > 0 and vez == 1 {
+                let abuela = psf.etiqueta(ref otra, ref suyas[0], ref "_lib");
+                if abuela != "" { let mas = suyo(ref leer, ref ruta, minusculas(ref abuela)); if mas.len() > 0 { l.push(mas); } }
+            }
+            l.push(otra);
+        }
+    }
+    Ok(psf.junta(ref l, psf.clase(ref d)))
+}
+
 /// Los bytes de una canción, con todo lo que le haga falta para sonar.
 pub fn lee(leer: ref Key[FsRead], ruta: ref Text) -> Result[List[U8], Text] effects { alloc, fs.read } {
     match leer.read_bytes(ruta) {
@@ -435,6 +459,7 @@ pub fn lee(leer: ref Key[FsRead], ruta: ref Text) -> Result[List[U8], Text] effe
                     Some(otra) => match leer.read_bytes(otra) { Err(_) => Ok(d), Ok(m) => Ok(mdx.junta(ref d, ref m)), },
                 };
             }
+            if psf.suelto(ref d) { return con_libreria(ref leer, ref ruta, ref d); }
             if fmp.es_partitura(ref d) {
                 // Puede pedir dos ficheros de muestras; sin ellos suena lo demás.
                 let una = suyo(ref leer, ref ruta, fmp.muestras(ref d, false));

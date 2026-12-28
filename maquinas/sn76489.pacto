@@ -1,0 +1,103 @@
+module maquinas.sn76489 level 1
+
+use maquinas.oida
+use maquinas.oida.{Oida}
+
+// El chip de sonido de la Master System, la Game Gear, la Mega Drive, la ColecoVision y el BBC Micro: tres ondas cuadradas y un ruido.
+
+pub type Sn {
+    tono: Array[U32, 3],
+    /// Lo que se le quita al volumen, en pasos de dos decibelios; quince es callado.
+    calla: Array[U32, 4],
+    ruido: U32,
+    elegido: U32,
+    /// Ciclos (de dieciséis en dieciséis pulsos) hasta el cambio siguiente, y si la onda está arriba.
+    falta: Array[F64, 4],
+    alto: Array[Bool, 4],
+    azar: U32,
+    azar_alto: Bool,
+    /// Qué voces van a cada lado: solo la Game Gear lo cambia.
+    lados: U32,
+    vuelta: U32,
+    ancho: U32,
+    pasos: F64,
+    media_i: F32,
+    media_d: F32,
+    ve: Array[F32, 4],
+}
+
+/// Un chip callado. `vuelta` y `ancho` son los del ruido: 9 y 16 en las consolas de Sega.
+pub fn nuevo(reloj: F64, salida: U32, vuelta: U32, ancho: U32) -> Sn requires salida > 0 "instantes por segundo" {
+    Sn {
+        tono: [0, 0, 0], calla: [15, 15, 15, 15], ruido: 0, elegido: 0, falta: [1.0, 1.0, 1.0, 1.0], alto: [true, true, true, true], azar: 32768, azar_alto: false, lados: 255,
+        vuelta: vuelta, ancho: if ancho < 8 or ancho > 20 { 16 } else { ancho }, pasos: reloj / 16.0 / salida.to_f64(), media_i: 0.0, media_d: 0.0, ve: [0.0, 0.0, 0.0, 0.0],
+    }
+}
+
+/// Escribe un byte: los que empiezan por uno eligen registro.
+pub fn escribe(s: mut Sn, v: U32) {
+    if v & 128 != 0 { s.elegido = (v >> 4) & 7; }
+    let q = s.elegido;
+    let k: U64 = q >> 1;
+    if q & 1 == 1 { s.calla[k] = v & 15; return (); }
+    if k == 3 { s.ruido = v & 7; s.azar = 1 << (s.ancho - 1); return (); }
+    s.tono[k] = if v & 128 != 0 { s.tono[k] & 1008 | v & 15 } else { s.tono[k] & 15 | (v & 63) << 4 };
+}
+
+/// El reparto entre los dos lados de la Game Gear.
+pub fn reparte(s: mut Sn, v: U32) { s.lados = v & 255; }
+
+fn periodo(s: ref Sn, i: U64) -> F64 requires i < 4 "hay cuatro voces" {
+    if i < 3 { return s.tono[i].to_f64(); }
+    let q = s.ruido & 3;
+    if q == 3 { return (if s.tono[2] == 0 { 1 } else { s.tono[2] }).to_f64(); }
+    (16 << q).to_f64()
+}
+
+fn otro_azar(s: mut Sn) {
+    let mut b = s.azar & 1;
+    if s.ruido & 4 != 0 { let mut x = s.azar & s.vuelta; b = 0; while x > 0 { b = b ^ (x & 1); x = x >> 1; } }
+    s.azar_alto = s.azar & 1 == 1;
+    s.azar = (s.azar >> 1) | (b << (s.ancho - 1));
+}
+
+/// Suma `n` instantes a `sale`. Cada voz mide `fuerza` de pico a pico.
+pub fn suena(s: mut Sn, sale: mut List[F32], desde: U64, n: U64, fuerza: F32) requires sale.len() >= (desde + n) * 2 "dos números por instante" {
+    let fuerte: Array[F32, 16] = [1.0, 0.7943, 0.6310, 0.5012, 0.3981, 0.3162, 0.2512, 0.1995, 0.1585, 0.1259, 0.1, 0.0794, 0.0631, 0.0501, 0.0398, 0.0];
+    for i in desde..desde + n {
+        let mut iz: F32 = 0.0;
+        let mut de: F32 = 0.0;
+        for k in 0..4 {
+            let p = periodo(ref s, k);
+            let mut arriba = 0.0;
+            // Los tonos de cero y uno no se oyen: dejan la onda quieta, y así hay quien toca muestras con el volumen.
+            if k < 3 and p < 2.0 { arriba = s.pasos; s.alto[k] = true; } else {
+                let mut quedan = s.pasos;
+                while quedan > 0.0 {
+                    let t = if s.falta[k] < quedan { s.falta[k] } else { quedan };
+                    if (if k == 3 { s.azar_alto } else { s.alto[k] }) { arriba += t; }
+                    s.falta[k] -= t;
+                    quedan -= t;
+                    if s.falta[k] <= 0.0 { s.falta[k] = p; s.alto[k] = not s.alto[k]; if k == 3 and s.alto[3] { otro_azar(mut s); } }
+                }
+            }
+            let x = (arriba / s.pasos).to_f32() * fuerte[s.calla[k]];
+            s.ve[k] = x - 0.5 * fuerte[s.calla[k]];
+            let j: U32 = k;
+            if (s.lados >> (j + 4)) & 1 == 1 { iz += x; }
+            if (s.lados >> j) & 1 == 1 { de += x; }
+        }
+        s.media_i += (iz - s.media_i) * 0.001;
+        s.media_d += (de - s.media_d) * 0.001;
+        sale[i * 2] += (iz - s.media_i) * fuerza;
+        sale[i * 2 + 1] += (de - s.media_d) * fuerza;
+    }
+}
+
+/// Lo que toca una voz.
+pub fn escucha(s: ref Sn, i: U64, salida: F64) -> Oida requires i < 4 "hay cuatro voces" {
+    let vol = if s.calla[i] == 15 { 0 } else { (15 - s.calla[i]) * 4 + 3 };
+    if i == 3 { return oida.ruido(vol, 5, 0); }
+    if s.tono[i] < 2 { return oida.nada(); }
+    Oida { hz: s.pasos * salida / 2.0 / s.tono[i].to_f64(), vol: vol, timbre: 0, golpe: 0 }
+}

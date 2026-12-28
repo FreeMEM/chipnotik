@@ -1,0 +1,97 @@
+module musica.spc level 1
+
+use comun.bytes
+use maquinas.snes
+use maquinas.snes.{Snes}
+
+// Los ficheros SPC de la Super Nintendo: una foto de la memoria de su ordenador de sonido, con sus registros y los del S-DSP, y una
+// ficha con el título, el juego y lo que dura. Se pone todo como estaba y sigue sonando.
+
+pub type Sonando {
+    s: Snes,
+    /// El S-DSP da 32000 muestras por segundo: las cuatro últimas de cada lado, y por dónde se va entre ellas.
+    izq: Array[F32, 4],
+    der: Array[F32, 4],
+    fase: F64,
+    paso: F64,
+}
+
+pub type Ficha { titulo: Text, juego: Text, autor: Text, nota: Text, segundos: U64 }
+
+/// ¿Es un SPC?
+pub fn es(d: ref List[U8]) -> Bool effects { alloc } { d.len() >= 65920 and bytes.pone(ref d, 0, ref "SNES-SPC700 Sound File Data") }
+
+fn cifra(d: ref List[U8], i: U64) -> Bool { let b = bytes.u8(ref d, i); b == 0 or b >= 48 and b <= 57 }
+
+fn numero(d: ref List[U8], i: U64, n: U64) -> U64 {
+    let mut r: U64 = 0;
+    for k in 0..n { let b: U64 = bytes.u8(ref d, i + k); if b >= 48 and b <= 57 { r = r * 10 + b - 48; } }
+    r
+}
+
+fn dice(d: ref List[U8], i: U64) -> Text effects { alloc } { let t = bytes.texto(ref d, i, 32); t.trim().copy() }
+
+/// Lo que dice de sí misma. Los números van en letras o en binario, y el fichero no dice cuál: se mira si parecen cifras.
+pub fn ficha(d: ref List[U8]) -> Ficha effects { alloc } {
+    if bytes.u8(ref d, 35) != 26 { return Ficha { titulo: "", juego: "", autor: "", nota: "", segundos: 0 }; }
+    let mut letras = true;
+    for i in 169..177 { if not cifra(ref d, i) { letras = false; } }
+    // En binario, el autor empieza una casilla antes.
+    if letras and bytes.u8(ref d, 169) == 0 and bytes.u8(ref d, 176) == 0 and bytes.u8(ref d, 177) != 0 and bytes.u8(ref d, 176) >= 48 { letras = false; }
+    let dura: U64 = if letras { numero(ref d, 169, 3) } else { bytes.u16(ref d, 169) };
+    let baja: U64 = if letras { numero(ref d, 172, 5) } else { bytes.u32(ref d, 172) & 131071 };
+    let total = if dura == 0 or dura > 3600 { 0 } else { dura + (baja + 999) / 1000 };
+    Ficha { titulo: dice(ref d, 46), juego: dice(ref d, 78), autor: dice(ref d, if letras { 177 } else { 176 }), nota: dice(ref d, 126), segundos: total }
+}
+
+/// La deja como estaba cuando se hizo la foto.
+pub fn monta(d: ref List[U8], salida: U32) -> Sonando effects { alloc } {
+    let mut s = snes.nueva();
+    for i in 0..65536 { s.ram[i] = bytes.u8(ref d, 256 + i); }
+    // Los relojes y las puertas se guardaron en su sitio de la memoria.
+    for i in 0..4 { s.puertas[i] = s.ram[244 + i]; }
+    for i in 0..3 {
+        let k: U32 = i;
+        let t: U32 = s.ram[250 + i];
+        s.anda[i] = (s.ram[241] >> k) & 1 == 1;
+        s.tope[i] = if t == 0 { 256 } else { t };
+        s.vueltas[i] = s.ram[253 + i] & 15;
+    }
+    s.elegido = s.ram[242];
+    // Los últimos 64 bytes estaban tapados por el arranque de la consola.
+    if s.ram[241] & 128 != 0 { for i in 0..64 { let b = bytes.u8(ref d, 66048 - 64 + i); if d.len() >= 66048 { s.ram[65472 + i] = b; } } }
+    s.pc = bytes.u16(ref d, 37);
+    s.a = bytes.u8(ref d, 39);
+    s.x = bytes.u8(ref d, 40);
+    s.y = bytes.u8(ref d, 41);
+    let p: U32 = bytes.u8(ref d, 42);
+    snes.pon_estado(mut s, p);
+    s.sp = bytes.u8(ref d, 43);
+    for i in 0..128 { let cual: U32 = i; let v: U32 = bytes.u8(ref d, 65792 + i); if cual != 124 { snes.pon(mut s, cual, v); } }
+    Sonando { s: s, izq: [0.0, 0.0, 0.0, 0.0], der: [0.0, 0.0, 0.0, 0.0], fase: 0.0, paso: 32000.0 / salida.to_f64() }
+}
+
+/// La curva que pasa por las cuatro muestras, entre la segunda y la tercera.
+fn entre(h: ref Array[F32, 4], x: F32) -> F32 {
+    let a = (h[3] - h[0]) * 0.5 + (h[1] - h[2]) * 1.5;
+    let b = h[0] - h[1] * 2.5 + h[2] * 2.0 - h[3] * 0.5;
+    let c = (h[2] - h[0]) * 0.5;
+    ((a * x + b) * x + c) * x + h[1]
+}
+
+/// Suma `n` instantes de sonido a `sale`.
+pub fn rellena(m: mut Sonando, sale: mut List[F32], n: U64) requires sale.len() >= n * 2 "cada instante lleva dos números" {
+    for i in 0..n {
+        m.fase += m.paso;
+        while m.fase >= 1.0 {
+            m.fase -= 1.0;
+            snes.corre(mut m.s);
+            for k in 0..3 { m.izq[k] = m.izq[k + 1]; m.der[k] = m.der[k + 1]; }
+            m.izq[3] = m.s.izq.to_f32();
+            m.der[3] = m.s.der.to_f32();
+        }
+        let x = m.fase.to_f32();
+        sale[i * 2] += entre(ref m.izq, x);
+        sale[i * 2 + 1] += entre(ref m.der, x);
+    }
+}

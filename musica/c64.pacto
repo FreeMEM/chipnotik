@@ -164,6 +164,17 @@ pub fn rellena(m: mut Maquina, sale: mut List[F32], n: U64) requires sale.len() 
     }
 }
 
+/// Deja pasar `n` instantes sin calcular el sonido, que es lo que más tarda. Los volúmenes de cada voz se ponen al día solos
+/// en cuanto se vuelve a oír un par de segundos.
+pub fn salta(m: mut Maquina, n: U64) {
+    let hasta: U64 = (n.to_f64() * m.bus.sid.paso).to_i64();
+    let meta = m.bus.sid.t + hasta;
+    m.bus.sid.sordo = true;
+    corre(mut m, meta);
+    sid.avanza(mut m.bus.sid, meta);
+    m.bus.sid.sordo = false;
+}
+
 /// Sigue el programa sin sonido hasta justo antes de la próxima llamada a la música, y da una huella de las notas que
 /// suenan: el tono y la onda de cada voz, y el volumen. Lo demás, como el ancho de la onda, no siempre vuelve a su sitio.
 pub fn sigue(m: mut Maquina) -> U64 {

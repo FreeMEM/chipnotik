@@ -1,0 +1,152 @@
+module musica.nsf level 1
+
+use comun.bytes
+use maquinas.bus65
+use maquinas.bus65.{Bus}
+use maquinas.mos6502
+use maquinas.mos6502.{Cpu}
+use maquinas.nes
+use musica.resumen
+
+// Los ficheros NSF de la NES: el programa que toca la música del juego, que se ejecuta en su procesador (un 6502 sin cuentas
+// decimales), y dos direcciones: la que prepara una canción y la que hay que llamar sesenta veces por segundo.
+
+pub type Maquina {
+    cpu: Cpu,
+    bus: Bus,
+    toca: U32,
+    cuadro: F64,
+    proxima: F64,
+    ocioso: Bool,
+}
+
+pub type Ficha { titulo: Text, autor: Text, nota: Text, canciones: U64, primera: U64, chips: U32 }
+
+/// Los ciclos por segundo de una consola americana.
+pub fn reloj() -> F64 { 1789772.7 }
+
+/// ¿Es un NSF?
+pub fn es(d: ref List[U8]) -> Bool effects { alloc } { d.len() > 128 and bytes.pone(ref d, 0, ref "NESM") and d[4] == 26 }
+
+fn dice(d: ref List[U8], i: U64) -> Text effects { alloc } { let t = bytes.texto(ref d, i, 32); let r = t.trim(); if r == "<?>" { "" } else { r.copy() } }
+
+/// Lo que dice de sí mismo.
+pub fn ficha(d: ref List[U8]) -> Ficha effects { alloc } {
+    let n: U64 = bytes.u8(ref d, 6);
+    let p: U64 = bytes.u8(ref d, 7);
+    let canciones = if n == 0 { 1 } else { n };
+    Ficha { titulo: dice(ref d, 14), autor: dice(ref d, 46), nota: dice(ref d, 78), canciones: canciones, primera: if p == 0 or p > canciones { 0 } else { p - 1 }, chips: chips(ref d) }
+}
+
+/// Los chips que añade el cartucho. Hay ficheros con todos marcados que no llevan ninguno.
+fn chips(d: ref List[U8]) -> U32 { let c: U32 = bytes.u8(ref d, 123) & 63; if c & 2 != 0 and c != 2 { 0 } else { c } }
+
+fn llama(m: mut Maquina, donde: U32) {
+    m.cpu.sp = 255;
+    mos6502.mete(mut m.cpu, mut m.bus, 0);
+    mos6502.mete(mut m.cpu, mut m.bus, 0);
+    m.cpu.pc = donde;
+    m.ocioso = false;
+}
+
+/// Prepara una canción. Las que llevan el chip VRC7 (dos juegos) no se saben tocar.
+pub fn monta(d: ref List[U8], cual: U64, salida: U32) -> Option[Maquina] effects { alloc } {
+    let f = ficha(ref d);
+    if f.chips & 2 != 0 { return None; }
+    let carga: U64 = bytes.u16(ref d, 8);
+    let mut bancos = false;
+    for i in 0..8 { if d[112 + i] != 0 { bancos = true; } }
+    let mut b = bus65.consola(f.chips, reloj(), salida);
+    if bancos {
+        for _i in 0..carga & 4095 { b.nes_rom.push(0); }
+        for i in 128..d.len() { let x = d[i]; b.nes_rom.push(x); }
+        for i in 0..8 { let v: U32 = d[112 + i]; bus65.pon_banco(mut b, 8 + i, v); }
+        if f.chips & 4 != 0 { for i in 6..8 { let v: U32 = d[112 + i]; bus65.pon_banco(mut b, i, v); } }
+    } else { for i in 128..d.len() { let a = carga + i - 128; if a < 65536 { b.ram[a] = d[i]; } } }
+    let us: U64 = bytes.u16(ref d, 110);
+    let cuadro = (if us == 0 { 16666 } else { us }).to_f64() * reloj() / 1000000.0;
+    let mut m = Maquina { cpu: mos6502.nueva(), bus: b, toca: bytes.u16(ref d, 12), cuadro: cuadro, proxima: 1.0e15, ocioso: false };
+    m.cpu.a = cual & 255;
+    m.cpu.x = 0;
+    bus65.pon(mut m.bus, 16405, 15, 0);
+    bus65.pon(mut m.bus, 16407, 64, 0);
+    let inicio: U32 = bytes.u16(ref d, 10);
+    llama(mut m, inicio);
+    let tope = m.cpu.t + 6000000;
+    while not m.ocioso and not m.cpu.colgado and m.cpu.t < tope { corre(mut m, m.cpu.t + 1); }
+    // Preparar la canción no se oye.
+    bus65.avanza_nes(mut m.bus, m.cpu.t);
+    m.bus.nes[0].n = 0;
+    m.proxima = m.cpu.t.to_f64();
+    m.ocioso = true;
+    Some(m)
+}
+
+/// Deja correr el programa hasta el ciclo `hasta`.
+pub fn corre(m: mut Maquina, hasta: U64) {
+    while m.cpu.t < hasta {
+        let toca: U64 = m.proxima.to_i64();
+        // Si la vuelta anterior no ha acabado, espera a que acabe.
+        if m.cpu.t >= toca and m.ocioso {
+            m.proxima += m.cuadro;
+            let a = m.toca;
+            llama(mut m, a);
+        }
+        if m.ocioso or m.cpu.colgado {
+            let mut t = hasta;
+            if m.ocioso and toca < t and toca > m.cpu.t { t = toca; }
+            m.cpu.t = t;
+        } else {
+            let antes = m.cpu.sp;
+            mos6502.paso(mut m.cpu, mut m.bus);
+            m.cpu.decimal = false;
+            if (m.cpu.ultima == 96 or m.cpu.ultima == 64) and (m.cpu.sp == 255 or m.cpu.sp < 16 and antes > 240) { m.ocioso = true; m.cpu.sp = 255; }
+        }
+    }
+}
+
+/// Sigue el programa sin sonido hasta justo antes de la próxima llamada a la música, y da una huella de lo que suena.
+pub fn sigue(m: mut Maquina) -> U64 {
+    m.bus.nes[0].sordo = true;
+    let mut meta: U64 = m.proxima.to_i64();
+    if meta <= m.cpu.t { meta = m.cpu.t + m.cuadro.to_i64(); }
+    corre(mut m, meta);
+    bus65.avanza_nes(mut m.bus, meta);
+    let mut h = resumen.vacia();
+    for i in 0..20 { h = resumen.suma(h, nes.huella(ref m.bus.nes[0], i, false)); }
+    h
+}
+
+/// La huella más basta: solo las notas, sin sus temblores.
+pub fn gruesas(m: ref Maquina) -> U64 {
+    let mut h = resumen.vacia();
+    for i in 0..20 { h = resumen.suma(h, resumen.gruesa(nes.huella(ref m.bus.nes[0], i, true))); }
+    h
+}
+
+/// Los segundos que lleva.
+pub fn va_por(m: ref Maquina) -> F64 { m.cpu.t.to_f64() / reloj() }
+
+/// Suma `n` instantes de sonido a `sale`.
+pub fn rellena(m: mut Maquina, sale: mut List[F32], n: U64) requires sale.len() >= n * 2 "cada instante lleva dos números" {
+    let mut hecho: U64 = 0;
+    while hecho < n {
+        let quiero = if n - hecho > 4096 { 4096 } else { n - hecho };
+        while m.bus.nes[0].n < quiero {
+            let faltan: U64 = quiero - m.bus.nes[0].n;
+            let ciclos: U64 = (faltan.to_f64() * m.bus.nes[0].paso).to_i64();
+            let meta = m.bus.nes[0].t + ciclos + 1;
+            corre(mut m, meta);
+            bus65.avanza_nes(mut m.bus, meta);
+        }
+        for i in 0..quiero {
+            let x = m.bus.nes[0].sale[i] * 26000.0;
+            sale[(hecho + i) * 2] += x;
+            sale[(hecho + i) * 2 + 1] += x;
+        }
+        let sobra = m.bus.nes[0].n - quiero;
+        for i in 0..sobra { m.bus.nes[0].sale[i] = m.bus.nes[0].sale[quiero + i]; }
+        m.bus.nes[0].n = sobra;
+        hecho += quiero;
+    }
+}

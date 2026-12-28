@@ -1,0 +1,627 @@
+module maquinas.huc6280 level 1
+
+use comun.mates
+use maquinas.oida
+use maquinas.oida.{Oida}
+
+// El HuC6280 de la PC Engine: un procesador de la familia del 6502, con más órdenes y ocho ventanas a dos megas de memoria, que lleva
+// dentro el chip de sonido: seis voces que repiten ondas dibujadas de 32 valores. Dos de ellas saben hacer ruido.
+// Hecho a partir de lo publicado sobre la máquina: el manual de sus órdenes y la descripción de su sonido de Paul Clifford.
+
+/// Los pulsos por segundo del procesador.
+pub fn reloj() -> F64 { 7159090.9 }
+/// Los pulsos entre una pantalla y la siguiente: 262 líneas de 455.
+pub fn pantalla() -> U64 { 119210 }
+/// Adonde vuelve el programa cuando acaba: ahí se espera a la interrupción siguiente.
+pub fn casa() -> U32 { 8191 }
+
+pub type Voz {
+    periodo: U32,
+    /// El registro 4: encendida, de muestras, y el volumen.
+    manda: U32,
+    lados: U32,
+    ruido: U32,
+    onda: Array[F32, 32],
+    va: U64,
+    /// Lo último escrito cuando toca muestras, y el sorteo del ruido.
+    muestra: F32,
+    azar: U32,
+    falta: F64,
+    iz: F32,
+    de: F32,
+}
+
+pub type Huc {
+    a: U32, x: U32, y: U32, sp: U32, pc: U32,
+    z: U32, n: U32, c: U32, v: U32,
+    decimal: Bool, tapa: Bool,
+    t: U64,
+    ultima: U32,
+    /// Para reconocer un bucle que solo espera: cómo estaba todo la última vez que saltó atrás, y cuántas cosas ha tocado.
+    toques: U64,
+    vuelta: Array[U64, 4],
+    ventana: Array[U32, 8],
+    rom: List[U8],
+    ram: List[U8],
+    /// Las interrupciones: las que están tapadas, las pedidas, y cuándo toca la próxima de cada una.
+    quita: U32,
+    pide: U32,
+    pinta: U64,
+    cuenta: U64,
+    recarga: U64,
+    con_reloj: Bool,
+    video: U32,
+    video_control: U32,
+    /// Lo escrito en el chip de sonido que aún no se le ha pasado: el registro por 256 más el valor.
+    cola: Array[U32, 64],
+    en_cola: U64,
+    voz: List[Voz],
+    elegida: U64,
+    general: U32,
+    vaiven: U32,
+    vaiven_va: U32,
+    pasos: F64,
+    media_i: F32,
+    media_d: F32,
+    ve: Array[F32, 6],
+}
+
+/// Una consola recién encendida, con el cartucho puesto.
+pub fn nueva(rom: List[U8], salida: U32) -> Huc effects { alloc } requires salida > 0 "instantes por segundo" {
+    let mut ram: List[U8] = [];
+    for _i in 0..32768 { ram.push(0); }
+    let mut voz: List[Voz] = [];
+    for _i in 0..6 {
+        voz.push(Voz { periodo: 0, manda: 0, lados: 255, ruido: 0, onda: Array.fill(0.0), va: 0, muestra: 0.0, azar: 1, falta: 1.0, iz: 0.0, de: 0.0 });
+    }
+    Huc {
+        a: 0, x: 0, y: 0, sp: 255, pc: 0, z: 1, n: 0, c: 0, v: 0, decimal: false, tapa: true, t: 0, ultima: 0, toques: 0, vuelta: [0, 0, 0, 0],
+        ventana: [255, 248, 0, 0, 0, 0, 0, 0], rom: rom, ram: ram, quita: 6, pide: 0, pinta: pantalla(), cuenta: 0, recarga: 131072, con_reloj: false, video: 0, video_control: 0,
+        cola: Array.fill(0), en_cola: 0, voz: voz, elegida: 0, general: 255, vaiven: 0, vaiven_va: 0, pasos: reloj() / 2.0 / salida.to_f64(), media_i: 0.0, media_d: 0.0, ve: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    }
+}
+
+// ---- La memoria ----
+
+/// Lee un byte por las ventanas de la memoria.
+pub fn lee(m: mut Huc, a: U32) -> U32 {
+    let b = m.ventana[(a >> 13) & 7];
+    let d = a & 8191;
+    if b < 128 { let p: U64 = b << 13 | d; return if p < m.rom.len() { m.rom[p] } else { 255 }; }
+    if b >= 248 and b < 252 { return m.ram[(b & 3) << 13 | d]; }
+    if b == 255 { return lee_chip(mut m, d); }
+    255
+}
+
+/// Escribe un byte. También donde está el programa: los juegos en CD corrían en memoria, y descomprimen ahí su música.
+pub fn pon(m: mut Huc, a: U32, v: U32) {
+    let b = m.ventana[(a >> 13) & 7];
+    let d = a & 8191;
+    m.toques += 1;
+    if b >= 248 and b < 252 { m.ram[(b & 3) << 13 | d] = v & 255; return (); }
+    if b == 255 { pon_chip(mut m, d, v & 255); return (); }
+    if b < 128 { let p: U64 = b << 13 | d; if p < m.rom.len() { m.rom[p] = v & 255; } }
+}
+
+fn lee_chip(m: mut Huc, d: U32) -> U32 {
+    let q = d >> 10;
+    if q == 0 {
+        if d & 3 != 0 { return 0; }
+        let r: U32 = if m.pide & 2 != 0 { m.toques += 1; 32 } else { 0 };
+        m.pide = m.pide & 5;
+        return r;
+    }
+    if q == 3 { m.toques += 1; return if m.cuenta > m.t { let x: U32 = ((m.cuenta - m.t) >> 10) & 127; x } else { 0 }; }
+    if q == 5 {
+        if d & 3 == 2 { return m.quita; }
+        if d & 3 == 3 { return m.pide; }
+    }
+    if q == 4 { 191 } else { 0 }
+}
+
+fn pon_chip(m: mut Huc, d: U32, v: U32) {
+    let q = d >> 10;
+    if q == 0 { pon_video(mut m, d & 3, v); }
+    if q == 2 and d & 15 < 10 { apunta(mut m, (d & 15) << 8 | v); }
+    if q == 3 {
+        if d & 1 == 0 { let x: U64 = (v & 127) + 1; m.recarga = x << 10; }
+        else {
+            if v & 1 == 1 and not m.con_reloj { m.cuenta = m.t + m.recarga; }
+            m.con_reloj = v & 1 == 1;
+        }
+    }
+    if q == 5 {
+        if d & 3 == 2 { m.quita = v & 7; }
+        if d & 3 == 3 { m.pide = m.pide & 3; }
+    }
+}
+
+fn apunta(m: mut Huc, x: U32) {
+    let n = m.en_cola;
+    if n < 64 { m.cola[n] = x; m.en_cola = n + 1; } else { escribe(mut m, x); }
+}
+
+/// Pasa al chip de sonido todo lo que tenga pendiente.
+pub fn vacia(m: mut Huc) {
+    let n = m.en_cola;
+    m.en_cola = 0;
+    for i in 0..n { let x = m.cola[i]; escribe(mut m, x); }
+}
+
+/// Del chip de imagen solo importa si avisa al acabar cada pantalla.
+fn pon_video(m: mut Huc, d: U32, v: U32) {
+    if d == 0 { m.video = v & 31; }
+    if d == 2 and m.video == 5 { m.video_control = v; }
+}
+
+// ---- El sonido ----
+
+fn fuerza(m: mut Huc, k: U64) requires k < m.voz.len() "la voz existe" {
+    let vol = m.voz[k].manda & 31;
+    let l = m.voz[k].lados;
+    // Cada paso del volumen quita un decibelio y medio, y los del reparto, tres.
+    let quita_i = (31 - vol) + (15 - (l >> 4)) * 2 + (15 - (m.general >> 4)) * 2;
+    let quita_d = (31 - vol) + (15 - (l & 15)) * 2 + (15 - (m.general & 15)) * 2;
+    m.voz[k].iz = if vol == 0 or quita_i > 60 { 0.0 } else { mates.dos_a(0.0 - quita_i.to_f64() * 0.249145).to_f32() };
+    m.voz[k].de = if vol == 0 or quita_d > 60 { 0.0 } else { mates.dos_a(0.0 - quita_d.to_f64() * 0.249145).to_f32() };
+}
+
+/// Una escritura en el chip de sonido.
+fn escribe(m: mut Huc, cual: U32) {
+    let r = cual >> 8;
+    let v = cual & 255;
+    if r == 0 { m.elegida = v & 7; return (); }
+    if r == 1 { m.general = v; for k in 0..6 { fuerza(mut m, k); } return (); }
+    if r == 8 { m.vaiven_va = v; return (); }
+    if r == 9 { m.vaiven = v; if v & 128 != 0 { m.voz[1].va = 0; } return (); }
+    let k = m.elegida;
+    if k > 5 { return (); }
+    if r == 2 { m.voz[k].periodo = m.voz[k].periodo & 3840 | v; }
+    if r == 3 { m.voz[k].periodo = m.voz[k].periodo & 255 | (v & 15) << 8; }
+    if r == 4 {
+        // Apagada y en muestras: el dibujo de la onda vuelve a empezar por el principio.
+        if v & 192 == 64 { m.voz[k].va = 0; }
+        m.voz[k].manda = v;
+        fuerza(mut m, k);
+    }
+    if r == 5 { m.voz[k].lados = v; fuerza(mut m, k); }
+    if r == 6 {
+        let x = ((v & 31).to_f64() - 15.5).to_f32() / 15.5;
+        if m.voz[k].manda & 64 != 0 { m.voz[k].muestra = x; }
+        else { if m.voz[k].manda & 128 == 0 { let va = m.voz[k].va; m.voz[k].onda[va] = x; m.voz[k].va = (va + 1) & 31; } }
+    }
+    if r == 7 and k > 3 { m.voz[k].ruido = v; }
+}
+
+fn dura(p: U32) -> F64 { (if p == 0 { 4096 } else { p }).to_f64() }
+
+/// Lo que vale una voz de media durante un instante.
+fn valor(m: mut Huc, k: U64) -> F32 requires k < m.voz.len() "la voz existe" {
+    let manda = m.voz[k].manda;
+    if manda & 128 == 0 { return 0.0; }
+    if manda & 64 != 0 { return m.voz[k].muestra; }
+    let con_ruido = m.voz[k].ruido & 128 != 0;
+    let mut p = dura(m.voz[k].periodo);
+    if con_ruido {
+        let f = 31 - (m.voz[k].ruido & 31);
+        p = (if f == 0 { 32 } else { f * 64 }).to_f64();
+    } else {
+        // La segunda voz puede hacer temblar a la primera, y entonces no se oye.
+        if m.vaiven & 3 != 0 and k < 2 {
+            if k == 1 { p *= (if m.vaiven_va == 0 { 256 } else { m.vaiven_va }).to_f64(); }
+            else { if m.vaiven & 128 == 0 { p += m.voz[1].onda[m.voz[1].va].to_f64() * 15.5 * (1 << (((m.vaiven & 3) - 1) * 2)).to_f64(); } }
+        }
+        // Tan aguda que no se oye: solo queda su media.
+        if p < 6.0 { return 0.0; }
+    }
+    let mut suma = 0.0;
+    let mut quedan = m.pasos;
+    while quedan > 0.0 {
+        let t = if m.voz[k].falta < quedan { m.voz[k].falta } else { quedan };
+        let x = if con_ruido { if m.voz[k].azar & 1 == 1 { 1.0 } else { 0.0 - 1.0 } } else { m.voz[k].onda[m.voz[k].va] };
+        suma += x.to_f64() * t;
+        m.voz[k].falta -= t;
+        quedan -= t;
+        if m.voz[k].falta <= 0.0 {
+            m.voz[k].falta = p;
+            if con_ruido {
+                let z = m.voz[k].azar;
+                let b = (z ^ (z >> 1) ^ (z >> 11) ^ (z >> 12) ^ (z >> 17)) & 1;
+                m.voz[k].azar = z >> 1 | b << 17;
+            } else { m.voz[k].va = (m.voz[k].va + 1) & 31; }
+        }
+    }
+    (suma / m.pasos).to_f32()
+}
+
+/// Suma `n` instantes a `sale`, desde el número `desde`. Cada voz mide `alto` de pico a pico.
+pub fn suena(m: mut Huc, sale: mut List[F32], desde: U64, n: U64, alto: F32) requires sale.len() >= (desde + n) * 2 "dos números por instante" {
+    for i in desde..desde + n {
+        let mut iz: F32 = 0.0;
+        let mut de: F32 = 0.0;
+        for k in 0..6 {
+            let x = valor(mut m, k);
+            let callada = k == 1 and m.vaiven & 3 != 0;
+            m.ve[k] = if callada { 0.0 } else { x * (if m.voz[k].iz > m.voz[k].de { m.voz[k].iz } else { m.voz[k].de }) * 0.5 };
+            if not callada { iz += x * m.voz[k].iz; de += x * m.voz[k].de; }
+        }
+        m.media_i += (iz - m.media_i) * 0.001;
+        m.media_d += (de - m.media_d) * 0.001;
+        sale[i * 2] += (iz - m.media_i) * alto * 0.5;
+        sale[i * 2 + 1] += (de - m.media_d) * alto * 0.5;
+    }
+}
+
+/// Lo que toca una voz.
+pub fn escucha(m: ref Huc, k: U64) -> Oida requires k < m.voz.len() "la voz existe" {
+    let vol = (m.voz[k].manda & 31) * 2;
+    if m.voz[k].manda & 128 == 0 or vol == 0 { return oida.nada(); }
+    if m.voz[k].manda & 64 != 0 { return oida.ruido(vol, 6, 0); }
+    if m.voz[k].ruido & 128 != 0 { return oida.ruido(vol, 5, 0); }
+    Oida { hz: reloj() / 64.0 / dura(m.voz[k].periodo), vol: vol, timbre: 4, golpe: 0 }
+}
+
+/// La nota y el volumen de una voz, en un número. Con `gruesa`, solo la nota.
+pub fn huella(m: ref Huc, k: U64, gruesa: Bool) -> U64 requires k < m.voz.len() "la voz existe" {
+    if m.voz[k].manda & 128 == 0 or m.voz[k].manda & 31 == 0 { return 0; }
+    if m.voz[k].manda & 64 != 0 { return 1; }
+    let r = m.voz[k].ruido;
+    let nota: U64 = if r & 128 != 0 { r & 31 | 8192 } else { m.voz[k].periodo };
+    if gruesa { return nota; }
+    let vol: U64 = m.voz[k].manda & 31;
+    nota | vol << 16
+}
+
+// ---- El procesador ----
+
+fn coge(m: mut Huc) -> U32 { let p = m.pc; m.pc = (p + 1) & 65535; lee(mut m, p) }
+fn coge16(m: mut Huc) -> U32 { let b = coge(mut m); let a = coge(mut m); b | a << 8 }
+fn lee16(m: mut Huc, a: U32) -> U32 { let b = lee(mut m, a & 65535); let h = lee(mut m, (a + 1) & 65535); b | h << 8 }
+/// La página cero de este procesador está en 2000, y la pila, en 2100.
+fn cero(m: mut Huc) -> U32 { let a = coge(mut m); 8192 | a }
+fn cero_mas(m: mut Huc, i: U32) -> U32 { let a = coge(mut m); 8192 | (a + i) & 255 }
+fn puntero(m: mut Huc, a: U32) -> U32 { let b = lee(mut m, a); let h = lee(mut m, 8192 | (a + 1) & 255); b | h << 8 }
+/// Mete un byte en la pila.
+pub fn mete(m: mut Huc, v: U32) { let s = m.sp; pon(mut m, 8448 | s, v & 255); m.sp = (s + 255) & 255; }
+fn saca(m: mut Huc) -> U32 { m.sp = (m.sp + 1) & 255; let s = m.sp; lee(mut m, 8448 | s) }
+fn nz(m: mut Huc, v: U32) { m.n = v & 128; m.z = v & 255; }
+
+fn estado(m: ref Huc) -> U32 {
+    m.n | m.v << 6 | (if m.decimal { 8 } else { 0 }) | (if m.tapa { 4 } else { 0 }) | (if m.z == 0 { 2 } else { 0 }) | m.c
+}
+
+fn pon_estado(m: mut Huc, p: U32) {
+    m.n = p & 128;
+    m.v = (p >> 6) & 1;
+    m.decimal = p & 8 != 0;
+    m.tapa = p & 4 != 0;
+    m.z = (p & 2) ^ 2;
+    m.c = p & 1;
+}
+
+fn entra(m: mut Huc, vector: U32, p: U32) {
+    let pc = m.pc;
+    mete(mut m, pc >> 8);
+    mete(mut m, pc);
+    mete(mut m, p);
+    m.tapa = true;
+    m.decimal = false;
+    m.ultima = 0;
+    m.pc = lee16(mut m, vector);
+    m.t += 8;
+}
+
+fn suma(m: mut Huc, a: U32, d: U32) -> U32 {
+    if m.decimal {
+        m.t += 1;
+        let mut bajo = (a & 15) + (d & 15) + m.c;
+        if bajo > 9 { bajo += 6; }
+        let mut r = (a & 240) + (d & 240) + (if bajo > 15 { 16 } else { 0 });
+        if r > 159 { r += 96; }
+        m.c = if r > 255 { 1 } else { 0 };
+        let x = (r & 240) | (bajo & 15);
+        nz(mut m, x);
+        return x;
+    }
+    let r = a + d + m.c;
+    m.v = ((a ^ r) & (d ^ r) & 128) >> 7;
+    m.c = r >> 8;
+    nz(mut m, r);
+    r & 255
+}
+
+fn resta(m: mut Huc, a: U32, d: U32) -> U32 {
+    if not m.decimal { return suma(mut m, a, d ^ 255); }
+    m.t += 1;
+    let lleva = 1 - m.c;
+    let bien = a >= d + lleva;
+    let mut bajo = (a & 15) + 16 - (d & 15) - lleva;
+    let mut alto = (a >> 4) + 16 - (d >> 4);
+    // Quitar seis o sumar diez es lo mismo: solo valen los cuatro bits de abajo.
+    if bajo < 16 { bajo += 10; alto -= 1; }
+    if alto < 16 { alto += 10; }
+    m.c = if bien { 1 } else { 0 };
+    let x = (alto & 15) << 4 | (bajo & 15);
+    nz(mut m, x);
+    x
+}
+
+fn compara(m: mut Huc, r: U32, d: U32) { m.c = if r >= d { 1 } else { 0 }; nz(mut m, (r + 256 - d) & 255); }
+
+fn salta(m: mut Huc, si: Bool) {
+    let d = coge(mut m);
+    m.t += 2;
+    if si { m.t += 2; m.pc = (m.pc + (d ^ 128) + 65408) & 65535; }
+}
+
+/// Las ocho cuentas con A: o, y, o solo uno, suma, guarda, carga, compara y resta.
+fn cuenta(m: mut Huc, q: U32, dir: U32) {
+    if q == 4 { let a = m.a; pon(mut m, dir, a); return (); }
+    let d = lee(mut m, dir);
+    if q == 5 { m.a = d; nz(mut m, d); return (); }
+    if q == 6 { let a = m.a; compara(mut m, a, d); return (); }
+    if q == 7 { let a = m.a; m.a = resta(mut m, a, d); return (); }
+    // Tras la orden SET, la cuenta no se hace con A sino con el byte de la página cero al que apunta X.
+    let en_x = m.ultima == 244;
+    let donde = 8192 | m.x;
+    let a = if en_x { m.t += 3; lee(mut m, donde) } else { m.a };
+    let r = if q == 0 { a | d } else { if q == 1 { a & d } else { if q == 2 { a ^ d } else { suma(mut m, a, d) } } };
+    if q < 3 { nz(mut m, r); }
+    if en_x { pon(mut m, donde, r); } else { m.a = r; }
+}
+
+/// Las órdenes que cambian un byte: desplazar, rodar, restar uno y sumar uno.
+fn cambia(m: mut Huc, q: U32, v: U32) -> U32 {
+    let mut r = v;
+    if q == 0 { r = v << 1; m.c = v >> 7; }
+    if q == 1 { r = v << 1 | m.c; m.c = v >> 7; }
+    if q == 2 { r = v >> 1; m.c = v & 1; }
+    if q == 3 { r = v >> 1 | m.c << 7; m.c = v & 1; }
+    if q == 6 { r = v + 255; }
+    if q == 7 { r = v + 1; }
+    r = r & 255;
+    nz(mut m, r);
+    r
+}
+
+fn cambia_en(m: mut Huc, q: U32, dir: U32) { let v = lee(mut m, dir); let r = cambia(mut m, q, v); pon(mut m, dir, r); }
+fn prueba(m: mut Huc, d: U32, con: U32) { m.n = d & 128; m.v = (d >> 6) & 1; m.z = d & con; }
+
+/// Enciende (TSB) o apaga (TRB) en la memoria los bits que tenga A.
+fn enciende(m: mut Huc, dir: U32, si: Bool) {
+    let d = lee(mut m, dir);
+    let r = if si { d | m.a } else { d & (m.a ^ 255) };
+    prueba(mut m, d, 255);
+    m.z = r;
+    pon(mut m, dir, r);
+}
+
+/// Copia un trozo de memoria: de cada lado se puede avanzar, retroceder, quedarse quieto o ir y venir.
+fn copia(m: mut Huc, op: U32) {
+    let mut de = coge16(mut m);
+    let mut a = coge16(mut m);
+    let n0 = coge16(mut m);
+    let n: U64 = if n0 == 0 { 65536 } else { n0 };
+    m.t += 17 + n * 6;
+    for i in 0..n {
+        let par = i & 1 == 0;
+        let v = lee(mut m, de);
+        pon(mut m, a, v);
+        if op == 115 { de += 1; a += 1; }
+        if op == 195 { de += 65535; a += 65535; }
+        if op == 211 { de += 1; }
+        if op == 227 { de += 1; if par { a += 1; } else { a += 65535; } }
+        if op == 243 { if par { de += 1; } else { de += 65535; } a += 1; }
+        de = de & 65535;
+        a = a & 65535;
+    }
+}
+
+/// Atiende las interrupciones que se hayan pedido hasta ahora.
+fn atiende(m: mut Huc) {
+    if m.t >= m.pinta { m.pinta += pantalla(); if m.video_control & 8 != 0 { m.pide = m.pide | 2; } }
+    if m.con_reloj and m.t >= m.cuenta { m.cuenta += m.recarga; m.pide = m.pide | 4; }
+    if m.tapa or m.ultima == 244 { return (); }
+    let hay = m.pide & (m.quita ^ 7);
+    if hay == 0 { return (); }
+    let p = estado(ref m);
+    if hay & 4 != 0 { entra(mut m, 65530, p); } else { entra(mut m, 65528, p); }
+}
+
+/// ¿Está esperando a la próxima interrupción?
+pub fn espera(m: ref Huc) -> Bool { m.pc == casa() }
+
+/// Hace una orden, o espera hasta el pulso `hasta` si no hay nada que hacer.
+pub fn anda(m: mut Huc, hasta: U64) {
+    atiende(mut m);
+    if m.pc == casa() {
+        if m.tapa { m.tapa = false; atiende(mut m); if m.pc != casa() { return (); } }
+        duerme(mut m, hasta);
+        return ();
+    }
+    let de = m.pc;
+    paso(mut m);
+    // Un salto a sí mismo es otra forma de esperar.
+    if m.pc <= de and de - m.pc < 24 and (m.ultima == 128 or m.ultima == 76 or m.ultima & 31 == 16 or m.ultima & 15 == 15) {
+        // Y también dar vueltas mirando algo que solo puede cambiar una interrupción.
+        let a: U64 = m.pc << 16 | m.x << 8 | m.y;
+        let d: U64 = de;
+        let b: U64 = m.a << 16 | m.sp << 8 | estado(ref m);
+        if m.vuelta[0] == a and m.vuelta[1] == b and m.vuelta[2] == m.toques and m.vuelta[3] == d { duerme(mut m, hasta); }
+        m.vuelta[0] = a;
+        m.vuelta[1] = b;
+        m.vuelta[2] = m.toques;
+        m.vuelta[3] = d;
+    }
+}
+
+fn duerme(m: mut Huc, hasta: U64) {
+    let mut a = if m.pinta < hasta { m.pinta } else { hasta };
+    if m.con_reloj and m.cuenta < a { a = m.cuenta; }
+    if a > m.t { m.t = a; }
+}
+
+fn paso(m: mut Huc) {
+    let op = coge(mut m);
+    let fila = op >> 5;
+    let col = op & 31;
+    let x = m.x;
+    let y = m.y;
+    if op & 3 == 1 and op != 137 or col == 18 {
+        let modo = col >> 2;
+        let mut dir: U32 = 0;
+        if col == 18 { let p = cero(mut m); dir = puntero(mut m, p); m.t += 7; }
+        else {
+            if modo == 0 { let p = cero_mas(mut m, x); dir = puntero(mut m, p); m.t += 7; }
+            if modo == 1 { dir = cero(mut m); m.t += 4; }
+            if modo == 2 { dir = m.pc; m.pc = (dir + 1) & 65535; m.t += 2; }
+            if modo == 3 { dir = coge16(mut m); m.t += 5; }
+            if modo == 4 { let p = cero(mut m); dir = puntero(mut m, p) + y; m.t += 7; }
+            if modo == 5 { dir = cero_mas(mut m, x); m.t += 4; }
+            if modo == 6 { dir = coge16(mut m) + y; m.t += 5; }
+            if modo == 7 { dir = coge16(mut m) + x; m.t += 5; }
+        }
+        cuenta(mut m, fila, dir & 65535);
+        m.ultima = op;
+        return ();
+    }
+    if op & 7 == 7 { con_bits(mut m, op); m.ultima = op; return (); }
+    if op & 7 == 6 and fila != 4 and fila != 5 {
+        if col == 6 { let d = cero(mut m); m.t += 6; cambia_en(mut m, fila, d); }
+        if col == 22 { let d = cero_mas(mut m, x); m.t += 6; cambia_en(mut m, fila, d); }
+        if col == 14 { let d = coge16(mut m); m.t += 7; cambia_en(mut m, fila, d); }
+        if col == 30 { let d = coge16(mut m) + x; m.t += 7; cambia_en(mut m, fila, d & 65535); }
+        m.ultima = op;
+        return ();
+    }
+    if col == 16 {
+        let si = if fila < 2 { m.n != 0 } else { if fila < 4 { m.v != 0 } else { if fila < 6 { m.c != 0 } else { m.z == 0 } } };
+        salta(mut m, si == (fila & 1 == 1));
+        m.ultima = op;
+        return ();
+    }
+    otras(mut m, op, x, y);
+    m.ultima = op;
+}
+
+/// Encender o apagar un bit de la página cero, y saltar según uno.
+fn con_bits(m: mut Huc, op: U32) {
+    let d = cero(mut m);
+    let v = lee(mut m, d);
+    let bit = 1 << ((op >> 4) & 7);
+    if op & 8 == 0 { m.t += 7; pon(mut m, d, if op & 128 != 0 { v | bit } else { v & (bit ^ 255) }); return (); }
+    m.t += 4;
+    salta(mut m, (v & bit != 0) == (op & 128 != 0));
+}
+
+fn otras(m: mut Huc, op: U32, x: U32, y: U32) {
+    m.t += 2;
+    match op {
+        0 => { m.pc = (m.pc + 1) & 65535; let p = estado(ref m) | 16; entra(mut m, 65526, p); },
+        2 => { m.x = y; m.y = x; m.t += 1; },
+        34 => { m.x = m.a; m.a = x; m.t += 1; },
+        66 => { m.y = m.a; m.a = y; m.t += 1; },
+        3 => { let v = coge(mut m); m.t += 3; pon_video(mut m, 0, v); },
+        19 => { let v = coge(mut m); m.t += 3; pon_video(mut m, 2, v); },
+        35 => { let _v = coge(mut m); m.t += 3; },
+        4 => { let d = cero(mut m); m.t += 4; enciende(mut m, d, true); },
+        12 => { let d = coge16(mut m); m.t += 5; enciende(mut m, d, true); },
+        20 => { let d = cero(mut m); m.t += 4; enciende(mut m, d, false); },
+        28 => { let d = coge16(mut m); m.t += 5; enciende(mut m, d, false); },
+        8 => { let p = estado(ref m) | 16; mete(mut m, p); m.t += 1; },
+        40 => { let p = saca(mut m); pon_estado(mut m, p); m.t += 2; },
+        72 => { let v = m.a; mete(mut m, v); m.t += 1; },
+        104 => { let v = saca(mut m); m.a = v; nz(mut m, v); m.t += 2; },
+        90 => { mete(mut m, y); m.t += 1; },
+        122 => { let v = saca(mut m); m.y = v; nz(mut m, v); m.t += 2; },
+        218 => { mete(mut m, x); m.t += 1; },
+        250 => { let v = saca(mut m); m.x = v; nz(mut m, v); m.t += 2; },
+        10 => { let v = m.a; m.a = cambia(mut m, 0, v); },
+        42 => { let v = m.a; m.a = cambia(mut m, 1, v); },
+        74 => { let v = m.a; m.a = cambia(mut m, 2, v); },
+        106 => { let v = m.a; m.a = cambia(mut m, 3, v); },
+        26 => { let v = m.a; m.a = cambia(mut m, 7, v); },
+        58 => { let v = m.a; m.a = cambia(mut m, 6, v); },
+        24 => { m.c = 0; },
+        56 => { m.c = 1; },
+        88 => { m.tapa = false; },
+        120 => { m.tapa = true; },
+        184 => { m.v = 0; },
+        216 => { m.decimal = false; },
+        248 => { m.decimal = true; },
+        32 => { let d = coge16(mut m); llama(mut m, d); m.t += 5; },
+        68 => { let d = coge(mut m); let a = (m.pc + (d ^ 128) + 65408) & 65535; llama(mut m, a); m.t += 6; },
+        96 => { let b = saca(mut m); let h = saca(mut m); m.pc = ((b | h << 8) + 1) & 65535; m.t += 5; },
+        64 => { let p = saca(mut m); pon_estado(mut m, p); let b = saca(mut m); let h = saca(mut m); m.pc = b | h << 8; m.t += 5; },
+        76 => { m.pc = coge16(mut m); m.t += 2; },
+        108 => { let p = coge16(mut m); m.pc = lee16(mut m, p); m.t += 5; },
+        124 => { let p = coge16(mut m) + x; m.pc = lee16(mut m, p); m.t += 5; },
+        128 => { m.t -= 2; salta(mut m, true); },
+        36 => { let d = cero(mut m); let v = lee(mut m, d); let a = m.a; prueba(mut m, v, a); m.t += 2; },
+        44 => { let d = coge16(mut m); let v = lee(mut m, d); let a = m.a; prueba(mut m, v, a); m.t += 3; },
+        52 => { let d = cero_mas(mut m, x); let v = lee(mut m, d); let a = m.a; prueba(mut m, v, a); m.t += 2; },
+        60 => { let d = coge16(mut m) + x; let v = lee(mut m, d & 65535); let a = m.a; prueba(mut m, v, a); m.t += 3; },
+        137 => { let v = coge(mut m); let a = m.a; prueba(mut m, v, a); },
+        131 => { let k = coge(mut m); let d = cero(mut m); let v = lee(mut m, d); prueba(mut m, v, k); m.t += 5; },
+        147 => { let k = coge(mut m); let d = coge16(mut m); let v = lee(mut m, d); prueba(mut m, v, k); m.t += 6; },
+        163 => { let k = coge(mut m); let d = cero_mas(mut m, x); let v = lee(mut m, d); prueba(mut m, v, k); m.t += 5; },
+        179 => { let k = coge(mut m); let d = coge16(mut m) + x; let v = lee(mut m, d & 65535); prueba(mut m, v, k); m.t += 6; },
+        67 => { let k = coge(mut m); m.t += 2; for i in 0..8 { let j: U32 = i; if (k >> j) & 1 == 1 { m.a = m.ventana[i]; } } },
+        83 => { let k = coge(mut m); m.t += 3; for i in 0..8 { let j: U32 = i; if (k >> j) & 1 == 1 { m.ventana[i] = m.a; } } },
+        84 => { m.t += 1; },
+        212 => { m.t += 1; },
+        244 => {},
+        98 => { m.a = 0; },
+        130 => { m.x = 0; },
+        194 => { m.y = 0; },
+        100 => { let d = cero(mut m); pon(mut m, d, 0); m.t += 2; },
+        116 => { let d = cero_mas(mut m, x); pon(mut m, d, 0); m.t += 2; },
+        156 => { let d = coge16(mut m); pon(mut m, d, 0); m.t += 3; },
+        158 => { let d = coge16(mut m) + x; pon(mut m, d & 65535, 0); m.t += 3; },
+        132 => { let d = cero(mut m); pon(mut m, d, y); m.t += 2; },
+        134 => { let d = cero(mut m); pon(mut m, d, x); m.t += 2; },
+        148 => { let d = cero_mas(mut m, x); pon(mut m, d, y); m.t += 2; },
+        150 => { let d = cero_mas(mut m, y); pon(mut m, d, x); m.t += 2; },
+        140 => { let d = coge16(mut m); pon(mut m, d, y); m.t += 3; },
+        142 => { let d = coge16(mut m); pon(mut m, d, x); m.t += 3; },
+        160 => { let v = coge(mut m); m.y = v; nz(mut m, v); },
+        162 => { let v = coge(mut m); m.x = v; nz(mut m, v); },
+        164 => { let d = cero(mut m); let v = lee(mut m, d); m.y = v; nz(mut m, v); m.t += 2; },
+        166 => { let d = cero(mut m); let v = lee(mut m, d); m.x = v; nz(mut m, v); m.t += 2; },
+        180 => { let d = cero_mas(mut m, x); let v = lee(mut m, d); m.y = v; nz(mut m, v); m.t += 2; },
+        182 => { let d = cero_mas(mut m, y); let v = lee(mut m, d); m.x = v; nz(mut m, v); m.t += 2; },
+        172 => { let d = coge16(mut m); let v = lee(mut m, d); m.y = v; nz(mut m, v); m.t += 3; },
+        174 => { let d = coge16(mut m); let v = lee(mut m, d); m.x = v; nz(mut m, v); m.t += 3; },
+        188 => { let d = coge16(mut m) + x; let v = lee(mut m, d & 65535); m.y = v; nz(mut m, v); m.t += 3; },
+        190 => { let d = coge16(mut m) + y; let v = lee(mut m, d & 65535); m.x = v; nz(mut m, v); m.t += 3; },
+        192 => { let v = coge(mut m); compara(mut m, y, v); },
+        224 => { let v = coge(mut m); compara(mut m, x, v); },
+        196 => { let d = cero(mut m); let v = lee(mut m, d); compara(mut m, y, v); m.t += 2; },
+        228 => { let d = cero(mut m); let v = lee(mut m, d); compara(mut m, x, v); m.t += 2; },
+        204 => { let d = coge16(mut m); let v = lee(mut m, d); compara(mut m, y, v); m.t += 3; },
+        236 => { let d = coge16(mut m); let v = lee(mut m, d); compara(mut m, x, v); m.t += 3; },
+        136 => { m.y = (y + 255) & 255; nz(mut m, y + 255); },
+        200 => { m.y = (y + 1) & 255; nz(mut m, y + 1); },
+        202 => { m.x = (x + 255) & 255; nz(mut m, x + 255); },
+        232 => { m.x = (x + 1) & 255; nz(mut m, x + 1); },
+        138 => { m.a = x; nz(mut m, x); },
+        152 => { m.a = y; nz(mut m, y); },
+        168 => { m.y = m.a; let v = m.a; nz(mut m, v); },
+        170 => { m.x = m.a; let v = m.a; nz(mut m, v); },
+        154 => { m.sp = x; },
+        186 => { m.x = m.sp; let v = m.sp; nz(mut m, v); },
+        115 => { copia(mut m, op); },
+        195 => { copia(mut m, op); },
+        211 => { copia(mut m, op); },
+        227 => { copia(mut m, op); },
+        243 => { copia(mut m, op); },
+        _ => {},
+    }
+}
+
+fn llama(m: mut Huc, a: U32) {
+    let p = (m.pc + 65535) & 65535;
+    mete(mut m, p >> 8);
+    mete(mut m, p);
+    m.pc = a;
+}
