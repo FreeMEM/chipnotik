@@ -312,7 +312,7 @@ pub fn una(db: ref Db, ruta: ref Text) -> Result[List[Ficha], Fallo] effects { e
 pub fn es_ajeno(ruta: ref Text) -> Bool effects { alloc } {
     let mut fin = "";
     for t in ruta.split(".") { fin = t.copy(); }
-    let ajenos: List[Text] = ["FLAC", "MP3", "OGG", "OPUS", "M4A", "AAC", "WAV", "WMA", "APE", "MKV", "MP4", "AVI", "MOV", "WEBM", "ISO", "JPG", "JPEG", "PNG", "PDF", "GSFLIB", "PSFLIB", "PSF2LIB", "2SFLIB", "SSFLIB", "DSFLIB", "USFLIB", "SNSFLIB"];
+    let ajenos: List[Text] = ["FLAC", "MP3", "OGG", "OPUS", "M4A", "AAC", "WAV", "WMA", "APE", "MKV", "MP4", "AVI", "MOV", "WEBM", "ISO", "JPG", "JPEG", "PNG", "PDF", "GSFLIB", "PSFLIB", "PSF2LIB", "2SFLIB", "SSFLIB", "DSFLIB", "USFLIB", "SNSFLIB", "QSFLIB"];
     ajenos.contains(fin.to_upper())
 }
 
