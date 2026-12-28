@@ -48,9 +48,20 @@ is in Spanish.
 | Control + F | favorite |
 | Control + L | your lists |
 | Control + O | choose another music folder |
+| Control + E | go to the web, or back to your music |
+| Tab | next folder; on the web, tunes or demos |
 | Control + S, R, G | shuffle, repeat, same loudness for all |
 | Control + P | show or hide the patterns, like in a tracker; if the song has none, the notes each voice is playing |
 | F11, Control + Q | full screen, quit |
+
+### On the web
+
+"En la web" shows the Chipnotik index with its filters: machine, party placings, year, sort order. A tune is downloaded when you
+pick it, with the files it needs, and stays in `de la web` inside your folder, so next time it plays offline. Demo videos open in
+their own window if `webkit2gtk-4.1` is installed; otherwise, in your browser.
+
+It only talks to the Chipnotik site, to Modland, where the tunes come from, and to YouTube when you watch a video. It sends nothing
+of yours and needs no account.
 
 It also answers to the media keys of your desktop.
 
@@ -75,8 +86,8 @@ sound exactly like the original.
 You need the [Pacto](https://github.com/FreeMEM/pacto) compiler, `clang` and these libraries:
 
 ```
-sudo apt install clang pkg-config libsdl3-dev libfluidsynth-dev libsqlite3-dev libfreetype-dev libfontconfig-dev libsystemd-dev   # Debian 13
-sudo pacman -S clang pkgconf sdl3 fluidsynth sqlite freetype2 fontconfig   # Arch
+sudo apt install clang pkg-config libsdl3-dev libfluidsynth-dev libsqlite3-dev libfreetype-dev libfontconfig-dev libsystemd-dev libcurl4-openssl-dev libwebkit2gtk-4.1-dev   # Debian 13
+sudo pacman -S clang pkgconf sdl3 fluidsynth sqlite freetype2 fontconfig curl webkit2gtk-4.1   # Arch
 PACTO=/path/to/pacto ./construir.sh
 ```
 

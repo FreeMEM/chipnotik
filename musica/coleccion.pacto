@@ -57,6 +57,8 @@ pub fn abrir(leer: ref Key[FsRead], escribir: ref Key[FsWrite]) -> Result[Db, Fa
     // Los números de las canciones de un KSS o un HES: hay que escucharlo entero para saberlos.
     sqlite.ejecutar(ref db, ref "create table if not exists duran (ruta text not null, cual integer not null, ms integer not null, baja integer not null, primary key (ruta, cual))", ref nada)?;
     sqlite.ejecutar(ref db, ref "create table if not exists numeros (ruta text primary key, lista text not null)", ref nada)?;
+    // Las que se han bajado de la web, con el número que tienen en ella.
+    sqlite.ejecutar(ref db, ref "create table if not exists de_web (id text primary key, ruta text not null)", ref nada)?;
     // Los ficheros que no son canciones, para no volver a mirarlos cada vez. Se olvidan a los siete días, y cuando el programa
     // aprende un formato: si no, los que ya estaban no saldrían nunca.
     sqlite.ejecutar(ref db, ref "create table if not exists otros (ruta text primary key, sabe integer not null, dia integer not null)", ref nada)?;
@@ -220,7 +222,7 @@ pub fn maquinas(db: ref Db) -> Result[List[Text], Fallo] effects { extern, alloc
     for f in sqlite.consultar(ref db, ref "select distinct maquina from canciones order by 1", ref nada)? {
         let m = texto(ref f[0]);
         if m == "" { sueltas = true; } else {
-            if m.starts_with("añadidas") { l.push(m.copy()); } else { suyas.push(m.copy()); }
+            if m.starts_with("añadidas") or m == "de la web" { l.push(m.copy()); } else { suyas.push(m.copy()); }
         }
     }
     if suyas.len() == 1 and not sueltas {
@@ -272,6 +274,25 @@ pub fn intercambia(db: ref Db, lista: ref Text, una: ref Text, otra: ref Text) -
         Dato.Texto(una.copy()), Dato.Texto(otra.copy()), Dato.Texto(lista.copy()), Dato.Texto(una.copy()), Dato.Texto(otra.copy()), Dato.Texto(lista.copy()),
     ];
     sqlite.ejecutar(ref db, ref "update en_lista set orden = (select sum(e.orden) from en_lista e where e.ruta in (?, ?) and e.lista = ?) - orden where ruta in (?, ?) and lista = ?", ref v)
+}
+
+/// La ruta de una canción de la web que ya se bajó, o "".
+pub fn de_la_web(db: ref Db, id: ref Text) -> Text effects { extern, alloc, fs.read, fs.write } {
+    let v = [Dato.Texto(id.copy())];
+    match sqlite.consultar(ref db, ref "select w.ruta from de_web w join canciones c on c.ruta = w.ruta where w.id = ?", ref v) {
+        Ok(l) => if l.len() > 0 { texto(ref l[0][0]) } else { "" },
+        Err(_) => "",
+    }
+}
+
+/// Apunta una canción que se ha bajado de la web, con el título y el autor que tiene allí. Da false si no se sabe tocar.
+pub fn llega_de_la_web(leer: ref Key[FsRead], db: ref Db, id: ref Text, ruta: ref Text, titulo: ref Text, autor: ref Text) -> Result[Bool, Fallo] effects { par, extern, alloc, fs.read, fs.write } {
+    if not apunta(ref leer, ref db, ref ruta)? { return Ok(false); }
+    let v = [Dato.Texto(titulo.copy()), Dato.Texto(autor.copy()), Dato.Texto(ruta.copy())];
+    sqlite.ejecutar(ref db, ref "update canciones set titulo = ?, autor = ? where ruta = ?", ref v)?;
+    let w = [Dato.Texto(id.copy()), Dato.Texto(ruta.copy())];
+    sqlite.ejecutar(ref db, ref "insert or replace into de_web values (?, ?)", ref w)?;
+    Ok(true)
 }
 
 /// Marca una canción como favorita, o deja de hacerlo.

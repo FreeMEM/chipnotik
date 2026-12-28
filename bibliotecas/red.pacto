@@ -1,0 +1,97 @@
+module bibliotecas.red level 1
+
+// Bajar ficheros de internet sin parar el programa: se piden, y se pregunta si han llegado. Solo por https.
+
+extern "C" lib "libcurl" {
+    type RedC drop pacto_red_cierra;
+    fn pacto_red_abre() -> Option[RedC] effects { alloc };
+    fn pacto_red_casa() -> CPtr[U8];
+    fn pacto_red_pide(r: ref RedC, url: ref Text, tope: I64) -> I32 effects { alloc };
+    fn pacto_red_mira(r: ref RedC, i: I32) -> I32 effects { alloc };
+    fn pacto_red_largo(r: ref RedC, i: I32) -> I64;
+    fn pacto_red_copia(r: ref RedC, i: I32, de: I64, a: mut Array[U8, 4096]) -> I32;
+    fn pacto_red_suelta(r: ref RedC, i: I32);
+    fn pacto_red_carpeta(ruta: ref Text) -> Bool effects { fs.write };
+}
+
+/// Lo que hace falta para pedir. Se cierra sola, y deja lo que esté a medias.
+pub type Red { r: RedC }
+
+/// Cómo va una petición.
+pub enum Va { EnMarcha, Llego(datos: List[U8]), NoEsta, Falla }
+
+/// Prepara la red. No se conecta a nada hasta que se pide algo.
+pub fn abrir() -> Option[Red] effects { extern, alloc } {
+    match unsafe "no recibe nada" { pacto_red_abre() } { Some(r) => Some(Red { r: r }), None => None }
+}
+
+/// La dirección de la web de Chipnotik, sin la barra del final.
+pub fn casa() -> Text effects { extern, alloc } {
+    let t = unsafe "da siempre una cadena, y se copia" { Text.de_c(pacto_red_casa()) };
+    t.unwrap_or("")
+}
+
+/// Empieza a bajar una dirección. Da el número de la petición, o -1 si hay demasiadas a la vez: se pide otra vez luego.
+pub fn pide(r: ref Red, url: ref Text, tope: I64) -> I32 effects { extern, alloc } requires tope > 0 "algo ocupará" {
+    match url.con_cero() {
+        None => -1,
+        Some(z) => unsafe "z acaba en cero, y curl la copia" { pacto_red_pide(ref r.r, ref z, tope) },
+    }
+}
+
+/// Mira si ha llegado. Si ya no está en marcha, la petición se acaba y su número queda libre.
+pub fn mira(r: ref Red, cual: I32) -> Va effects { extern, alloc } {
+    let e = unsafe "el número se comprueba dentro" { pacto_red_mira(ref r.r, cual) };
+    if e == 0 { return Va.EnMarcha; }
+    let mut d: List[U8] = [];
+    if e == 1 {
+        let largo = unsafe "el número se comprueba dentro" { pacto_red_largo(ref r.r, cual) };
+        let mut trozo: Array[U8, 4096] = Array.fill(0);
+        let mut van: I64 = 0;
+        while van < largo {
+            let n = unsafe "escribe como mucho 4096 bytes y hay sitio para 4096" { pacto_red_copia(ref r.r, cual, van, mut trozo) };
+            for i in 0..n { d.push(trozo[i]); }
+            van = if n > 0 { van + n } else { largo };
+        }
+    }
+    deja(ref r, cual);
+    if e == 1 { return Va.Llego(d); }
+    if e == 2 { return Va.NoEsta; }
+    Va.Falla
+}
+
+/// Deja de bajar una.
+pub fn deja(r: ref Red, cual: I32) effects { extern } { unsafe "el número se comprueba dentro" { pacto_red_suelta(ref r.r, cual) } }
+
+/// Guarda un fichero dentro de lo que abre la llave, creando antes sus carpetas. No pisa ninguno: si ya está, lo deja como está.
+pub fn guardar(escribir: ref Key[FsWrite], leer: ref Key[FsRead], ruta: ref Text, datos: List[U8]) -> Bool effects { extern, alloc, fs.read, fs.write } {
+    if leer.read_bytes(ruta.copy()).is_ok() { return true; }
+    let partes = ruta.split("/");
+    let mut carpeta = "";
+    for i in 0..partes.len() - 1 {
+        carpeta = if i == 0 { partes[0].copy() } else { carpeta + "/" + partes[i] };
+        // La llave da la ruta de un fichero que podría estar dentro solo si la carpeta ya existe.
+        let hay = unsafe "solo se mira si se puede" { escribir.ruta_c(carpeta + "/.x") };
+        if not hay.is_ok() {
+            match unsafe "solo se crea como carpeta" { escribir.ruta_c(carpeta.copy()) } {
+                Err(_) => { return false; },
+                Ok(r) => match r.con_cero() {
+                    None => { return false; },
+                    Some(z) => { if not unsafe "z acaba en cero" { pacto_red_carpeta(ref z) } { return false; } },
+                },
+            }
+        }
+    }
+    escribir.write_bytes(ruta.copy(), datos).is_ok()
+}
+
+/// Un trozo de dirección, con lo que no es letra ni número escrito como %XX. Las barras se quedan si `barras`.
+pub fn escapa(t: ref Text, barras: Bool) -> Text effects { alloc } {
+    let cifras = "0123456789ABCDEF".bytes();
+    let mut b: List[U8] = [];
+    for x in t.bytes() {
+        let sirve = (x >= 48 and x <= 57) or (x >= 65 and x <= 90) or (x >= 97 and x <= 122) or x == 45 or x == 46 or x == 95 or x == 126;
+        if sirve or (barras and x == 47) { b.push(x); } else { b.push(37); b.push(cifras[x >> 4]); b.push(cifras[x & 15]); }
+    }
+    b.utf8().unwrap_or("")
+}

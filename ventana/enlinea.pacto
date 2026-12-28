@@ -1,0 +1,357 @@
+module ventana.enlinea level 1
+
+use bibliotecas.red
+use bibliotecas.red.{Red, Va}
+use musica.coleccion.{Ficha}
+use musica.fichero
+use musica.fichero.{Estante}
+
+// Lo que hay en la web de Chipnotik, visto desde la ventana: las listas con sus filtros, y las canciones, que se bajan de
+// Modland al pulsarlas. Todo llega en texto, una cosa por línea y los datos separados por tabuladores.
+//
+// Nada de lo que llega es de fiar: hay un tope para cada cosa, los números se comprueban, y un nombre de fichero que se salga
+// de su carpeta no se usa. Lo bajado va a "de la web", dentro de la carpeta de la música, y nunca pisa otro fichero.
+
+pub type Valor { clave: Text, nombre: Text, cuantas: Text }
+
+/// Un filtro: "Máquina", con sus valores y el elegido.
+pub type Filtro { clave: Text, nombre: Text, valores: List[Valor], va: U64 }
+
+/// Las canciones o las demos, cada una con sus filtros. `pide` es la petición que los trae, o -1.
+type Parte { filtros: List[Filtro], pide: I32 }
+
+/// Una canción que se está bajando: primero se pregunta cómo se llaman sus ficheros, y luego se traen de uno en uno.
+type Bajando {
+    id: Text,
+    titulo: Text,
+    autor: Text,
+    ruta: Text,
+    estante: Estante,
+    /// Los que faltan por pedir, y los que ya se han intentado.
+    faltan: List[Text],
+    pedidos: List[Text],
+    pide: I32,
+    ocupa: U64,
+}
+
+pub type Web {
+    /// Vacía si no hay manera de usar la red.
+    red: List[Red],
+    casa: Text,
+    partes: List[Parte],
+    /// 0, canciones; 1, demos.
+    que: U64,
+    /// El filtro que se está eligiendo, más uno; 0, ninguno.
+    abierto: U64,
+    /// Cuándo ha cambiado lo que se busca, y si hay que pedirlo: se espera a que se deje de escribir.
+    cambiada: U64,
+    sucia: Bool,
+    pide: I32,
+    pagina: U64,
+    total: U64,
+    por_pagina: U64,
+    baja: List[Bajando],
+}
+
+/// Lo que ha llegado de la web desde la última vez.
+pub enum Novedad {
+    Nada,
+    Filtros,
+    /// Una página de la lista; `sigue` si va detrás de las que ya había.
+    Lista(fichas: List[Ficha], sigue: Bool),
+    NoContesta,
+}
+
+/// Cómo va lo que se está bajando.
+pub enum Bajada {
+    Nada,
+    /// Ya está en la carpeta, con su título y su autor.
+    Lista(id: Text, ruta: Text, titulo: Text, autor: Text),
+    Falla(que: Text),
+}
+
+/// La parte de la web, sin haber pedido nada todavía.
+pub fn nueva() -> Web effects { alloc } {
+    Web {
+        red: [], casa: "", partes: [Parte { filtros: [], pide: -1 }, Parte { filtros: [], pide: -1 }], que: 0, abierto: 0, cambiada: 0, sucia: false, pide: -1,
+        pagina: 0, total: 0, por_pagina: 50, baja: [],
+    }
+}
+
+fn nombre_de(que: U64) -> Text { if que == 0 { "canciones" } else { "demos" } }
+
+/// ¿Está esperando algo?
+pub fn ocupada(w: ref Web) -> Bool {
+    if w.sucia or w.pide >= 0 or w.baja.len() > 0 { return true; }
+    for p in w.partes { if p.pide >= 0 { return true; } }
+    false
+}
+
+/// Entra en la web, o cambia entre canciones y demos.
+pub fn entra(w: mut Web, que: U64, ahora: U64) -> Bool effects { extern, alloc } requires que < 2 "hay canciones y demos" {
+    if w.red.len() == 0 {
+        match red.abrir() { Some(r) => { w.red.push(r); }, None => { return false; }, }
+        w.casa = red.casa();
+    }
+    w.que = que;
+    w.abierto = 0;
+    let d = w.casa + "/api/escritorio/filtros/" + nombre_de(que);
+    if w.partes[que].filtros.len() == 0 and w.partes[que].pide < 0 { w.partes[que].pide = red.pide(ref w.red[0], ref d, 262144); }
+    cambia(mut w, ahora);
+    true
+}
+
+/// Ha cambiado lo que se busca.
+pub fn cambia(w: mut Web, ahora: U64) effects { extern } {
+    if w.pide >= 0 and w.red.len() > 0 { red.deja(ref w.red[0], w.pide); }
+    w.pide = -1;
+    w.pagina = 0;
+    w.sucia = true;
+    w.cambiada = ahora;
+}
+
+/// Pide la página siguiente, si la hay.
+pub fn sigue(w: mut Web, tengo: U64) {
+    if w.pide < 0 and not w.sucia and w.pagina > 0 and w.pagina < 200 and tengo < w.total { w.sucia = true; w.cambiada = 0; }
+}
+
+fn direccion(w: ref Web, busca: ref Text) -> Text effects { alloc } {
+    let mut d = w.casa + "/api/escritorio/" + nombre_de(w.que) + "?p=" + (w.pagina + 1).to_text();
+    if busca != "" { d = d + "&q=" + red.escapa(ref busca, false); }
+    for f in w.partes[w.que].filtros {
+        let v = ref f.valores[f.va].clave;
+        if v != "" { d = d + "&" + f.clave + "=" + red.escapa(ref v, false); }
+    }
+    d
+}
+
+/// Los trozos de una línea, siempre `n`.
+fn trozos(l: ref Text, n: U64) -> List[Text] effects { alloc } {
+    let mut r: List[Text] = [];
+    for t in l.split("\t") { if r.len() < n { r.push(t.copy()); } }
+    while r.len() < n { r.push(""); }
+    r
+}
+
+/// Un número que viene de fuera: 0 si no lo es o es demasiado grande para fiarse.
+fn cuenta(t: ref Text) -> U64 {
+    if t.byte_len() > 9 { return 0; }
+    let n: I64 = t.parse_int().unwrap_or(0);
+    if n > 0 and n < 100000000 { n } else { 0 }
+}
+
+/// ¿Es el número de una canción, o el de una demo con su "d" delante?
+fn es_id(t: ref Text) -> Bool effects { alloc } {
+    let b = t.bytes();
+    if b.len() == 0 or b.len() > 12 { return false; }
+    for i in 0..b.len() { if not (b[i] >= 48 and b[i] <= 57) and not (i == 0 and b[i] == 100 and b.len() > 1) { return false; } }
+    true
+}
+
+fn lee_filtros(d: List[U8]) -> List[Filtro] effects { alloc } {
+    let mut l: List[Filtro] = [];
+    let t = d.utf8().unwrap_or("");
+    for x in t.lines() {
+        let p = trozos(ref x, 3);
+        if p[0].starts_with("=") {
+            if l.len() < 12 { l.push(Filtro { clave: fichero.desde(ref p[0], 1), nombre: p[1].copy(), valores: [], va: 0 }); }
+        } else {
+            let k = l.len();
+            if k > 0 and p[1] != "" and l[k - 1].valores.len() < 400 { l[k - 1].valores.push(Valor { clave: p[0].copy(), nombre: p[1].copy(), cuantas: p[2].copy() }); }
+        }
+    }
+    let mut r: List[Filtro] = [];
+    for f in l { if f.valores.len() > 0 { r.push(f.copy()); } }
+    r
+}
+
+/// Una canción de la web es una ficha con "web:" y su número en vez de la ruta.
+fn lee_lista(w: mut Web, d: List[U8]) -> List[Ficha] effects { alloc } {
+    let mut l: List[Ficha] = [];
+    let t = d.utf8().unwrap_or("");
+    let mut primera = true;
+    for x in t.lines() {
+        if primera {
+            let p = trozos(ref x, 2);
+            w.total = cuenta(ref p[0]);
+            w.por_pagina = cuenta(ref p[1]);
+            primera = false;
+        } else {
+            let p = trozos(ref x, 6);
+            if es_id(ref p[0]) and l.len() < 200 {
+                l.push(Ficha { ruta: "web:" + p[0], titulo: p[1].copy(), autor: p[2].copy(), formato: p[3].copy(), maquina: p[4].copy(), canciones: 1, segundos: 0, favorita: false });
+            }
+        }
+    }
+    l
+}
+
+/// Mira lo que ha llegado y pide lo que falte. Hay que llamarla a menudo.
+pub fn mira(w: mut Web, busca: ref Text, ahora: U64) -> Novedad effects { extern, alloc } {
+    if w.red.len() == 0 { return Novedad.Nada; }
+    for i in 0..w.partes.len() {
+        if w.partes[i].pide >= 0 {
+            match red.mira(ref w.red[0], w.partes[i].pide) {
+                Va.EnMarcha => {},
+                Va.Llego(d) => { w.partes[i].pide = -1; w.partes[i].filtros = lee_filtros(d.copy()); return Novedad.Filtros; },
+                _ => { w.partes[i].pide = -1; },
+            }
+        }
+    }
+    if w.pide >= 0 {
+        match red.mira(ref w.red[0], w.pide) {
+            Va.EnMarcha => {},
+            Va.Llego(d) => {
+                w.pide = -1;
+                w.pagina += 1;
+                let va = w.pagina;
+                let l = lee_lista(mut w, d.copy());
+                return Novedad.Lista(l, va > 1);
+            },
+            _ => { w.pide = -1; return Novedad.NoContesta; },
+        }
+    }
+    if w.sucia and w.pide < 0 and ahora - w.cambiada >= 250 {
+        let d = direccion(ref w, ref busca);
+        w.pide = red.pide(ref w.red[0], ref d, 1048576);
+        w.sucia = w.pide < 0;
+    }
+    Novedad.Nada
+}
+
+/// Las pestañas de la web: qué se ve, y los filtros con lo que hay elegido.
+pub fn pestanas(w: ref Web) -> List[Text] effects { alloc } {
+    let mut l: List[Text] = ["canciones", "demos"];
+    for f in w.partes[w.que].filtros { l.push(f.nombre + ": " + f.valores[f.va].nombre + " ▾"); }
+    l
+}
+
+/// ¿Está puesto el filtro de esa pestaña?
+pub fn puesto(w: ref Web, pestana: U64) -> Bool { pestana >= 2 and pestana - 2 < w.partes[w.que].filtros.len() and w.partes[w.que].filtros[pestana - 2].va > 0 }
+
+/// Lo que se puede elegir en el filtro abierto, como si fueran canciones.
+pub fn opciones(w: ref Web, busca: ref Text) -> List[Ficha] effects { alloc } {
+    let mut l: List[Ficha] = [];
+    if w.abierto == 0 or w.abierto > w.partes[w.que].filtros.len() { return l; }
+    let f = ref w.partes[w.que].filtros[w.abierto - 1];
+    for i in 0..f.valores.len() {
+        let v = ref f.valores[i];
+        if busca == "" or v.nombre.to_upper().contains(busca.to_upper()) {
+            l.push(Ficha { ruta: "opcion:" + i.to_text(), titulo: v.nombre.copy(), autor: "", formato: "", maquina: v.cuantas.copy(), canciones: 1, segundos: 0, favorita: false });
+        }
+    }
+    l
+}
+
+/// Elige una de las `opciones`, por su ruta, y cierra el filtro.
+pub fn elige(w: mut Web, opcion: ref Text, ahora: U64) effects { extern, alloc } {
+    if w.abierto == 0 or w.abierto > w.partes[w.que].filtros.len() or not opcion.starts_with("opcion:") { return (); }
+    let n = fichero.desde(ref opcion, 7);
+    let i = cuenta(ref n);
+    if i < w.partes[w.que].filtros[w.abierto - 1].valores.len() { w.partes[w.que].filtros[w.abierto - 1].va = i; }
+    w.abierto = 0;
+    cambia(mut w, ahora);
+}
+
+// ---- Bajar una canción
+
+fn carpeta_web() -> Text { "de la web" }
+
+/// ¿Es un camino que se queda dentro de su carpeta? Sin "..", sin raíz y sin caracteres raros.
+fn es_camino(t: ref Text) -> Bool effects { alloc } {
+    if t.byte_len() == 0 or t.byte_len() > 1000 { return false; }
+    for x in t.bytes() { if x < 32 or x == 127 { return false; } }
+    for p in t.split("/") { if p == "" or p == "." or p == ".." or p.byte_len() > 250 { return false; } }
+    true
+}
+
+/// Deja lo que se estuviera bajando.
+pub fn deja(w: mut Web) effects { extern } {
+    for b in w.baja { if b.pide >= 0 { red.deja(ref w.red[0], b.pide); } }
+    w.baja = [];
+}
+
+/// Empieza a bajar una canción por su número.
+pub fn baja(w: mut Web, id: ref Text) -> Bool effects { extern, alloc } {
+    deja(mut w);
+    if w.red.len() == 0 {
+        match red.abrir() { Some(r) => { w.red.push(r); }, None => { return false; }, }
+        w.casa = red.casa();
+    }
+    if not es_id(ref id) { return false; }
+    let d = w.casa + "/api/escritorio/c/" + id;
+    let n = red.pide(ref w.red[0], ref d, 4194304);
+    if n < 0 { return false; }
+    w.baja.push(Bajando { id: id.copy(), titulo: "", autor: "", ruta: "", estante: Estante { hay: [], faltan: [] }, faltan: [], pedidos: [], pide: n, ocupa: 0 });
+    true
+}
+
+/// Lo que se cuenta de la canción: título, autor, formato, carpeta, fichero y los demás de la carpeta.
+fn apunta(b: mut Bajando, d: List[U8]) -> Bool effects { alloc } {
+    let t = d.utf8().unwrap_or("");
+    let mut i: U64 = 0;
+    let mut carpeta = "";
+    for l in t.lines() {
+        if i == 0 { b.titulo = l.copy(); }
+        if i == 1 { b.autor = l.copy(); }
+        if i == 3 { carpeta = l.copy(); if not es_camino(ref carpeta) { return false; } }
+        if i >= 4 and es_camino(ref l) {
+            let ruta = carpeta_web() + "/" + carpeta + "/" + l;
+            if i == 4 { b.ruta = ruta.copy(); b.faltan.push(ruta.copy()); }
+            b.estante.hay.push(ruta);
+        }
+        i += 1;
+    }
+    b.ruta != ""
+}
+
+/// Mira cómo va lo que se está bajando y pide lo siguiente.
+pub fn mira_baja(w: mut Web, leer: ref Key[FsRead], escribir: ref Key[FsWrite]) -> Bajada effects { extern, alloc, fs.read, fs.write } {
+    if w.baja.len() == 0 { return Bajada.Nada; }
+    if w.baja[0].pide >= 0 {
+        match red.mira(ref w.red[0], w.baja[0].pide) {
+            Va.EnMarcha => { return Bajada.Nada; },
+            Va.Llego(d) => {
+                w.baja[0].pide = -1;
+                if w.baja[0].ruta == "" {
+                    if not apunta(mut w.baja[0], d.copy()) { w.baja = []; return Bajada.Falla("La web ha contestado algo que no entiendo"); }
+                } else {
+                    let ruta = w.baja[0].pedidos[w.baja[0].pedidos.len() - 1].copy();
+                    w.baja[0].ocupa += d.len();
+                    if not red.guardar(ref escribir, ref leer, ref ruta, d.copy()) { w.baja = []; return Bajada.Falla("No puedo guardarla en tu carpeta de música"); }
+                }
+            },
+            _ => {
+                w.baja[0].pide = -1;
+                // Si falla uno de al lado, se intenta tocar sin él.
+                let cuantos = w.baja[0].pedidos.len();
+                if cuantos < 2 { w.baja = []; return Bajada.Falla(if cuantos == 0 { "La web de Chipnotik no contesta" } else { "No llega: el archivo de Modland no contesta" }); }
+            },
+        }
+    }
+    let mut busca = true;
+    while busca {
+        // Los que ya están en la carpeta no se vuelven a bajar.
+        while w.baja[0].faltan.len() > 0 {
+            let f = w.baja[0].faltan.pop().unwrap_or("");
+            if not w.baja[0].pedidos.contains(f) and not leer.read_bytes(f.copy()).is_ok() {
+                if w.baja[0].pedidos.len() >= 80 or w.baja[0].ocupa > 100663296 { w.baja = []; return Bajada.Falla("Ocupa demasiado para ser una canción"); }
+                let sola = fichero.desde(ref f, carpeta_web().byte_len() + 1);
+                let d = "https://modland.com/pub/modules/" + red.escapa(ref sola, true);
+                w.baja[0].pide = red.pide(ref w.red[0], ref d, 67108864);
+                w.baja[0].pedidos.push(f);
+                return Bajada.Nada;
+            }
+        }
+        // Con lo que hay, ¿pide la canción algún otro?
+        w.baja[0].estante.faltan = [];
+        let ruta = w.baja[0].ruta.copy();
+        let _d = fichero.lee_con(ref leer, mut w.baja[0].estante, ref ruta);
+        busca = false;
+        let pide = w.baja[0].estante.faltan.copy();
+        for f in pide { if not w.baja[0].pedidos.contains(f) { w.baja[0].faltan.push(f.copy()); busca = true; } }
+    }
+    let r = Bajada.Lista(w.baja[0].id.copy(), w.baja[0].ruta.copy(), w.baja[0].titulo.copy(), w.baja[0].autor.copy());
+    w.baja = [];
+    r
+}

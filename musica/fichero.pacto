@@ -45,6 +45,52 @@ use musica.zound
 // Lee una canción del disco. Casi todas son un fichero; las TFMX, las de Quartet y las de Richard Joseph son dos, la
 // partitura y sus muestras, y algunas de Amiga con programa traen los instrumentos en una carpeta aparte.
 
+/// Los ficheros que hay al lado de una canción aunque aún no estén en el disco, porque es de la web, y los que ha pedido y faltan.
+pub type Estante {
+    hay: List[Text],
+    faltan: List[Text],
+}
+
+fn trae(leer: ref Key[FsRead], e: mut Estante, ruta: Text) -> Result[List[U8], IoError] effects { alloc, fs.read } {
+    let r = leer.read_bytes(ruta.copy());
+    if e.hay.len() > 0 and not r.is_ok() and e.hay.contains(ruta) and not e.faltan.contains(ruta) { e.faltan.push(ruta); }
+    r
+}
+
+/// Los nombres de lo que hay en una carpeta, contando lo que falta por bajar.
+fn mira(leer: ref Key[FsRead], e: ref Estante, carpeta: Text) -> Result[List[Text], IoError] effects { alloc, fs.read } {
+    let r = leer.list(carpeta.copy());
+    let sola = con_barra(ref carpeta);
+    if not cuelga(ref e, ref sola) { return r; }
+    let mut l: List[Text] = match r { Ok(x) => x.copy(), Err(_) => [] };
+    for h in e.hay {
+        if h.starts_with(sola) {
+            let resto = desde(ref h, sola.byte_len());
+            let nombre = resto.split("/")[0].copy();
+            if not l.contains(nombre) { l.push(nombre); }
+        }
+    }
+    Ok(l)
+}
+
+fn con_barra(carpeta: ref Text) -> Text effects { alloc } {
+    let b = carpeta.bytes();
+    if b.len() > 0 and b[b.len() - 1] == 47 { carpeta.copy() } else { carpeta + "/" }
+}
+
+fn cuelga(e: ref Estante, sola: ref Text) -> Bool {
+    for h in e.hay { if h.starts_with(sola) { return true; } }
+    false
+}
+
+/// Un texto sin sus primeros octetos.
+pub fn desde(t: ref Text, n: U64) -> Text effects { alloc } {
+    let todo = t.bytes();
+    let mut b: List[U8] = [];
+    for i in n..todo.len() { b.push(todo[i]); }
+    b.utf8().unwrap_or("")
+}
+
 /// Lo que hay detrás del primer punto de un nombre.
 pub fn sin_principio(nombre: ref Text) -> Text effects { alloc } {
     let mut t = "";
@@ -71,11 +117,11 @@ fn de_muestras(ruta: ref Text) -> Text effects { alloc } {
 fn ultimo(ruta: ref Text) -> Text effects { alloc } { let partes = ruta.split("/"); partes[partes.len() - 1].copy() }
 
 /// Las muestras de `max.nombre` o `sdr.nombre`: `smp.nombre` o, si no las tiene suyas, las que comparten varias, `smp.set`.
-fn de_smp(leer: ref Key[FsRead], ruta: ref Text) -> Result[List[U8], Text] effects { alloc, fs.read } {
+fn de_smp(leer: ref Key[FsRead], e: mut Estante, ruta: ref Text) -> Result[List[U8], Text] effects { alloc, fs.read } {
     let sola = ultimo(ref ruta);
     let nombre = "smp." + sin_principio(ref sola);
-    let mejor = suyo(ref leer, ref ruta, minusculas(ref nombre));
-    let otra = if mejor.len() > 0 { mejor } else { suyo(ref leer, ref ruta, "smp.set".bytes()) };
+    let mejor = suyo(ref leer, mut e, ref ruta, minusculas(ref nombre));
+    let otra = if mejor.len() > 0 { mejor } else { suyo(ref leer, mut e, ref ruta, "smp.set".bytes()) };
     if otra.len() == 0 { Err("faltan sus muestras, " + nombre) } else { Ok(otra) }
 }
 
@@ -150,12 +196,12 @@ fn de_joseph(ruta: ref Text) -> Text effects { alloc } {
 }
 
 /// El programa con los instrumentos que nombra, si los tiene al lado, en la carpeta "instr".
-fn con_instrumentos(leer: ref Key[FsRead], ruta: ref Text, d: List[U8]) -> List[U8] effects { alloc, fs.read } {
+fn con_instrumentos(leer: ref Key[FsRead], e: mut Estante, ruta: ref Text, d: List[U8]) -> List[U8] effects { alloc, fs.read } {
     let mut carpeta = "";
     let partes = ruta.split("/");
     for i in 0..partes.len() { if i + 1 < partes.len() { carpeta = carpeta + partes[i] + "/"; } }
     carpeta = carpeta + "instr";
-    match leer.list(carpeta.copy()) {
+    match mira(ref leer, ref e, carpeta.copy()) {
         Err(_) => d,
         Ok(l) => {
             let mut suyos: List[Text] = [];
@@ -164,7 +210,7 @@ fn con_instrumentos(leer: ref Key[FsRead], ruta: ref Text, d: List[U8]) -> List[
             let mut t = deli.empieza(suyos.len() + 1);
             deli.mete(mut t, ref "", ref d);
             for n in suyos {
-                let datos: List[U8] = match leer.read_bytes(carpeta + "/" + n) { Ok(x) => x, Err(_) => [], };
+                let datos: List[U8] = match trae(ref leer, mut e, carpeta + "/" + n) { Ok(x) => x, Err(_) => [], };
                 deli.mete(mut t, ref n, ref datos);
             }
             t
@@ -173,15 +219,15 @@ fn con_instrumentos(leer: ref Key[FsRead], ruta: ref Text, d: List[U8]) -> List[
 }
 
 /// Lo que hay en una carpeta, con la ruta entera; vacío si no está.
-fn hay_en(leer: ref Key[FsRead], carpeta: ref Text) -> List[Text] effects { alloc, fs.read } {
-    match leer.list(if carpeta == "" { "." } else { carpeta.copy() }) {
+fn hay_en(leer: ref Key[FsRead], e: mut Estante, carpeta: ref Text) -> List[Text] effects { alloc, fs.read } {
+    match mira(ref leer, ref e, if carpeta == "" { "." } else { carpeta.copy() }) {
         Err(_) => [],
         Ok(l) => { let mut r: List[Text] = []; for n in l { r.push(if carpeta == "" { n.copy() } else { carpeta + "/" + n }); } r },
     }
 }
 
 /// El fichero que acaba así, sin mirar mayúsculas; vacío si no está.
-fn entre(leer: ref Key[FsRead], hay: ref List[Text], nombre: Text) -> List[U8] effects { alloc, fs.read } {
+fn entre(leer: ref Key[FsRead], e: mut Estante, hay: ref List[Text], nombre: Text) -> List[U8] effects { alloc, fs.read } {
     let entero = "/" + nombre;
     let quiero = minusculas(ref entero);
     for n in hay {
@@ -189,14 +235,14 @@ fn entre(leer: ref Key[FsRead], hay: ref List[Text], nombre: Text) -> List[U8] e
             let m = minusculas(ref n);
             let mut igual = true;
             for i in 0..quiero.len() { if m[m.len() - quiero.len() + i] != quiero[i] { igual = false; } }
-            if igual { return match leer.read_bytes(n) { Err(_) => [], Ok(x) => x, }; }
+            if igual { return match trae(ref leer, mut e, n.copy()) { Err(_) => [], Ok(x) => x, }; }
         }
     }
     []
 }
 
 /// Lo que hay en la carpeta de una canción, en la que se llama así a su lado y en la que se llama así más arriba.
-fn cerca(leer: ref Key[FsRead], ruta: ref Text, carpeta: ref Text) -> List[Text] effects { alloc, fs.read } {
+fn cerca(leer: ref Key[FsRead], e: mut Estante, ruta: ref Text, carpeta: ref Text) -> List[Text] effects { alloc, fs.read } {
     let mut mia = "";
     let mut madre = "";
     let partes = ruta.split("/");
@@ -209,11 +255,11 @@ fn cerca(leer: ref Key[FsRead], ruta: ref Text, carpeta: ref Text) -> List[Text]
         // Los de una carpeta de la que cuelgan los de todos, después de los suyos.
         if vez == 0 or partes.len() > 1 {
             let donde = if vez == 0 { mia.copy() } else { madre.copy() };
-            for n in hay_en(ref leer, ref donde) {
+            for n in hay_en(ref leer, mut e, ref donde) {
                 let m = "/" + n;
                 let c = minusculas(ref m);
                 if vez == 0 { hay.push(m); }
-                if acaba(ref c, ref carpeta) { for k in hay_en(ref leer, ref n) { hay.push(k.copy()); } }
+                if acaba(ref c, ref carpeta) { for k in hay_en(ref leer, mut e, ref n) { hay.push(k.copy()); } }
             }
         }
     }
@@ -221,12 +267,12 @@ fn cerca(leer: ref Key[FsRead], ruta: ref Text, carpeta: ref Text) -> List[Text]
 }
 
 /// Una partitura de ZoundMonitor con sus muestras, que están en la carpeta "Samples" de al lado o en la de más arriba.
-fn con_zound(leer: ref Key[FsRead], ruta: ref Text, d: ref List[U8]) -> Result[List[U8], Text] effects { alloc, fs.read } {
-    let hay = cerca(ref leer, ref ruta, ref "/samples");
+fn con_zound(leer: ref Key[FsRead], e: mut Estante, ruta: ref Text, d: ref List[U8]) -> Result[List[U8], Text] effects { alloc, fs.read } {
+    let hay = cerca(ref leer, mut e, ref ruta, ref "/samples");
     let mut j = zound.junta(ref d);
     let mut ninguna = true;
     for n in zound.pedidos(ref d) {
-        let m: List[U8] = if n.is_empty() { [] } else { entre(ref leer, ref hay, n.copy()) };
+        let m: List[U8] = if n.is_empty() { [] } else { entre(ref leer, mut e, ref hay, n.copy()) };
         if m.len() > 0 { ninguna = false; }
         zound.mete(mut j, ref m);
     }
@@ -234,16 +280,16 @@ fn con_zound(leer: ref Key[FsRead], ruta: ref Text, d: ref List[U8]) -> Result[L
 }
 
 /// Una partitura de Aegis Sonix con sus instrumentos, que están en la carpeta "Instruments" de al lado o en la de más arriba.
-fn con_sonix(leer: ref Key[FsRead], ruta: ref Text, d: ref List[U8]) -> Result[List[U8], Text] effects { alloc, fs.read } {
-    let hay = cerca(ref leer, ref ruta, ref "/instruments");
+fn con_sonix(leer: ref Key[FsRead], e: mut Estante, ruta: ref Text, d: ref List[U8]) -> Result[List[U8], Text] effects { alloc, fs.read } {
+    let hay = cerca(ref leer, mut e, ref ruta, ref "/instruments");
     let mut j = sonix.junta(ref d);
     let mut ninguno = true;
     for p in sonix.pedidos(ref d) {
-        let i = entre(ref leer, ref hay, p.nombre + ".instr");
+        let i = entre(ref leer, mut e, ref hay, p.nombre + ".instr");
         if i.len() > 0 {
             let quiere = sonix.muestra_de(ref i);
-            let mut m: List[U8] = if quiere.is_empty() { [] } else { entre(ref leer, ref hay, quiere + ".ss") };
-            if m.len() == 0 and not quiere.is_empty() { m = entre(ref leer, ref hay, p.nombre + ".ss"); }
+            let mut m: List[U8] = if quiere.is_empty() { [] } else { entre(ref leer, mut e, ref hay, quiere + ".ss") };
+            if m.len() == 0 and not quiere.is_empty() { m = entre(ref leer, mut e, ref hay, p.nombre + ".ss"); }
             sonix.mete(mut j, p.registro, ref i, ref m);
             ninguno = false;
         }
@@ -282,7 +328,7 @@ fn une(a: ref List[U8], b: ref List[U8]) -> List[U8] effects { alloc } {
 
 /// Las muestras de una partitura de Quartet, entre lo que hay en su carpeta: `nombre.set`, el mismo sin el número del final o,
 /// si no, las que comparten todas (`SMP.set`, `voice.set`). Las mayúsculas dan igual.
-fn de_quartet(leer: ref Key[FsRead], ruta: ref Text) -> Text effects { alloc, fs.read } {
+fn de_quartet(leer: ref Key[FsRead], e: mut Estante, ruta: ref Text) -> Text effects { alloc, fs.read } {
     let mut carpeta = "";
     let partes = ruta.split("/");
     for i in 0..partes.len() { if i + 1 < partes.len() { carpeta = carpeta + partes[i] + "/"; } }
@@ -293,7 +339,7 @@ fn de_quartet(leer: ref Key[FsRead], ruta: ref Text) -> Text effects { alloc, fs
     let set = ".set".bytes();
     let smp = ".smp".bytes();
     let quiero: List[List[U8]] = [une(ref base, ref set), une(ref base, ref smp), une(ref corta, ref set), une(ref corta, ref smp), "smp.set".bytes(), "voice.set".bytes()];
-    match leer.list(if carpeta == "" { "." } else { carpeta.copy() }) {
+    match mira(ref leer, ref e, if carpeta == "" { "." } else { carpeta.copy() }) {
         Err(_) => carpeta + "SMP.set",
         Ok(l) => {
             for q in quiero { for n in l { let suyo = minusculas(ref n); if iguales(ref suyo, ref q) { return carpeta + n; } } }
@@ -304,7 +350,7 @@ fn de_quartet(leer: ref Key[FsRead], ruta: ref Text) -> Text effects { alloc, fs
 
 /// Los instrumentos de una partitura de MaxTrax que viene sin ellos: están en otro fichero de su carpeta que empieza por la
 /// misma palabra, y mejor si no trae más que eso.
-fn de_maxtrax(leer: ref Key[FsRead], ruta: ref Text) -> List[U8] effects { alloc, fs.read } {
+fn de_maxtrax(leer: ref Key[FsRead], e: mut Estante, ruta: ref Text) -> List[U8] effects { alloc, fs.read } {
     let mut carpeta = "";
     let partes = ruta.split("/");
     for i in 0..partes.len() { if i + 1 < partes.len() { carpeta = carpeta + partes[i] + "/"; } }
@@ -312,12 +358,12 @@ fn de_maxtrax(leer: ref Key[FsRead], ruta: ref Text) -> List[U8] effects { alloc
     let palabra = mio.split(" ")[0].copy();
     let mut r: List[U8] = [];
     let mut menos: U64 = 1000;
-    match leer.list(if carpeta == "" { "." } else { carpeta.copy() }) {
+    match mira(ref leer, ref e, if carpeta == "" { "." } else { carpeta.copy() }) {
         Err(_) => {},
         Ok(l) => {
             for n in l {
                 if n != mio and n.starts_with(palabra) and menos > 0 {
-                    match leer.read_bytes(carpeta + n) {
+                    match trae(ref leer, mut e, carpeta + n) {
                         Err(_) => {},
                         Ok(d) => {
                             if maxtrax.es(ref d) and maxtrax.instrumentos(ref d) > 0 {
@@ -335,7 +381,7 @@ fn de_maxtrax(leer: ref Key[FsRead], ruta: ref Text) -> List[U8] effects { alloc
 
 /// El banco de instrumentos de un MIDI de Loriciel, si lo tiene al lado: `SMPL.nombre` para `MIDI.nombre` y `nombre.BSP` para
 /// `nombre.MID`. Vacío si no, que es lo normal: casi todos los MIDI van solos.
-fn de_loriciel(leer: ref Key[FsRead], ruta: ref Text) -> List[U8] effects { alloc, fs.read } {
+fn de_loriciel(leer: ref Key[FsRead], e: mut Estante, ruta: ref Text) -> List[U8] effects { alloc, fs.read } {
     let mut t = "";
     let partes = ruta.split("/");
     for i in 0..partes.len() {
@@ -350,19 +396,19 @@ fn de_loriciel(leer: ref Key[FsRead], ruta: ref Text) -> List[U8] effects { allo
             }
         }
     }
-    match leer.read_bytes(t) { Err(_) => [], Ok(m) => if loriciel.es_banco(ref m) { m } else { [] }, }
+    match trae(ref leer, mut e, t.copy()) { Err(_) => [], Ok(m) => if loriciel.es_banco(ref m) { m } else { [] }, }
 }
 
 /// Los instrumentos de una partitura de Infogrames, entre lo que hay en su carpeta: el `.ins` que se llama igual o, si no, el
 /// que más se le parezca por el principio, porque varias partituras comparten los suyos (`gobliins21.dum`, `gobliins2.ins`).
-fn de_infogrames(leer: ref Key[FsRead], ruta: ref Text) -> Text effects { alloc, fs.read } {
+fn de_infogrames(leer: ref Key[FsRead], e: mut Estante, ruta: ref Text) -> Text effects { alloc, fs.read } {
     let mut carpeta = "";
     let partes = ruta.split("/");
     for i in 0..partes.len() { if i + 1 < partes.len() { carpeta = carpeta + partes[i] + "/"; } }
     let base = minusculas(ref partes[partes.len() - 1]);
     let mut r = "";
     let mut mejor: U64 = 0;
-    match leer.list(if carpeta == "" { "." } else { carpeta.copy() }) {
+    match mira(ref leer, ref e, if carpeta == "" { "." } else { carpeta.copy() }) {
         Err(_) => {},
         Ok(l) => {
             for n in l {
@@ -381,17 +427,17 @@ fn de_infogrames(leer: ref Key[FsRead], ruta: ref Text) -> Text effects { alloc,
 
 /// Lo que hay en el fichero de la misma carpeta que se llama así, sin mirar mayúsculas; vacío si no está.
 /// El programa que toca una YMST, que está en su misma carpeta con su nombre escrito de varias maneras.
-fn de_ymst(leer: ref Key[FsRead], ruta: ref Text, quiero: ref List[U8]) -> List[U8] effects { alloc, fs.read } {
+fn de_ymst(leer: ref Key[FsRead], e: mut Estante, ruta: ref Text, quiero: ref List[U8]) -> List[U8] effects { alloc, fs.read } {
     let mut carpeta = "";
     let partes = ruta.split("/");
     for i in 0..partes.len() { if i + 1 < partes.len() { carpeta = carpeta + partes[i] + "/"; } }
-    match leer.list(if carpeta == "" { "." } else { carpeta.copy() }) {
+    match mira(ref leer, ref e, if carpeta == "" { "." } else { carpeta.copy() }) {
         Err(_) => [],
         Ok(l) => {
             for n in l {
                 let suyo = n.bytes();
                 if ymst.casa(ref suyo, ref quiero) {
-                    match leer.read_bytes(carpeta + n) { Err(_) => {}, Ok(m) => { if ymst.es_programa(ref m) { return m; } }, }
+                    match trae(ref leer, mut e, carpeta + n) { Err(_) => {}, Ok(m) => { if ymst.es_programa(ref m) { return m; } }, }
                 }
             }
             []
@@ -399,20 +445,20 @@ fn de_ymst(leer: ref Key[FsRead], ruta: ref Text, quiero: ref List[U8]) -> List[
     }
 }
 
-fn suyo(leer: ref Key[FsRead], ruta: ref Text, quiero: List[U8]) -> List[U8] effects { alloc, fs.read } {
+fn suyo(leer: ref Key[FsRead], e: mut Estante, ruta: ref Text, quiero: List[U8]) -> List[U8] effects { alloc, fs.read } {
     if quiero.len() == 0 { return []; }
-    match de_mdx(ref leer, ref ruta, ref quiero) {
+    match de_mdx(ref leer, mut e, ref ruta, ref quiero) {
         None => [],
-        Some(n) => match leer.read_bytes(n) { Err(_) => [], Ok(m) => m, },
+        Some(n) => match trae(ref leer, mut e, n.copy()) { Err(_) => [], Ok(m) => m, },
     }
 }
 
 /// Las muestras que nombra una canción de X68000, entre lo que hay en su carpeta. Las mayúsculas dan igual.
-fn de_mdx(leer: ref Key[FsRead], ruta: ref Text, quiero: ref List[U8]) -> Option[Text] effects { alloc, fs.read } {
+fn de_mdx(leer: ref Key[FsRead], e: mut Estante, ruta: ref Text, quiero: ref List[U8]) -> Option[Text] effects { alloc, fs.read } {
     let mut carpeta = "";
     let partes = ruta.split("/");
     for i in 0..partes.len() { if i + 1 < partes.len() { carpeta = carpeta + partes[i] + "/"; } }
-    match leer.list(if carpeta == "" { "." } else { carpeta.copy() }) {
+    match mira(ref leer, ref e, if carpeta == "" { "." } else { carpeta.copy() }) {
         Err(_) => None,
         Ok(l) => {
             for n in l { let suyo = minusculas(ref n); if iguales(ref suyo, ref quiero) { return Some(carpeta + n); } }
@@ -422,7 +468,7 @@ fn de_mdx(leer: ref Key[FsRead], ruta: ref Text, quiero: ref List[U8]) -> Option
 }
 
 /// Una canción de consola de 32 bits con el juego que comparte con otras: primero lo que nombra `_lib`, luego ella, y luego `_lib2` y las demás.
-fn con_libreria(leer: ref Key[FsRead], ruta: ref Text, d: ref List[U8]) -> Result[List[U8], Text] effects { alloc, fs.read } {
+fn con_libreria(leer: ref Key[FsRead], e: mut Estante, ruta: ref Text, d: ref List[U8]) -> Result[List[U8], Text] effects { alloc, fs.read } {
     let mut l: List[List[U8]] = [];
     let yo = psf.partes(ref d);
     for vez in 1..10 {
@@ -430,13 +476,13 @@ fn con_libreria(leer: ref Key[FsRead], ruta: ref Text, d: ref List[U8]) -> Resul
         let cual = if vez == 1 { "_lib" } else { "_lib" + vez.to_text() };
         let nombre = psf.etiqueta(ref d, ref yo[0], ref cual);
         if nombre != "" {
-            let otra = suyo(ref leer, ref ruta, minusculas(ref nombre));
+            let otra = suyo(ref leer, mut e, ref ruta, minusculas(ref nombre));
             if otra.len() == 0 { return Err("falta el juego del que sale, " + nombre); }
             // La librería puede pedir otra a su vez.
             let suyas = psf.partes(ref otra);
             if suyas.len() > 0 and vez == 1 {
                 let abuela = psf.etiqueta(ref otra, ref suyas[0], ref "_lib");
-                if abuela != "" { let mas = suyo(ref leer, ref ruta, minusculas(ref abuela)); if mas.len() > 0 { l.push(mas); } }
+                if abuela != "" { let mas = suyo(ref leer, mut e, ref ruta, minusculas(ref abuela)); if mas.len() > 0 { l.push(mas); } }
             }
             l.push(otra);
         }
@@ -446,80 +492,86 @@ fn con_libreria(leer: ref Key[FsRead], ruta: ref Text, d: ref List[U8]) -> Resul
 
 /// Los bytes de una canción, con todo lo que le haga falta para sonar.
 pub fn lee(leer: ref Key[FsRead], ruta: ref Text) -> Result[List[U8], Text] effects { alloc, fs.read } {
-    match leer.read_bytes(ruta) {
+    let mut e = Estante { hay: [], faltan: [] };
+    lee_con(ref leer, mut e, ref ruta)
+}
+
+/// Lo mismo, apuntando en el estante los ficheros que pide y todavía no se han bajado.
+pub fn lee_con(leer: ref Key[FsRead], e: mut Estante, ruta: ref Text) -> Result[List[U8], Text] effects { alloc, fs.read } {
+    match trae(ref leer, mut e, ruta.copy()) {
         Err(e) => Err(e.to_text()),
         Ok(d) => {
-            if deli.es_programa(ref d) { return Ok(con_instrumentos(ref leer, ref ruta, d)); }
+            if deli.es_programa(ref d) { return Ok(con_instrumentos(ref leer, mut e, ref ruta, d)); }
             if mdx.es_partitura(ref d) {
                 // Sin sus muestras le falta la percusión, pero lo demás suena.
                 let quiero = mdx.muestras(ref d);
                 if quiero.len() == 0 { return Ok(d); }
-                return match de_mdx(ref leer, ref ruta, ref quiero) {
+                return match de_mdx(ref leer, mut e, ref ruta, ref quiero) {
                     None => Ok(d),
-                    Some(otra) => match leer.read_bytes(otra) { Err(_) => Ok(d), Ok(m) => Ok(mdx.junta(ref d, ref m)), },
+                    Some(otra) => match trae(ref leer, mut e, otra.copy()) { Err(_) => Ok(d), Ok(m) => Ok(mdx.junta(ref d, ref m)), },
                 };
             }
-            if psf.suelto(ref d) { return con_libreria(ref leer, ref ruta, ref d); }
+            if psf.suelto(ref d) { return con_libreria(ref leer, mut e, ref ruta, ref d); }
             if fmp.es_partitura(ref d) {
                 // Puede pedir dos ficheros de muestras; sin ellos suena lo demás.
-                let una = suyo(ref leer, ref ruta, fmp.muestras(ref d, false));
-                let otra = suyo(ref leer, ref ruta, fmp.muestras(ref d, true));
+                let una = suyo(ref leer, mut e, ref ruta, fmp.muestras(ref d, false));
+                let otra = suyo(ref leer, mut e, ref ruta, fmp.muestras(ref d, true));
                 if una.len() == 0 and otra.len() == 0 { return Ok(d); }
                 return Ok(fmp.junta(ref d, ref una, ref otra));
             }
             if fst.es_partitura(ref d) {
-                let una = suyo(ref leer, ref ruta, fst.muestras(ref d, false));
-                let otra = suyo(ref leer, ref ruta, fst.muestras(ref d, true));
+                let una = suyo(ref leer, mut e, ref ruta, fst.muestras(ref d, false));
+                let otra = suyo(ref leer, mut e, ref ruta, fst.muestras(ref d, true));
                 return Ok(fst.junta(ref d, ref una, ref otra));
             }
-            if sonix.es_partitura(ref d) { return con_sonix(ref leer, ref ruta, ref d); }
-            if zound.es_partitura(ref d) { return con_zound(ref leer, ref ruta, ref d); }
+            if sonix.es_partitura(ref d) { return con_sonix(ref leer, mut e, ref ruta, ref d); }
+            if zound.es_partitura(ref d) { return con_zound(ref leer, mut e, ref ruta, ref d); }
             if ymst.es_programa(ref d) { return Err("es el programa que toca otras canciones, no una canción"); }
             if ymst.es(ref d) {
                 let quiero = ymst.pide(ref d);
                 if quiero.len() == 0 { return Ok(d); }
-                let otra = de_ymst(ref leer, ref ruta, ref quiero);
+                let otra = de_ymst(ref leer, mut e, ref ruta, ref quiero);
                 return if otra.len() == 0 { Err("falta el programa que la toca, " + quiero.utf8().unwrap_or("") + "-replay.ymst") } else { Ok(ymst.junta(ref d, ref otra)) };
             }
             if page.clase(ref d) > 0 {
                 let otra = de_soundplayer(ref ruta);
-                if otra != "" { return match leer.read_bytes(otra.copy()) { Err(_) => Err("faltan sus muestras, " + otra), Ok(m) => Ok(page.junta(ref d, ref m)), }; }
+                if otra != "" { return match trae(ref leer, mut e, otra.copy()) { Err(_) => Err("faltan sus muestras, " + otra), Ok(m) => Ok(page.junta(ref d, ref m)), }; }
             }
-            if maximo.es_partitura(ref d) { let otra = de_smp(ref leer, ref ruta)?; return Ok(maximo.junta(ref d, ref otra)); }
+            if maximo.es_partitura(ref d) { let otra = de_smp(ref leer, mut e, ref ruta)?; return Ok(maximo.junta(ref d, ref otra)); }
             if silmarils.es_partitura(ref d) {
                 let sola = ultimo(ref ruta);
-                let otra = suyo(ref leer, ref ruta, principal(ref sola));
+                let otra = suyo(ref leer, mut e, ref ruta, principal(ref sola));
                 return if otra.len() == 0 { Err("faltan sus muestras, en el fichero principal del juego") } else { Ok(silmarils.junta(ref d, ref otra)) };
             }
-            if synthpack.es_partitura(ref d) { let otra = de_smp(ref leer, ref ruta)?; return Ok(synthpack.junta(ref d, ref otra)); }
-            if dream.es_partitura(ref d) { let otra = de_smp(ref leer, ref ruta)?; return Ok(dream.junta(ref d, ref otra)); }
+            if synthpack.es_partitura(ref d) { let otra = de_smp(ref leer, mut e, ref ruta)?; return Ok(synthpack.junta(ref d, ref otra)); }
+            if dream.es_partitura(ref d) { let otra = de_smp(ref leer, mut e, ref ruta)?; return Ok(dream.junta(ref d, ref otra)); }
             if robotham.es_partitura(ref d) {
                 let sola = ultimo(ref ruta);
-                let mejor = suyo(ref leer, ref ruta, con_final(ref sola, ref ".ssd"));
-                let otra = if mejor.len() > 0 { mejor } else { suyo(ref leer, ref ruta, "mdtest.ssd".bytes()) };
+                let mejor = suyo(ref leer, mut e, ref ruta, con_final(ref sola, ref ".ssd"));
+                let otra = if mejor.len() > 0 { mejor } else { suyo(ref leer, mut e, ref ruta, "mdtest.ssd".bytes()) };
                 return if otra.len() == 0 { Err("faltan sus muestras, mdtest.ssd") } else { Ok(robotham.junta(ref d, ref otra)) };
             }
             if soundplayer.es_partitura(ref d) {
                 let otra = de_soundplayer(ref ruta);
-                if otra != "" { return match leer.read_bytes(otra.copy()) { Err(_) => Err("faltan sus sonidos, " + otra), Ok(m) => Ok(soundplayer.junta(ref d, ref m)), }; }
+                if otra != "" { return match trae(ref leer, mut e, otra.copy()) { Err(_) => Err("faltan sus sonidos, " + otra), Ok(m) => Ok(soundplayer.junta(ref d, ref m)), }; }
             }
             if hatlelid.pide(ref d) {
-                let otra = suyo(ref leer, ref ruta, "songplay".bytes());
+                let otra = suyo(ref leer, mut e, ref ruta, "songplay".bytes());
                 return if otra.len() == 0 { Err("falta el programa que la toca, songplay") } else { Ok(hatlelid.junta(ref d, ref otra)) };
             }
             if juegos_amiga.pide_muestras(ref d) {
                 let otra = de_soundplayer(ref ruta);
-                if otra != "" { return match leer.read_bytes(otra.copy()) { Err(_) => Err("faltan sus muestras, " + otra), Ok(m) => Ok(juegos_amiga.con_muestras(ref d, ref m)), }; }
+                if otra != "" { return match trae(ref leer, mut e, otra.copy()) { Err(_) => Err("faltan sus muestras, " + otra), Ok(m) => Ok(juegos_amiga.con_muestras(ref d, ref m)), }; }
             }
             if pierre.es_partitura(ref d) {
-                let una = suyo(ref leer, ref ruta, "smp.set".bytes());
+                let una = suyo(ref leer, mut e, ref ruta, "smp.set".bytes());
                 return if una.len() == 0 { Err("faltan sus muestras, smp.set") } else { Ok(pierre.junta(ref d, ref una)) };
             }
             if rol.es_partitura(ref d) {
                 let sola = ultimo(ref ruta);
-                let suyos = suyo(ref leer, ref ruta, con_final(ref sola, ref ".bnk"));
+                let suyos = suyo(ref leer, mut e, ref ruta, con_final(ref sola, ref ".bnk"));
                 let mejor = rol.junta(ref d, ref suyos);
-                let comunes = suyo(ref leer, ref ruta, "standard.bnk".bytes());
+                let comunes = suyo(ref leer, mut e, ref ruta, "standard.bnk".bytes());
                 let otra = if mejor.len() > 0 { mejor } else { rol.junta(ref d, ref comunes) };
                 return if otra.len() == 0 { Err("faltan sus sonidos, standard.bnk") } else { Ok(otra) };
             }
@@ -531,13 +583,13 @@ pub fn lee(leer: ref Key[FsRead], ruta: ref Text) -> Result[List[U8], Text] effe
                 for i in 0..3 { if i < letras.len() { con.push(letras[i]); } }
                 for b in "patch.003".bytes() { con.push(b); }
                 let nombre = con.utf8().unwrap_or("");
-                let suyos = suyo(ref leer, ref ruta, minusculas(ref nombre));
-                let otra = if sierra.es_banco(ref suyos) { suyos } else { suyo(ref leer, ref ruta, "patch.003".bytes()) };
+                let suyos = suyo(ref leer, mut e, ref ruta, minusculas(ref nombre));
+                let otra = if sierra.es_banco(ref suyos) { suyos } else { suyo(ref leer, mut e, ref ruta, "patch.003".bytes()) };
                 return if sierra.es_banco(ref otra) { Ok(sierra.junta(ref d, ref otra)) } else { Err("faltan los sonidos de su juego, patch.003") };
             }
             if sierra.es_banco(ref d) { return Err("son los sonidos de un juego, no una canción"); }
             if opl_breves.es_partitura(ref d) {
-                let una = suyo(ref leer, ref ruta, "insts.dat".bytes());
+                let una = suyo(ref leer, mut e, ref ruta, "insts.dat".bytes());
                 return if una.len() < 8448 { Err("faltan sus sonidos, insts.dat") } else { Ok(opl_breves.junta(ref d, ref una)) };
             }
             if opl_juegos.es_imf(ref d) {
@@ -550,49 +602,49 @@ pub fn lee(leer: ref Key[FsRead], ruta: ref Text) -> Result[List[U8], Text] effe
                 let sola = ultimo(ref ruta);
                 let baja = minusculas(ref sola);
                 if acaba(ref baja, ref ".str") {
-                    let primera = suyo(ref leer, ref ruta, con_final(ref sola, ref ".mus"));
+                    let primera = suyo(ref leer, mut e, ref ruta, con_final(ref sola, ref ".mus"));
                     return if sidplayer.es_partitura(ref primera) { Err("es la segunda parte de una canción en estéreo: abre la que acaba en .mus") } else { Ok(d) };
                 }
-                let otra = suyo(ref leer, ref ruta, con_final(ref sola, ref ".str"));
+                let otra = suyo(ref leer, mut e, ref ruta, con_final(ref sola, ref ".str"));
                 return if sidplayer.es_partitura(ref otra) { Ok(sidplayer.junta(ref d, ref otra)) } else { Ok(d) };
             }
             if goat.es(ref d) { return Ok(goat.con_nombre(ref d, ref ruta)); }
             if mbm.es_partitura(ref d) {
-                let una = suyo(ref leer, ref ruta, mbm.muestras(ref d));
+                let una = suyo(ref leer, mut e, ref ruta, mbm.muestras(ref d));
                 // En las colecciones, el nombre avisa de las que van a cincuenta cuadros por segundo.
                 return Ok(mbm.junta(ref d, ref una, ruta.contains("50Hz")));
             }
             if eup.es_partitura(ref d) {
-                let una = suyo(ref leer, ref ruta, eup.instrumentos(ref d, false));
-                let otra = suyo(ref leer, ref ruta, eup.instrumentos(ref d, true));
+                let una = suyo(ref leer, mut e, ref ruta, eup.instrumentos(ref d, false));
+                let otra = suyo(ref leer, mut e, ref ruta, eup.instrumentos(ref d, true));
                 return Ok(eup.junta(ref d, ref una, ref otra));
             }
             if quartet.es_partitura(ref d) {
-                let otra = de_quartet(ref leer, ref ruta);
-                return match leer.read_bytes(otra.copy()) { Err(_) => Err("faltan sus muestras, " + otra), Ok(m) => Ok(quartet.junta(ref d, ref m)), };
+                let otra = de_quartet(ref leer, mut e, ref ruta);
+                return match trae(ref leer, mut e, otra.copy()) { Err(_) => Err("faltan sus muestras, " + otra), Ok(m) => Ok(quartet.junta(ref d, ref m)), };
             }
             if infogrames.es_partitura(ref d) {
-                let otra = de_infogrames(ref leer, ref ruta);
+                let otra = de_infogrames(ref leer, mut e, ref ruta);
                 if otra == "" { return Err("faltan sus instrumentos, que van en un .ins"); }
-                return match leer.read_bytes(otra.copy()) { Err(_) => Err("faltan sus instrumentos, " + otra), Ok(m) => Ok(infogrames.junta(ref d, ref m)), };
+                return match trae(ref leer, mut e, otra.copy()) { Err(_) => Err("faltan sus instrumentos, " + otra), Ok(m) => Ok(infogrames.junta(ref d, ref m)), };
             }
             if pokeynoise.es_programa(ref d) {
                 // El icono del Amiga, que lleva la ficha. Sin él suena igual, pero sin título ni las demás canciones.
-                let ficha: List[U8] = match leer.read_bytes(ruta + ".info") { Err(_) => [], Ok(m) => m, };
+                let ficha: List[U8] = match trae(ref leer, mut e, ruta + ".info") { Err(_) => [], Ok(m) => m, };
                 return Ok(pokeynoise.junta(ref d, ref ficha));
             }
             if midi.es(ref d) {
-                let suyo = de_loriciel(ref leer, ref ruta);
+                let suyo = de_loriciel(ref leer, mut e, ref ruta);
                 return if suyo.len() == 0 { Ok(d) } else { Ok(loriciel.junta(ref d, ref suyo)) };
             }
             if soundsmith.es_partitura(ref d) {
                 let otra = ruta.copy() + ".W";
-                return match leer.read_bytes(otra.copy()) { Err(_) => Err("faltan sus muestras, " + otra), Ok(m) => Ok(soundsmith.junta(ref d, ref m)), };
+                return match trae(ref leer, mut e, otra.copy()) { Err(_) => Err("faltan sus muestras, " + otra), Ok(m) => Ok(soundsmith.junta(ref d, ref m)), };
             }
             if escultura.es_partitura(ref d) {
                 // Los instrumentos sintéticos de Startrekker o de Audio Sculpture. Sin ellos es un MOD como los demás.
                 for cola in [".nt", ".as"] {
-                    let fichas: List[U8] = match leer.read_bytes(ruta + cola) { Err(_) => [], Ok(m) => m, };
+                    let fichas: List[U8] = match trae(ref leer, mut e, ruta + cola) { Err(_) => [], Ok(m) => m, };
                     if escultura.son_fichas(ref fichas) { return Ok(escultura.junta(ref d, ref fichas)); }
                 }
                 return Ok(d);
@@ -602,22 +654,22 @@ pub fn lee(leer: ref Key[FsRead], ruta: ref Text) -> Result[List[U8], Text] effe
             if novotrade.es_fuchs(ref d) { return Ok(novotrade.estira_fuchs(ref d)); }
             if mfp.es_partitura(ref d) {
                 let otra = de_empaquetado(ref ruta);
-                return match leer.read_bytes(otra.copy()) { Err(_) => Err("faltan sus muestras, " + otra), Ok(m) => Ok(mfp.junta(ref d, ref m)), };
+                return match trae(ref leer, mut e, otra.copy()) { Err(_) => Err("faltan sus muestras, " + otra), Ok(m) => Ok(mfp.junta(ref d, ref m)), };
             }
             if maxtrax.es(ref d) {
                 if maxtrax.instrumentos(ref d) > 0 or maxtrax.canciones(ref d) == 0 { return Ok(d); }
-                let otro = de_maxtrax(ref leer, ref ruta);
+                let otro = de_maxtrax(ref leer, mut e, ref ruta);
                 return if otro.len() == 0 { Err("faltan sus instrumentos, que van en otro fichero") } else { Ok(maxtrax.junta(ref d, ref otro)) };
             }
             if hipst.sin_golpes(ref d) {
                 // Sin ellas le falta la percusión, pero lo demás suena.
-                let una = suyo(ref leer, ref ruta, "smp.set".bytes());
+                let una = suyo(ref leer, mut e, ref ruta, "smp.set".bytes());
                 return if una.len() == 0 { Ok(d) } else { Ok(hipst.junta(ref d, ref una)) };
             }
             let suya = joseph.es_partitura(ref d);
             if hipc.es(ref d) or hipst.es(ref d) or not suya and not tfmx.es_partitura(ref d) { return Ok(d); }
             let otra = if suya { de_joseph(ref ruta) } else { de_muestras(ref ruta) };
-            match leer.read_bytes(otra.copy()) {
+            match trae(ref leer, mut e, otra.copy()) {
                 Err(_) => Err("faltan sus muestras, " + otra),
                 Ok(m) => Ok(if suya { joseph.junta(ref d, ref m) } else { tfmx.junta(ref d, ref m) }),
             }

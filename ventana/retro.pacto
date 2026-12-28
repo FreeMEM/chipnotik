@@ -3,11 +3,16 @@ module ventana.retro level 1
 use bibliotecas.sdl
 use bibliotecas.mando.{Orden, Pieza, Estado}
 use bibliotecas.sdl.{Evento, Tecla, Sonido}
+use bibliotecas.escena
+use bibliotecas.escena.{Escena, Cuenta, Donde}
+use bibliotecas.red
 use bibliotecas.sqlite
 use bibliotecas.sqlite.{Db, Dato, Fallo}
 use ventana.lienzo
 use ventana.lienzo.{Lienzo}
 use ventana.estilo
+use ventana.enlinea
+use ventana.enlinea.{Web, Novedad, Bajada}
 use ventana.rejilla
 use ventana.estilo.{Letras, fondo, panel, claro, medio, tenue, realce, ambar, blanco, mayor, menor, cerca, reloj}
 use musica.cancion
@@ -30,6 +35,9 @@ use musica.vueltas.{Buscador}
 // Ctrl+O o el botón "Elegir carpeta" elige otra carpeta de música. La llave del programa es la de una carpeta y no puede crecer: el
 // programa acaba y dice cuál quiere (`mudanza`), y quien lo lanzó lo abre en ella. Una carpeta arrastrada hace lo mismo; un
 // fichero arrastrado se copia en "añadidas" y suena.
+//
+// Arriba se cambia entre "Tu música" y "En la web" (Ctrl+E). Lo de la web usa la misma lista: una canción es una ficha cuya ruta
+// es "web:" y su número, y al tocarla se baja y suena la que queda en la carpeta. Una demo es un vídeo, que sale en su ventana.
 
 fn color_de(formato: ref Text) -> U32 {
     if formato == "PSID" or formato == "RSID" { return 4286351103; }
@@ -48,7 +56,7 @@ fn alto_pie() -> I32 { 104 }
 /// Donde empieza la lista: debajo de las filas de pestañas que haya.
 fn alto_lista(t: mut Letras, nombres: ref List[Text]) -> I32 effects { extern, alloc } {
     let sitios = donde_pestanas(mut t, ref nombres);
-    if sitios.len() < 2 { 90 } else { sitios[sitios.len() - 2] + 34 }
+    if sitios.len() < 2 { 128 } else { sitios[sitios.len() - 2] + 34 }
 }
 
 /// Todo lo que sabe el reproductor.
@@ -91,6 +99,8 @@ pub type App {
     faltan: List[Text],
     aviso: Text,
     /// Mientras se llena: cuándo se rehízo la lista y cuántas milésimas costó.
+    /// Las fichas de la web que hay en la cola.
+    vistas: List[Ficha],
     rehecha: U64,
     costo: U64,
     /// Los que se han arrastrado a la ventana, cuántos se han mirado ya y el que sonará cuando estén todos.
@@ -107,6 +117,18 @@ pub type App {
     /// Qué se arrastra: 0 nada, 1 el tiempo, 2 el volumen.
     arrastra: U32,
     acaba: Bool,
+    /// Se está mirando la web, y no la carpeta.
+    en_web: Bool,
+    web: Web,
+    /// Lo que se ha pedido tocar, como está en la cola: "web:NÚMERO", si es de la web.
+    suena: Text,
+    /// Cuántas de la web seguidas no se han podido tocar.
+    fallidas: U64,
+    escena: List[Escena],
+    /// Suena el vídeo, y no una canción. Por dónde va y cuánto dura, en segundos.
+    en_video: Bool,
+    video_va: F64,
+    video_dura: F64,
 }
 
 fn que_falla(f: ref Fallo) -> Text effects { alloc } {
@@ -118,7 +140,13 @@ fn que_falla(f: ref Fallo) -> Text effects { alloc } {
 }
 
 /// Vuelve a pedir la lista de lo que se ve.
-fn refresca(a: mut App, db: ref Db) effects { extern, alloc, fs.read, fs.write } {
+fn refresca(a: mut App, db: ref Db) effects { extern, alloc, clock.read, fs.read, fs.write } {
+    if a.en_web {
+        if a.web.abierto > 0 { a.fichas = enlinea.opciones(ref a.web, ref a.busca); } else { enlinea.cambia(mut a.web, sdl.ahora()); }
+        a.elegida = 0;
+        a.primera = 0;
+        return ();
+    }
     match coleccion.busca(ref db, ref a.listas[a.pestana], ref a.busca) {
         Ok(l) => { a.fichas = l; },
         Err(e) => { a.aviso = que_falla(ref e); },
@@ -127,6 +155,12 @@ fn refresca(a: mut App, db: ref Db) effects { extern, alloc, fs.read, fs.write }
 }
 
 fn pon_pestanas(a: mut App, db: ref Db) effects { extern, alloc, fs.read, fs.write } {
+    if a.en_web {
+        a.nombres = enlinea.pestanas(ref a.web);
+        a.listas = a.nombres.copy();
+        a.pestana = a.web.que;
+        return ();
+    }
     a.nombres = ["todo", "favoritas"];
     a.listas = ["", "*"];
     match coleccion.listas(ref db) {
@@ -161,6 +195,56 @@ fn pon(a: mut App, leer: ref Key[FsRead], s: ref Sonido, db: ref Db, ruta: ref T
     a.vueltas = [];
     a.energia = 0.0;
     a.aviso = "";
+    enlinea.deja(mut a.web);
+    a.suena = ruta.copy();
+    if ruta.starts_with("web:d") { ve_video(mut a, ref ruta); return (); }
+    if a.en_video { for e in a.escena { escena.quita(ref e); } a.en_video = false; }
+    if ruta.starts_with("web:") { trae(mut a, ref leer, ref s, ref db, ref ruta, cual); return (); }
+    suena_fichero(mut a, ref leer, ref s, ref db, ref ruta, cual);
+}
+
+/// La ficha de una de la web, si está en la lista que se ve, o una sin nombre.
+fn ficha_web(a: ref App, ruta: ref Text) -> Ficha effects { alloc } {
+    for f in a.fichas { if f.ruta == ruta { return f.copy(); } }
+    for f in a.vistas { if f.ruta == ruta { return f.copy(); } }
+    Ficha { ruta: ruta.copy(), titulo: "", autor: "", formato: "", maquina: "", canciones: 1, segundos: 0, favorita: false }
+}
+
+/// Una canción de la web: si ya se bajó, suena; si no, se pide, y sonará cuando llegue.
+fn trae(a: mut App, leer: ref Key[FsRead], s: ref Sonido, db: ref Db, ruta: ref Text, cual: U64) effects { par, extern, alloc, fs.read, fs.write } {
+    let id = fichero.desde(ref ruta, 4);
+    let ya = coleccion.de_la_web(ref db, ref id);
+    if ya != "" and leer.read_bytes(ya.copy()).is_ok() { suena_fichero(mut a, ref leer, ref s, ref db, ref ya, cual); return (); }
+    a.actual = [ficha_web(ref a, ref ruta)];
+    if not enlinea.baja(mut a.web, ref id) { a.aviso = "No puedo conectarme a la web"; }
+}
+
+/// Una demo: su vídeo se enseña en la ventana de vídeo.
+fn ve_video(a: mut App, ruta: ref Text) effects { extern, alloc } {
+    let id = fichero.desde(ref ruta, 5);
+    a.actual = [ficha_web(ref a, ref ruta)];
+    a.video_va = 0.0;
+    a.video_dura = 0.0;
+    if a.escena.len() == 0 { match escena.abrir() { Some(e) => { a.escena.push(e); }, None => { return (); }, } }
+    let casa = red.casa();
+    let pagina = casa + "/ver/" + id;
+    let fuera = casa + "/demo/" + id + "/video";
+    a.en_video = true;
+    match escena.ve(ref a.escena[0], ref pagina, ref fuera) {
+        Donde.Ventana => { manda_volumen(ref a); },
+        // En el navegador no se sabe cuándo acaba: se queda en esta.
+        Donde.Navegador => { a.en_video = false; a.aviso = "El vídeo se ha abierto en el navegador. Para verlo aquí y seguido, instala webkit2gtk-4.1"; },
+        Donde.Nada => { a.en_video = false; a.aviso = "No hay con qué ver el vídeo: instala webkit2gtk-4.1"; },
+    }
+}
+
+fn manda_volumen(a: ref App) effects { extern, alloc } {
+    let v: I64 = (a.volumen * 100.0).to_i64();
+    let orden = "volumen " + v.to_text();
+    for e in a.escena { escena.manda(ref e, ref orden); }
+}
+
+fn suena_fichero(a: mut App, leer: ref Key[FsRead], s: ref Sonido, db: ref Db, ruta: ref Text, cual: U64) effects { par, extern, alloc, fs.read, fs.write } {
     let mut ficha: List[Ficha] = [];
     match coleccion.una(ref db, ref ruta) {
         Ok(l) => { ficha = l; },
@@ -196,6 +280,7 @@ fn pon(a: mut App, leer: ref Key[FsRead], s: ref Sonido, db: ref Db, ruta: ref T
                     }
                     pon_ganancia(mut a);
                     a.actual = ficha;
+                    a.fallidas = 0;
                     let _m = sdl.sonar(ref s, a.en_marcha);
                     let _e = coleccion.escuchada(ref db, ref ruta);
                     let _g = coleccion.guarda(ref db, ref "ultima", ref ruta);
@@ -206,8 +291,18 @@ fn pon(a: mut App, leer: ref Key[FsRead], s: ref Sonido, db: ref Db, ruta: ref T
 }
 
 /// Toca la elegida, y detrás de ella lo que hay en la lista.
-fn toca_elegida(a: mut App, leer: ref Key[FsRead], s: ref Sonido, db: ref Db) effects { par, extern, alloc, fs.read, fs.write } {
+fn toca_elegida(a: mut App, leer: ref Key[FsRead], s: ref Sonido, db: ref Db) effects { par, extern, alloc, clock.read, fs.read, fs.write } {
     if a.fichas.len() == 0 { return (); }
+    if a.en_web and a.web.abierto > 0 {
+        let que = a.fichas[a.elegida].ruta.copy();
+        a.busca = "";
+        enlinea.elige(mut a.web, ref que, sdl.ahora());
+        pon_pestanas(mut a, ref db);
+        refresca(mut a, ref db);
+        return ();
+    }
+    // Los nombres de las de la web solo están en la lista: hacen falta cuando se mire otra.
+    a.vistas = if a.en_web { a.fichas.copy() } else { [] };
     let mut cola: List[Text] = [];
     for f in a.fichas { cola.push(f.ruta.copy()); }
     a.cola = cola;
@@ -299,14 +394,21 @@ fn queda_dentro(a: ref App) -> Bool requires a.sonando.len() > 0 "suena algo" {
 }
 
 fn salta_a(a: mut App, s: ref Sonido, instante: I64) effects { par, extern, alloc } {
+    if a.en_video {
+        a.video_va = (if instante < 0 { 0 } else { instante }).to_f64() / 48000.0;
+        let orden = "salta " + a.video_va.to_text();
+        for e in a.escena { escena.manda(ref e, ref orden); }
+        return ();
+    }
     if a.sonando.len() == 0 { return (); }
     let _v = sdl.vaciar(ref s);
     tocador.salta(mut a.sonando[0], if instante < 0 { 0 } else { instante });
 }
 
-fn marcha(a: mut App, s: ref Sonido) effects { extern } {
+fn marcha(a: mut App, s: ref Sonido) effects { extern, alloc } {
     a.en_marcha = not a.en_marcha;
     let _m = sdl.sonar(ref s, a.en_marcha);
+    if a.en_video { let orden = if a.en_marcha { "sigue" } else { "para" }; for e in a.escena { escena.manda(ref e, ref orden); } }
 }
 
 fn mueve(a: mut App, cuanto: I64, filas: U64) {
@@ -322,8 +424,9 @@ fn mueve(a: mut App, cuanto: I64, filas: U64) {
 }
 
 /// Marca o desmarca la que suena, o la elegida si no suena nada.
-fn marca(a: mut App, db: ref Db) effects { extern, alloc, fs.read, fs.write } {
+fn marca(a: mut App, db: ref Db) effects { extern, alloc, clock.read, fs.read, fs.write } {
     if a.actual.len() == 0 { return (); }
+    if a.actual[0].ruta.starts_with("web:") { a.aviso = "Todavía solo se guardan las canciones que ya han sonado"; return (); }
     a.actual[0].favorita = not a.actual[0].favorita;
     let _f = coleccion.favorita(ref db, ref a.actual[0].ruta, a.actual[0].favorita);
     refresca(mut a, ref db);
@@ -342,7 +445,7 @@ fn propia(a: ref App) -> Text effects { alloc } {
 }
 
 /// Vuelve a pedir las pestañas sin moverse de la que se veía.
-fn repasa(a: mut App, db: ref Db) effects { extern, alloc, fs.read, fs.write } {
+fn repasa(a: mut App, db: ref Db) effects { extern, alloc, clock.read, fs.read, fs.write } {
     let antes = a.listas[a.pestana].copy();
     pon_pestanas(mut a, ref db);
     let mut va: U64 = 0;
@@ -351,10 +454,10 @@ fn repasa(a: mut App, db: ref Db) effects { extern, alloc, fs.read, fs.write } {
     refresca(mut a, ref db);
 }
 
-fn mete_en_lista(a: mut App, db: ref Db) effects { extern, alloc, fs.read, fs.write } {
+fn mete_en_lista(a: mut App, db: ref Db) effects { extern, alloc, clock.read, fs.read, fs.write } {
     a.pregunta = false;
     let nombre = a.nombre.trim().copy();
-    if nombre == "" or a.fichas.len() == 0 { return (); }
+    if nombre == "" or a.fichas.len() == 0 or a.en_web { return (); }
     let mut fallo = "";
     if a.todas {
         // De una vez: una a una, el disco tarda en cada una.
@@ -370,7 +473,7 @@ fn mete_en_lista(a: mut App, db: ref Db) effects { extern, alloc, fs.read, fs.wr
     repasa(mut a, ref db);
 }
 
-fn quita_de_lista(a: mut App, db: ref Db) effects { extern, alloc, fs.read, fs.write } {
+fn quita_de_lista(a: mut App, db: ref Db) effects { extern, alloc, clock.read, fs.read, fs.write } {
     let nombre = propia(ref a);
     if nombre == "" or a.fichas.len() == 0 { return (); }
     let _s = coleccion.saca(ref db, ref nombre, ref a.fichas[a.elegida].ruta);
@@ -380,7 +483,7 @@ fn quita_de_lista(a: mut App, db: ref Db) effects { extern, alloc, fs.read, fs.w
     if a.fichas.len() > 0 { a.elegida = if era < a.fichas.len() { era } else { a.fichas.len() - 1 }; }
 }
 
-fn cambia_de_sitio(a: mut App, db: ref Db, abajo: Bool, filas: U64) effects { extern, alloc, fs.read, fs.write } {
+fn cambia_de_sitio(a: mut App, db: ref Db, abajo: Bool, filas: U64) effects { extern, alloc, clock.read, fs.read, fs.write } {
     let nombre = propia(ref a);
     if nombre == "" or a.fichas.len() < 2 { return (); }
     if (abajo and a.elegida + 1 >= a.fichas.len()) or (not abajo and a.elegida == 0) { return (); }
@@ -388,6 +491,34 @@ fn cambia_de_sitio(a: mut App, db: ref Db, abajo: Bool, filas: U64) effects { ex
     let _i = coleccion.intercambia(ref db, ref nombre, ref a.fichas[a.elegida].ruta, ref a.fichas[otra].ruta);
     refresca(mut a, ref db);
     mueve(mut a, if abajo { 1 } else { -1 }, filas);
+}
+
+/// Pasa de tu música a la web, o al revés.
+fn cambia_de_mundo(a: mut App, db: ref Db, a_la_web: Bool) effects { extern, alloc, clock.read, fs.read, fs.write } {
+    let que = a.web.que;
+    if a_la_web and not enlinea.entra(mut a.web, que, sdl.ahora()) { a.aviso = "No puedo conectarme a la web"; return (); }
+    a.en_web = a_la_web;
+    a.busca = "";
+    a.pregunta = false;
+    a.elegida = 0;
+    a.primera = 0;
+    a.fichas = [];
+    a.pestana = 0;
+    pon_pestanas(mut a, ref db);
+    refresca(mut a, ref db);
+}
+
+/// En la web, una pestaña cambia entre canciones y demos, o abre un filtro; si ya estaba abierto, lo cierra.
+fn pulsa_pestana(a: mut App, db: ref Db, cual: U64) effects { extern, alloc, clock.read, fs.read, fs.write } {
+    a.busca = "";
+    if cual < 2 {
+        let _e = enlinea.entra(mut a.web, cual, sdl.ahora());
+        a.fichas = [];
+    } else {
+        a.web.abierto = if a.web.abierto == cual - 1 { 0 } else { cual - 1 };
+    }
+    pon_pestanas(mut a, ref db);
+    refresca(mut a, ref db);
 }
 
 // ---- Pintar
@@ -405,7 +536,7 @@ fn pinta_corazon(l: mut Lienzo, x: I32, y: I32, color: U32) {
 fn donde_pestanas(t: mut Letras, nombres: ref List[Text]) -> List[I32] effects { extern, alloc } {
     let mut l: List[I32] = [];
     let mut x: I32 = 22;
-    let mut y: I32 = 56;
+    let mut y: I32 = 94;
     for n in nombres {
         let ancho = lienzo.mide(mut t.normal, ref n);
         if x + ancho > ancho_lista() - 16 and x > 22 { x = 22; y += 28; }
@@ -433,14 +564,25 @@ fn pinta_lista(l: mut Lienzo, t: mut Letras, a: ref App) effects { extern, alloc
         lienzo.caja(mut l, y + 1, 22, 2, 18, ambar());
     }
     if a.busca == "" and not a.pregunta {
-        let _x = lienzo.escribe(mut l, mut t.normal, 32, 36, an - 60 - ancho_carpeta(), ref "Escribe para buscar", medio());
+        let dice = if a.en_web { "Escribe para buscar en la web" } else { "Escribe para buscar" };
+        let _x = lienzo.escribe(mut l, mut t.normal, 32, 36, an - 60 - ancho_carpeta(), ref dice, medio());
     }
     if a.busca != "" and not a.pregunta {
         let x = lienzo.escribe(mut l, mut t.normal, 32, 36, an - 60 - ancho_carpeta(), ref a.busca, blanco());
         lienzo.caja(mut l, x + 1, 22, 2, 18, ambar());
     }
+    // Tu música o la web.
+    for i in 0..2 {
+        let este = (i == 1) == a.en_web;
+        let mitad: I32 = i;
+        let x = 14 + mitad * ((an - 28) / 2);
+        let nombre = if i == 0 { "Tu música" } else { "En la web" };
+        let ancho = lienzo.mide(mut t.negrita, ref nombre);
+        let _m = lienzo.escribe(mut l, mut t.negrita, x + ((an - 28) / 2 - ancho) / 2, 74, 200, ref nombre, if este { blanco() } else { medio() });
+        lienzo.caja(mut l, x, 84, (an - 28) / 2, 2, if este { ambar() } else { realce() });
+    }
     // El botón de elegir carpeta, al final de la búsqueda.
-    if not a.pregunta {
+    if not a.pregunta and not a.en_web {
         let x = an - 18 - ancho_carpeta();
         let encima = en_carpeta(a.raton_x, a.raton_y);
         lienzo.redonda(mut l, x, 18, ancho_carpeta(), 26, 13, if encima { tenue() } else { panel() }, 255);
@@ -453,7 +595,7 @@ fn pinta_lista(l: mut Lienzo, t: mut Letras, a: ref App) effects { extern, alloc
         let y = sitios[i * 3 + 1];
         let ancho = sitios[i * 3 + 2];
         if i == a.pestana { lienzo.redonda(mut l, x - 8, y, ancho + 16, 24, 12, realce(), 255); }
-        let _f = lienzo.escribe(mut l, mut t.normal, x, y + 17, ancho + 4, ref a.nombres[i], if i == a.pestana { ambar() } else { medio() });
+        let _f = lienzo.escribe(mut l, mut t.normal, x, y + 17, ancho + 4, ref a.nombres[i], if i == a.pestana or (a.en_web and enlinea.puesto(ref a.web, i)) { ambar() } else { if a.en_web and i >= 2 and a.web.abierto + 1 == i { blanco() } else { medio() } });
     }
     let arriba = alto_lista(mut t, ref a.nombres);
     lienzo.recorta(mut l, 0, arriba, an, l.al - arriba - 28);
@@ -463,16 +605,18 @@ fn pinta_lista(l: mut Lienzo, t: mut Letras, a: ref App) effects { extern, alloc
         if i < a.fichas.len() {
             let fila: I32 = k;
             let y = arriba + fila * alto_fila();
-            let suena = a.actual.len() > 0 and a.actual[0].ruta == a.fichas[i].ruta;
+            let suena = a.actual.len() > 0 and (a.actual[0].ruta == a.fichas[i].ruta or a.suena == a.fichas[i].ruta);
+            let opcion = a.en_web and a.web.abierto > 0;
             if i == a.elegida { lienzo.redonda(mut l, 8, y, an - 22, alto_fila(), 6, realce(), 255); }
-            lienzo.redonda(mut l, 14, y + 7, 4, 12, 2, color_de(ref a.fichas[i].formato), 255);
+            if not opcion { lienzo.redonda(mut l, 14, y + 7, 4, 12, 2, color_de(ref a.fichas[i].formato), 255); }
             let color = if suena { ambar() } else { claro() };
             let _a = lienzo.escribe(mut l, mut t.normal, 26, y + 18, 216, ref a.fichas[i].titulo, color);
-            let _b = lienzo.escribe(mut l, mut t.normal, 252, y + 18, 112, ref a.fichas[i].autor, medio());
+            let _b = lienzo.escribe(mut l, mut t.normal, 252, y + 18, if a.en_web { 86 } else { 112 }, ref a.fichas[i].autor, medio());
             if a.fichas[i].favorita { lienzo.redonda(mut l, 370, y + 10, 7, 7, 3, ambar(), 255); }
-            let dura = if a.fichas[i].segundos > 0 { reloj(a.fichas[i].segundos) } else { "–" };
-            let ancho = lienzo.mide(mut t.normal, ref dura);
-            let _c = lienzo.escribe(mut l, mut t.normal, an - 24 - ancho, y + 18, 60, ref dura, medio());
+            let dura = if a.en_web { a.fichas[i].maquina.copy() } else { if a.fichas[i].segundos > 0 { reloj(a.fichas[i].segundos) } else { "–" } };
+            let todo = lienzo.mide(mut t.normal, ref dura);
+            let ancho = menor(todo, 76);
+            let _c = lienzo.escribe(mut l, mut t.normal, an - 24 - ancho, y + 18, ancho + 2, ref dura, medio());
         }
     }
     lienzo.entero(mut l);
@@ -487,8 +631,17 @@ fn pinta_lista(l: mut Lienzo, t: mut Letras, a: ref App) effects { extern, alloc
         lienzo.redonda(mut l, an - 9, y, 5, largo, 2, tenue(), 255);
     }
     // Lo que haya que decir va aquí si algo suena; si no, en grande a la derecha.
-    let pie = if a.aviso != "" and a.actual.len() > 0 { a.aviso.copy() } else { if a.faltan.len() > 0 { "Mirando " + a.faltan.len().to_text() + " ficheros…" } else { n.to_text() + (if n == 1 { " canción" } else { " canciones" }) } };
+    let pie = if a.aviso != "" and a.actual.len() > 0 { a.aviso.copy() } else { if a.faltan.len() > 0 { "Mirando " + a.faltan.len().to_text() + " ficheros…" } else { if a.en_web { cuantas_web(ref a) } else { n.to_text() + (if n == 1 { " canción" } else { " canciones" }) } } };
     let _p = lienzo.escribe(mut l, mut t.normal, 16, l.al - 10, an - 30, ref pie, medio());
+}
+
+/// Lo que se dice debajo de la lista de la web.
+fn cuantas_web(a: ref App) -> Text effects { alloc } {
+    if a.web.abierto > 0 { return "Elige una, o Esc para dejarlo como estaba"; }
+    if a.fichas.len() == 0 { return if enlinea.ocupada(ref a.web) { "Buscando…" } else { "No hay ninguna con todo eso" }; }
+    let una = a.web.total == 1;
+    let que = if a.web.que == 0 { if una { " canción" } else { " canciones" } } else { if una { " demo" } else { " demos" } };
+    if a.web.total > 10000 { "Más de 10000" + que } else { a.web.total.to_text() + que }
 }
 
 /// La onda de un canal. Empieza donde cruza el cero hacia arriba, para que no tiemble.
@@ -581,6 +734,10 @@ fn pinta_pie(l: mut Lienzo, t: mut Letras, a: ref App, pendientes: U64) effects 
         pos = if s.pos > pendientes { s.pos - pendientes } else { 0 };
         dura = s.dura;
     }
+    if a.en_video {
+        pos = (a.video_va * 48000.0).to_i64();
+        dura = (a.video_dura * 48000.0).to_i64();
+    }
     // El tiempo.
     let bx = barra_x();
     let ban = l.an - bx - 74;
@@ -662,9 +819,16 @@ pub fn pinta(l: mut Lienzo, t: mut Letras, a: ref App, pendientes: U64) effects 
             pinta_ondas(mut l, ref a.sonando[0], pendientes / 8, color, x, alto_cabeza(), an, arriba, true);
             rejilla.pinta(mut l, mut t, ref a.sonando[0], pendientes / 8, color, x, alto_cabeza() + arriba + 8, an, hueco - arriba - 8);
         } else { pinta_ondas(mut l, ref a.sonando[0], pendientes / 8, color, x, alto_cabeza(), an, hueco, false); }
+    } else if a.actual.len() > 0 {
+        // Una que se está bajando, o un vídeo.
+        let _t = lienzo.escribe(mut l, mut t.grande, x, 48, an, ref a.actual[0].titulo, blanco());
+        let f = lienzo.escribe(mut l, mut t.negrita, x, 74, 120, ref a.actual[0].formato, color_de(ref a.actual[0].formato));
+        let _d = lienzo.escribe(mut l, mut t.normal, f + 12, 74, an - (f - x) - 12, ref a.actual[0].autor, medio());
+        let dice = if a.aviso != "" { a.aviso.copy() } else { if a.en_video { "El vídeo se ve en su ventana. F11 lo pone a pantalla completa." } else { if a.web.baja.len() > 0 { "Bajándola…" } else { "" } } };
+        let _m = lienzo.escribe(mut l, mut t.normal, x, 112, an, ref dice, claro());
     } else {
         let _n = lienzo.escribe(mut l, mut t.grande, x, 48, an, ref "Chipnotik", blanco());
-        let vacia = a.fichas.len() == 0 and a.faltan.len() == 0 and a.busca == "";
+        let vacia = not a.en_web and a.fichas.len() == 0 and a.faltan.len() == 0 and a.busca == "";
         let dice = if a.aviso != "" { a.aviso.copy() } else { if vacia { "Arrastra aquí tus canciones, o pulsa \"Elegir carpeta\"" } else { "Elige una canción y pulsa Intro" } };
         let _m = lienzo.escribe(mut l, mut t.normal, x, 74, an, ref dice, medio());
     }
@@ -691,6 +855,7 @@ fn filas_que_caben(al: I32, arriba: I32) -> U64 { mayor(1, (al - arriba - 28) / 
 /// Lo que suena, para contarlo al escritorio. `pendientes` son los instantes que aún no han salido por los altavoces.
 pub fn pieza(a: ref App, pendientes: U64) -> Pieza effects { alloc } {
     let volumen = a.volumen.to_f64();
+    if a.en_video and a.actual.len() > 0 { return Pieza { estado: if a.en_marcha { Estado.Suena } else { Estado.EnPausa }, titulo: a.actual[0].titulo.copy(), autor: a.actual[0].autor.copy(), dura: a.video_dura, va: a.video_va, volumen: volumen }; }
     if a.sonando.len() == 0 or a.actual.len() == 0 { return Pieza { estado: Estado.Nada, titulo: "", autor: "", dura: 0.0, va: 0.0, volumen: volumen }; }
     let pos = a.sonando[0].meta;
     Pieza {
@@ -701,8 +866,8 @@ pub fn pieza(a: ref App, pendientes: U64) -> Pieza effects { alloc } {
 }
 
 /// Hace lo que piden desde las teclas multimedia, los auriculares o la barra del escritorio.
-pub fn obedece(a: mut App, o: Orden, leer: ref Key[FsRead], s: ref Sonido, db: ref Db) effects { par, extern, alloc, fs.read, fs.write } {
-    let hay = a.sonando.len() > 0;
+pub fn obedece(a: mut App, o: Orden, leer: ref Key[FsRead], s: ref Sonido, db: ref Db) effects { par, extern, alloc, clock.read, fs.read, fs.write } {
+    let hay = a.sonando.len() > 0 or a.en_video;
     match o {
         Orden.Cambia => { if hay { marcha(mut a, ref s); } else { toca_elegida(mut a, ref leer, ref s, ref db); } },
         Orden.Sigue => { if hay { if not a.en_marcha { marcha(mut a, ref s); } } else { toca_elegida(mut a, ref leer, ref s, ref db); } },
@@ -718,14 +883,15 @@ pub fn obedece(a: mut App, o: Orden, leer: ref Key[FsRead], s: ref Sonido, db: r
 }
 
 /// Cambia el volumen, de 0 a 1.
-pub fn pon_volumen(a: mut App, s: ref Sonido, v: F32) effects { extern } {
+pub fn pon_volumen(a: mut App, s: ref Sonido, v: F32) effects { extern, alloc } {
     a.volumen = if v < 0.0 { 0.0 } else { if v > 1.0 { 1.0 } else { v } };
     // El oído no es lineal: el cuadrado se parece más.
     let _v = sdl.volumen(ref s, a.volumen * a.volumen);
+    if a.en_video { manda_volumen(ref a); }
 }
 
 /// Las teclas mientras se escribe el nombre de una lista.
-fn contesta(a: mut App, k: Tecla, db: ref Db) effects { extern, alloc, fs.read, fs.write } {
+fn contesta(a: mut App, k: Tecla, db: ref Db) effects { extern, alloc, clock.read, fs.read, fs.write } {
     match k {
         Tecla.Intro => { mete_en_lista(mut a, ref db); },
         Tecla.Escape => { a.pregunta = false; },
@@ -736,7 +902,7 @@ fn contesta(a: mut App, k: Tecla, db: ref Db) effects { extern, alloc, fs.read, 
     }
 }
 
-fn pulsa(a: mut App, k: Tecla, mayus: Bool, control: Bool, leer: ref Key[FsRead], s: ref Sonido, db: ref Db, v: ref sdl.Ventana, filas: U64) effects { par, extern, alloc, fs.read, fs.write } {
+fn pulsa(a: mut App, k: Tecla, mayus: Bool, control: Bool, leer: ref Key[FsRead], s: ref Sonido, db: ref Db, v: ref sdl.Ventana, filas: U64) effects { par, extern, alloc, clock.read, fs.read, fs.write } {
     if a.pregunta { contesta(mut a, k, ref db); return (); }
     let pagina: I64 = filas;
     match k {
@@ -751,11 +917,13 @@ fn pulsa(a: mut App, k: Tecla, mayus: Bool, control: Bool, leer: ref Key[FsRead]
             if a.busca == "" { marcha(mut a, ref s); } else { a.busca = a.busca + " "; }
         },
         Tecla.Escape => {
+            if a.en_web and a.web.abierto > 0 { let abierta = a.web.abierto + 1; pulsa_pestana(mut a, ref db, abierta); return (); }
             if a.busca != "" { a.busca = ""; refresca(mut a, ref db); } else { if a.completa { a.completa = false; let _c = sdl.pantalla_completa(ref v, false); } }
         },
         Tecla.Borrar => { a.busca = sin_ultima(ref a.busca); refresca(mut a, ref db); },
         Tecla.Suprimir => { quita_de_lista(mut a, ref db); },
         Tecla.Tabulador => {
+            if a.en_web { let otra = 1 - a.web.que; pulsa_pestana(mut a, ref db, otra); return (); }
             let n = a.listas.len();
             a.pestana = if mayus { (a.pestana + n - 1) % n } else { (a.pestana + 1) % n };
             refresca(mut a, ref db);
@@ -769,12 +937,14 @@ fn pulsa(a: mut App, k: Tecla, mayus: Bool, control: Bool, leer: ref Key[FsRead]
             if control {
                 if c == "f" { marca(mut a, ref db); }
                 if c == "l" or c == "L" {
+                    if a.en_web { a.aviso = "Ponla a sonar y luego, en Tu música, guárdala en una lista"; return (); }
                     a.pregunta = a.fichas.len() > 0;
                     a.todas = mayus;
                     // Propone la última que se usó.
                     a.nombre = match coleccion.ajuste(ref db, ref "lista") { Ok(n) => n, Err(_) => "" };
                 }
                 if c == "o" { a.pide_carpeta = true; }
+                if c == "e" { cambia_de_mundo(mut a, ref db, not a.en_web); }
                 if c == "s" { a.al_azar = not a.al_azar; }
                 if c == "r" { a.repite = not a.repite; }
                 if c == "g" { cambia_iguala(mut a, ref db); }
@@ -792,6 +962,7 @@ fn pulsa(a: mut App, k: Tecla, mayus: Bool, control: Bool, leer: ref Key[FsRead]
 }
 
 fn salto(a: mut App, s: ref Sonido, segundos: I64) effects { par, extern, alloc } {
+    if a.en_video { salta_a(mut a, ref s, (a.video_va * 48000.0).to_i64() + segundos * 48000); return (); }
     if a.sonando.len() == 0 { return (); }
     let quedan: I64 = sdl.pendientes(ref s);
     let pos: I64 = a.sonando[0].meta;
@@ -799,8 +970,8 @@ fn salto(a: mut App, s: ref Sonido, segundos: I64) effects { par, extern, alloc 
 }
 
 fn tiempo_en(a: mut App, s: ref Sonido, x: I32, an: I32) effects { par, extern, alloc } {
-    if a.sonando.len() == 0 { return (); }
-    let dura: I64 = a.sonando[0].dura;
+    if a.sonando.len() == 0 and not a.en_video { return (); }
+    let dura: I64 = if a.en_video { (a.video_dura * 48000.0).to_i64() } else { a.sonando[0].dura };
     let ancho = an - barra_x() - 74;
     let dentro: I64 = menor(ancho, mayor(0, x - barra_x()));
     if dura > 0 and ancho > 0 { salta_a(mut a, ref s, dura * dentro / ancho); }
@@ -827,21 +998,27 @@ fn pinta_cual(l: mut Lienzo, t: mut Letras, a: ref App) effects { extern, alloc 
     let _q = lienzo.escribe(mut l, mut t.normal, x + (an - mide) / 2, 75, an, ref que, claro());
 }
 
-fn clic(a: mut App, t: mut Letras, x: I32, y: I32, veces: I32, an: I32, al: I32, leer: ref Key[FsRead], s: ref Sonido, db: ref Db) effects { par, extern, alloc, fs.read, fs.write } {
+fn clic(a: mut App, t: mut Letras, x: I32, y: I32, veces: I32, an: I32, al: I32, leer: ref Key[FsRead], s: ref Sonido, db: ref Db) effects { par, extern, alloc, clock.read, fs.read, fs.write } {
     if x < ancho_lista() {
-        if en_carpeta(x, y) and not a.pregunta { a.pide_carpeta = true; return (); }
+        if en_carpeta(x, y) and not a.pregunta and not a.en_web { a.pide_carpeta = true; return (); }
         let arriba = alto_lista(mut t, ref a.nombres);
         if y >= arriba and y < al - 28 {
             let i = a.primera + ((y - arriba) / alto_fila());
-            if i < a.fichas.len() { a.elegida = i; if veces >= 2 { toca_elegida(mut a, ref leer, ref s, ref db); } }
+            if i < a.fichas.len() { a.elegida = i; if veces >= 2 or (a.en_web and a.web.abierto > 0) { toca_elegida(mut a, ref leer, ref s, ref db); } }
         }
-        if y >= 54 and y < arriba {
+        if y >= 52 and y < 86 {
+            if x < ancho_lista() / 2 and a.en_web { cambia_de_mundo(mut a, ref db, false); }
+            if x >= ancho_lista() / 2 and not a.en_web { cambia_de_mundo(mut a, ref db, true); }
+            return ();
+        }
+        if y >= 92 and y < arriba {
             let sitios = donde_pestanas(mut t, ref a.nombres);
             for i in 0..a.nombres.len() {
                 let cx = sitios[i * 3];
                 let cy = sitios[i * 3 + 1];
-                if x >= cx - 8 and x < cx + sitios[i * 3 + 2] + 8 and y >= cy and y < cy + 26 { a.pestana = i; }
+                if x >= cx - 8 and x < cx + sitios[i * 3 + 2] + 8 and y >= cy and y < cy + 26 { if a.en_web { pulsa_pestana(mut a, ref db, i); return (); } a.pestana = i; }
             }
+            if a.en_web { return (); }
             a.elegida = 0;
             a.primera = 0;
             refresca(mut a, ref db);
@@ -862,7 +1039,7 @@ fn clic(a: mut App, t: mut Letras, x: I32, y: I32, veces: I32, an: I32, al: I32,
     if y > by - 26 {
         if x > volumen_x(an) - 12 { a.arrastra = 2; pon_volumen(mut a, ref s, volumen_en(x, an)); return (); }
         if cerca(x, boton_x(0, an), 22) { otra(mut a, ref leer, ref s, ref db, false); }
-        if cerca(x, boton_x(1, an), 26) { if a.sonando.len() == 0 { toca_elegida(mut a, ref leer, ref s, ref db); } else { marcha(mut a, ref s); } }
+        if cerca(x, boton_x(1, an), 26) { if a.sonando.len() == 0 and not a.en_video { toca_elegida(mut a, ref leer, ref s, ref db); } else { marcha(mut a, ref s); } }
         if cerca(x, boton_x(2, an), 22) { otra(mut a, ref leer, ref s, ref db, true); }
         if cerca(x, boton_x(3, an), 28) { a.al_azar = not a.al_azar; }
         if cerca(x, boton_x(4, an), 28) { a.repite = not a.repite; }
@@ -914,7 +1091,7 @@ fn suelta(a: mut App, v: ref sdl.Ventana, ruta: ref Text, leer: ref Key[FsRead],
 }
 
 /// Hace lo que pide un evento.
-pub fn atiende(a: mut App, e: Evento, t: mut Letras, leer: ref Key[FsRead], escribir: ref Key[FsWrite], s: ref Sonido, db: ref Db, v: ref sdl.Ventana, an: I32, al: I32) effects { par, extern, alloc, fs.read, fs.write } {
+pub fn atiende(a: mut App, e: Evento, t: mut Letras, leer: ref Key[FsRead], escribir: ref Key[FsWrite], s: ref Sonido, db: ref Db, v: ref sdl.Ventana, an: I32, al: I32) effects { par, extern, alloc, clock.read, fs.read, fs.write } {
     match e {
         Evento.Cerrar => { a.acaba = true; },
         Evento.Soltado(ruta) => { suelta(mut a, ref v, ref ruta, ref leer, ref escribir); },
@@ -1028,6 +1205,59 @@ pub fn mira(a: mut App, leer: ref Key[FsRead], s: ref Sonido, db: ref Db) effect
 }
 
 
+/// Atiende a la web: lo que llega, lo que se está bajando y el vídeo. Da true si hay algo nuevo que pintar.
+pub fn mira_web(a: mut App, leer: ref Key[FsRead], escribir: ref Key[FsWrite], s: ref Sonido, db: ref Db) -> Bool effects { par, extern, alloc, clock.read, fs.read, fs.write } {
+    let mut nuevo = false;
+    let busca = if a.en_web and a.web.abierto == 0 { a.busca.copy() } else { "" };
+    match enlinea.mira(mut a.web, ref busca, sdl.ahora()) {
+        Novedad.Nada => {},
+        Novedad.Filtros => { nuevo = true; if a.en_web { pon_pestanas(mut a, ref db); } },
+        Novedad.NoContesta => { nuevo = true; a.aviso = "La web no contesta. Prueba otra vez en un momento"; },
+        Novedad.Lista(l, sigue) => {
+            nuevo = true;
+            if a.en_web and a.web.abierto == 0 {
+                // Si suena esta misma lista, lo que llega se pone también detrás en la cola.
+                let misma = sigue and a.cola.len() == a.fichas.len() and a.cola.len() > 0 and a.cola[0] == a.fichas[0].ruta;
+                if not sigue { a.fichas = []; }
+                for f in l { a.fichas.push(f.copy()); if misma { a.cola.push(f.ruta.copy()); a.vistas.push(f.copy()); } }
+            }
+        },
+    }
+    if a.en_web and a.web.abierto == 0 and a.fichas.len() > 0 and a.primera + 60 > a.fichas.len() { enlinea.sigue(mut a.web, a.fichas.len()); }
+    match enlinea.mira_baja(mut a.web, ref leer, ref escribir) {
+        Bajada.Nada => {},
+        Bajada.Lista(id, ruta, titulo, autor) => {
+            nuevo = true;
+            match coleccion.llega_de_la_web(ref leer, ref db, ref id, ref ruta, ref titulo, ref autor) {
+                Ok(vale) => { if vale { suena_fichero(mut a, ref leer, ref s, ref db, ref ruta, 999); if not a.en_web { pon_pestanas(mut a, ref db); } } else { no_va(mut a, ref leer, ref s, ref db, "Esta no la sé tocar todavía"); } },
+                Err(e) => { a.aviso = que_falla(ref e); },
+            }
+        },
+        Bajada.Falla(que) => { nuevo = true; no_va(mut a, ref leer, ref s, ref db, que.copy()); },
+    }
+    let mut hay = a.escena.len() > 0 and a.en_video;
+    while hay {
+        match escena.mira(ref a.escena[0]) {
+            Cuenta.Nada => { hay = false; },
+            Cuenta.Va(va, dura, estado) => { nuevo = true; a.video_va = va; a.video_dura = dura; if estado < 2.0 { a.en_marcha = estado > 0.5; } a.fallidas = 0; },
+            Cuenta.Fin => { nuevo = true; hay = false; a.en_marcha = true; if a.repite { let r = a.suena.copy(); pon(mut a, ref leer, ref s, ref db, ref r, 999); } else { otra(mut a, ref leer, ref s, ref db, true); } },
+            Cuenta.NoSeVe => { nuevo = true; hay = false; no_va(mut a, ref leer, ref s, ref db, "Este vídeo no se puede ver aquí"); },
+            Cuenta.Cerrada => { nuevo = true; hay = false; a.en_video = false; a.actual = []; a.suena = ""; },
+        }
+    }
+    nuevo
+}
+
+/// Una de la web que no se puede tocar: se dice, y se pasa a la siguiente si no van ya tres seguidas.
+fn no_va(a: mut App, leer: ref Key[FsRead], s: ref Sonido, db: ref Db, que: Text) effects { par, extern, alloc, fs.read, fs.write } {
+    a.fallidas += 1;
+    if a.fallidas < 3 and a.cola.len() > 1 { otra(mut a, ref leer, ref s, ref db, true); }
+    a.aviso = que;
+}
+
+/// ¿Hay algo de la web a medias, o un vídeo en marcha? Entonces no se puede dormir.
+pub fn web_ocupada(a: ref App) -> Bool { a.en_video or enlinea.ocupada(ref a.web) }
+
 /// Abre la colección de la carpeta.
 pub fn abre_coleccion(leer: ref Key[FsRead], escribir: ref Key[FsWrite]) -> Result[Db, Text] effects { extern, alloc, fs.read, fs.write } {
     match coleccion.abrir(ref leer, ref escribir) {
@@ -1037,11 +1267,11 @@ pub fn abre_coleccion(leer: ref Key[FsRead], escribir: ref Key[FsWrite]) -> Resu
 }
 
 /// El reproductor recién abierto, con la lista de lo que ya se conoce y lo que falta por mirar.
-pub fn nueva(leer: ref Key[FsRead], db: ref Db, azar: U64) -> App effects { extern, alloc, fs.read, fs.write } {
+pub fn nueva(leer: ref Key[FsRead], db: ref Db, azar: U64) -> App effects { extern, alloc, clock.read, fs.read, fs.write } {
     let mut a = App {
         fichas: [], nombres: [], listas: [], pestana: 0, busca: "", pregunta: false, todas: false, nombre: "", elegida: 0, primera: 0, cola: [], va: 0, sonando: [], actual: [],
         en_marcha: true, al_azar: false, repite: false, iguala: true, partitura: true, energia: 0.0, mide: [], es_la_primera: false, vueltas: [], volumen: 0.85, faltan: [], aviso: "", rehecha: 0, costo: 0, llegan: [], llegados: 0, sonara: "", mudanza: "", pide_carpeta: false, azar: azar +% 88172645463325252,
-        completa: false, raton_x: 0, raton_y: 0, arrastra: 0, acaba: false,
+        completa: false, raton_x: 0, raton_y: 0, arrastra: 0, acaba: false, en_web: false, web: enlinea.nueva(), suena: "", fallidas: 0, escena: [], en_video: false, video_va: 0.0, video_dura: 0.0, vistas: [],
     };
     match coleccion.ajuste(ref db, ref "iguala") { Ok(v) => { a.iguala = v != "no"; }, Err(_) => {}, }
     match coleccion.ajuste(ref db, ref "partitura") { Ok(v) => { a.partitura = v != "no"; }, Err(_) => {}, }

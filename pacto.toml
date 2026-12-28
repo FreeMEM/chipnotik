@@ -39,3 +39,11 @@ version = "239"
 cabecera = "systemd/sd-bus.h"
 trozos = ["bibliotecas/mando_puente.c"]
 motivo = "Hablar con el escritorio por D-Bus: teclas multimedia, auriculares y la barra. sd-bus ya está en casi todos los Linux."
+
+[biblioteca.libcurl]
+nivel = "c"
+pkg-config = "libcurl"
+version = "7.85"
+cabecera = "curl/curl.h"
+trozos = ["bibliotecas/red_puente.c", "bibliotecas/escena_puente.c"]
+motivo = "Bajar canciones por https. Está en todos los Linux, y el cifrado no es para escribirlo otra vez."

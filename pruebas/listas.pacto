@@ -12,7 +12,7 @@ use ventana.estilo.{Letras}
 // Prueba las listas propias como lo haría una persona, a teclazos, en una carpeta con al menos tres canciones. Deja una
 // foto de la ventana en foto.bmp. Con SDL_VIDEODRIVER=dummy y SDL_AUDIODRIVER=dummy ni se ve ni se oye.
 
-fn tecla(a: mut App, k: Tecla, mayus: Bool, control: Bool, t: mut Letras, leer: ref Key[FsRead], escribir: ref Key[FsWrite], s: ref Sonido, db: ref Db, v: ref sdl.Ventana) effects { par, extern, alloc, fs.read, fs.write } {
+fn tecla(a: mut App, k: Tecla, mayus: Bool, control: Bool, t: mut Letras, leer: ref Key[FsRead], escribir: ref Key[FsWrite], s: ref Sonido, db: ref Db, v: ref sdl.Ventana) effects { par, extern, alloc, clock.read, fs.read, fs.write } {
     retro.atiende(mut a, Evento.Pulsa(k, mayus, control), mut t, ref leer, ref escribir, ref s, ref db, ref v, 1120, 720);
 }
 

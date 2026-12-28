@@ -1,0 +1,67 @@
+module bibliotecas.escena level 1
+
+// La ventana donde se ven los vídeos de las demos. Es otro programa, chipnotik-video: así quien solo quiere música no carga con un navegador.
+
+extern "C" lib "libcurl" {
+    type EscenaC drop pacto_escena_cierra;
+    fn pacto_escena_abre() -> Option[EscenaC] effects { alloc };
+    fn pacto_escena_ve(e: ref EscenaC, orden: ref Text, fuera: ref Text) -> I32;
+    fn pacto_escena_manda(e: ref EscenaC, orden: ref Text) -> Bool;
+    fn pacto_escena_mira(e: ref EscenaC, d: mut Array[F64, 3]) -> I32;
+    fn pacto_escena_quita(e: ref EscenaC);
+}
+
+/// La ventana de vídeo, abierta o no. Se cierra sola.
+pub type Escena { e: EscenaC }
+
+/// Lo que cuenta la ventana.
+pub enum Cuenta {
+    Nada,
+    /// Por dónde va y cuánto dura, en segundos. `estado` es 1 si se mueve, 0 si está en pausa y 2 si está cargando.
+    Va(va: F64, dura: F64, estado: F64),
+    Fin,
+    NoSeVe,
+    Cerrada,
+}
+
+/// Dónde se ha abierto un vídeo.
+pub enum Donde { Ventana, Navegador, Nada }
+
+/// Prepara la ventana, sin abrirla.
+pub fn abrir() -> Option[Escena] effects { extern, alloc } {
+    match unsafe "no recibe nada" { pacto_escena_abre() } { Some(e) => Some(Escena { e: e }), None => None }
+}
+
+/// Enseña la página de un vídeo. `fuera` es la que se abre en el navegador si no hay ventana de vídeo.
+pub fn ve(e: ref Escena, pagina: ref Text, fuera: ref Text) -> Donde effects { extern, alloc } {
+    let orden = "ve " + pagina;
+    match orden.con_cero() {
+        None => Donde.Nada,
+        Some(o) => match fuera.con_cero() {
+            None => Donde.Nada,
+            Some(f) => {
+                let r = unsafe "los dos textos acaban en cero" { pacto_escena_ve(ref e.e, ref o, ref f) };
+                if r == 1 { Donde.Ventana } else { if r == 2 { Donde.Navegador } else { Donde.Nada } }
+            },
+        },
+    }
+}
+
+/// Le manda una orden: "para", "sigue", "salta SEGUNDOS" o "volumen TANTO".
+pub fn manda(e: ref Escena, orden: ref Text) effects { extern, alloc } {
+    match orden.con_cero() { Some(o) => { let _b = unsafe "acaba en cero" { pacto_escena_manda(ref e.e, ref o) }; }, None => {}, }
+}
+
+/// Lo siguiente que cuenta.
+pub fn mira(e: ref Escena) -> Cuenta effects { extern } {
+    let mut d: Array[F64, 3] = Array.fill(0.0);
+    let r = unsafe "escribe como mucho tres números y hay sitio para tres" { pacto_escena_mira(ref e.e, mut d) };
+    if r == 1 { return Cuenta.Va(d[0], d[1], d[2]); }
+    if r == 2 { return Cuenta.Fin; }
+    if r == 3 { return Cuenta.NoSeVe; }
+    if r == 4 { return Cuenta.Cerrada; }
+    Cuenta.Nada
+}
+
+/// Cierra la ventana.
+pub fn quita(e: ref Escena) effects { extern } { unsafe "la escena está abierta" { pacto_escena_quita(ref e.e) } }

@@ -47,9 +47,20 @@ Lee los ficheros de esa carpeta y escribe en ella `coleccion.db`, con tus favori
 | Control + F | favorita |
 | Control + L | tus listas |
 | Control + O | elegir otra carpeta de música |
+| Control + E | pasar a la web, o volver a tu música |
+| Tabulador | la carpeta siguiente; en la web, canciones o demos |
 | Control + S, R, G | al azar, repetir, todas igual de fuerte |
 | Control + P | enseñar o quitar los patrones, como en un tracker; si la canción no los tiene, las notas que toca cada voz |
 | F11, Control + Q | pantalla completa, salir |
+
+### En la web
+
+"En la web" enseña el índice de Chipnotik con sus filtros: máquina, puesto en las parties, año, orden. Una canción se baja al
+pulsarla, con los ficheros que necesite, y se queda en `de la web`, dentro de tu carpeta: la próxima vez suena sin conexión. Los
+vídeos de las demos se ven en su propia ventana si está instalado `webkit2gtk-4.1`; si no, en el navegador.
+
+Solo habla con la web de Chipnotik, con Modland, de donde se bajan las canciones, y con YouTube al ver un vídeo. No envía nada
+tuyo ni pide cuenta.
 
 También obedece a las teclas multimedia del escritorio.
 
@@ -74,8 +85,8 @@ que no suenen exactamente como el original.
 Hacen falta el compilador de [Pacto](https://github.com/FreeMEM/pacto), `clang` y estas bibliotecas:
 
 ```
-sudo apt install clang pkg-config libsdl3-dev libfluidsynth-dev libsqlite3-dev libfreetype-dev libfontconfig-dev libsystemd-dev   # Debian 13
-sudo pacman -S clang pkgconf sdl3 fluidsynth sqlite freetype2 fontconfig   # Arch
+sudo apt install clang pkg-config libsdl3-dev libfluidsynth-dev libsqlite3-dev libfreetype-dev libfontconfig-dev libsystemd-dev libcurl4-openssl-dev libwebkit2gtk-4.1-dev   # Debian 13
+sudo pacman -S clang pkgconf sdl3 fluidsynth sqlite freetype2 fontconfig curl webkit2gtk-4.1   # Arch
 PACTO=/ruta/de/pacto ./construir.sh
 ```
 
