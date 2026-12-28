@@ -1,0 +1,71 @@
+module musica.gsf level 1
+
+use comun.bytes
+use maquinas.gameboy
+use maquinas.gba
+use maquinas.gba.{Gba}
+use musica.psf
+
+// Los ficheros GSF de la Game Boy Advance: el cartucho del juego, recortado para que al encenderlo toque una canción.
+
+/// ¿Es un GSF?
+pub fn es(d: ref List[U8]) -> Bool { psf.clase(ref d) == 34 }
+
+/// Enciende la consola con el cartucho puesto.
+pub fn monta(d: ref List[U8], salida: U32) -> Option[Gba] effects { alloc } requires salida > 0 "instantes por segundo" {
+    let mut g = gba.nueva(salida);
+    let mut entra: U32 = 0;
+    for p in psf.partes(ref d) {
+        let x = psf.programa(ref d, ref p, 33554444);
+        if x.len() > 12 {
+            if entra == 0 { entra = bytes.u32(ref x, 0); }
+            let donde: U32 = bytes.u32(ref x, 4);
+            let dice: U64 = bytes.u32(ref x, 8);
+            let n = if dice < x.len() - 12 { dice } else { x.len() - 12 };
+            if donde >> 24 == 2 { for i in 0..n { let v: U32 = x[12 + i]; let j: U32 = i & 262143; gba.pon(mut g, 33554432 + ((donde + j) & 262143), v, 1); } } else {
+                let de: U64 = donde & 33554431;
+                let hasta = (de + n + 3) / 4;
+                if hasta <= 8388608 {
+                    while g.rom.len() < hasta { g.rom.push(0); }
+                    for i in 0..n {
+                        let k = (de + i) >> 2;
+                        let corre: U32 = ((de + i) & 3) * 8;
+                        let v: U32 = x[12 + i];
+                        let tapa: U32 = 255 << corre;
+                        g.rom[k] = g.rom[k] & (4294967295 ^ tapa) | v << corre;
+                    }
+                }
+            }
+        }
+    }
+    if entra == 0 { return None; }
+    g.pc = entra & 4294967292;
+    Some(g)
+}
+
+/// Suma `n` instantes de sonido a `sale`.
+pub fn rellena(g: mut Gba, sale: mut List[F32], n: U64) requires sale.len() >= n * 2 "cada instante lleva dos números" {
+    let mut hecho: U64 = 0;
+    while hecho < n {
+        let quiero = if n - hecho > 4096 { 4096 } else { n - hecho };
+        while g.n < quiero or g.psg.n < quiero {
+            let ya = if g.n < g.psg.n { g.n } else { g.psg.n };
+            let ciclos: U64 = ((quiero - ya).to_f64() * g.por).to_i64();
+            let meta = g.sonado + ciclos + 8;
+            gba.corre(mut g, meta);
+            gba.suena(mut g, meta);
+        }
+        let pesa = gba.pesa(ref g);
+        for i in 0..quiero {
+            sale[(hecho + i) * 2] += (g.izq[i] + g.psg.izq[i] * pesa) * 24000.0;
+            sale[(hecho + i) * 2 + 1] += (g.der[i] + g.psg.der[i] * pesa) * 24000.0;
+        }
+        let sobra = g.n - quiero;
+        for i in 0..sobra { g.izq[i] = g.izq[quiero + i]; g.der[i] = g.der[quiero + i]; }
+        g.n = sobra;
+        let otra = g.psg.n - quiero;
+        for i in 0..otra { g.psg.izq[i] = g.psg.izq[quiero + i]; g.psg.der[i] = g.psg.der[quiero + i]; }
+        g.psg.n = otra;
+        hecho += quiero;
+    }
+}

@@ -1,0 +1,54 @@
+module pruebas.qsf level 1
+
+use maquinas.oida
+use musica.psf
+use musica.qsf
+
+// Toca los primeros treinta segundos de los QSF que se le digan (cada uno y, en la línea siguiente, su qsflib), dentro de --root, y dice su nivel y cuántas notas dio cada voz.
+// Deja el sonido de cada uno en su nombre más ".s16" (dos canales, 44100).
+fn main(c: Key[Console], disco: Key[FsRead], escribir: Key[FsWrite]) -> Result[(), Text] effects { console.print, console.read, fs.read, fs.write, alloc } {
+    while true {
+        let nombre = c.read_line().unwrap_or("");
+        if nombre.is_empty() { return Ok(()); }
+        // Lo que comparten las canciones de un juego se dice detrás, en su propia línea.
+        let libreria = c.read_line().unwrap_or("");
+        let mut l: List[List[U8]] = [];
+        for n in [libreria, nombre.copy()] { match disco.read_bytes(n) { Ok(d) => { l.push(d); }, Err(e) => { return Err(e.to_text()); }, } }
+        let d = psf.junta(ref l, 65);
+        match qsf.monta(ref d, 44100) {
+            None => { c.print("no: " + nombre); },
+            Some(m) => {
+                let mut x = m;
+                let mut pico: F32 = 0.0;
+                let mut suma = 0.0;
+                let mut fuera: List[U8] = [];
+                let mut notas: Array[U64, 16] = Array.fill(0);
+                let mut antes: Array[U64, 16] = Array.fill(0);
+                for _k in 0..1800 {
+                    let mut s: List[F32] = [];
+                    for _i in 0..1470 { s.push(0.0); }
+                    qsf.rellena(mut x, mut s, 735);
+                    for v in s {
+                        let y: F32 = v;
+                        let z = if y < 0.0 { 0.0 - y } else { y };
+                        if z > pico { pico = z; }
+                        suma += (y * y).to_f64();
+                        let w = if y > 32767.0 { 32767.0 } else { if y < -32767.0 { -32767.0 } else { y } };
+                        let e: I32 = w.to_i64();
+                        fuera.push(e & 255);
+                        fuera.push((e >> 8) & 255);
+                    }
+                    for v in 0..16 {
+                        let o = qsf.escucha(ref x, v);
+                        if o.vol > 0 and o.golpe != antes[v] { notas[v] += 1; antes[v] = o.golpe; }
+                    }
+                }
+                let mut t = nombre + ": pico " + pico.to_text() + ", media " + (suma / 2646000.0).sqrt().to_text() + ", notas";
+                for n in notas { t = t + " " + n.to_text(); }
+                c.print(t);
+                match escribir.write_bytes(nombre + ".s16", fuera) { Ok(_) => {}, Err(e) => { return Err(e.to_text()); }, }
+            },
+        }
+    }
+    Ok(())
+}

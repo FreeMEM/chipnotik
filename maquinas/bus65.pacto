@@ -4,9 +4,11 @@ use maquinas.sid
 use maquinas.sid.{Sid}
 use maquinas.pokey
 use maquinas.pokey.{Pokey}
+use maquinas.nes
+use maquinas.nes.{Nes}
 
 // Lo que hay al otro lado del procesador 6502 en un Commodore 64: memoria, bancos, relojes, vídeo y sonido. Si lleva
-// chips POKEY, es un Atari de 8 bits: toda la memoria a la vista y sus registros en D000-D7FF.
+// chips POKEY, es un Atari de 8 bits: toda la memoria a la vista y sus registros en D000-D7FF. Y si lleva una NES, es una NES.
 
 /// Uno de los dos chips de relojes (CIA).
 pub type Cia {
@@ -44,6 +46,9 @@ pub type Bus {
     pide_nmi: U64,
     /// Un Atari espera a que acabe la línea.
     espera: Bool,
+    /// El sonido de una NES, y el cartucho entero, del que se ven ocho trozos de 4 KB.
+    nes: List[Nes],
+    nes_rom: List[U8],
 }
 
 fn nueva_cia() -> Cia {
@@ -78,7 +83,7 @@ pub fn nuevo(s: Sid, ntsc: Bool) -> Bus effects { alloc } {
     Bus {
         ram: ram, rom: rom, es: es, puerto: 55, sid: s, cia: [nueva_cia(), nueva_cia()], linea: 311, v_aviso: 0, v_deja: 0, v_proxima: 0,
         suceso: 0, lineas: if ntsc { 263 } else { 312 }, por_linea: if ntsc { 65 } else { 63 },
-        pokeys: [], pide_nmi: 0, espera: false,
+        pokeys: [], pide_nmi: 0, espera: false, nes: [], nes_rom: [],
     }
 }
 
@@ -100,6 +105,43 @@ pub fn atari(estereo: Bool, reloj: F64, salida: U32) -> Bus effects { alloc } {
     b.v_proxima = 1 << 62;
     b.suceso = 0;
     b
+}
+
+/// Una NES vacía, con los chips de sonido que añada el cartucho.
+pub fn consola(chips: U32, reloj: F64, salida: U32) -> Bus effects { alloc } {
+    let mut b = nuevo(sid.nuevo(true, reloj, salida), false);
+    for i in 0..65536 { b.ram[i] = 0; }
+    b.nes.push(nes.nueva(chips, reloj, salida));
+    b.v_proxima = 1 << 62;
+    b.suceso = 1 << 62;
+    b
+}
+
+/// Pone a la vista el trozo `v` del cartucho en el sitio `donde` (8 es 8000).
+pub fn pon_banco(b: mut Bus, donde: U64, v: U32) {
+    let de: U64 = v * 4096;
+    let a = (donde & 15) * 4096;
+    for i in 0..4096 { b.ram[a + i] = if de + i < b.nes_rom.len() { b.nes_rom[de + i] } else { 0 }; }
+}
+
+/// Hace sonar la NES hasta el ciclo `t`.
+pub fn avanza_nes(b: mut Bus, t: U64) { if b.nes.len() > 0 { nes.avanza(mut b.nes[0], ref b.ram, t); } }
+
+fn lee_nes(b: mut Bus, a: U32, t: U64) -> U8 {
+    if a < 8192 { return b.ram[a & 2047]; }
+    if a >= 16384 and a < 20480 and (a == 16405 or a > 16407) { return nes.lee(mut b.nes[0], ref b.ram, a, t); }
+    // Multiplicar, que lo hace el MMC5.
+    if (a == 20997 or a == 20998) and b.nes[0].chips & 8 != 0 { let p = b.nes[0].mmc[2] * b.nes[0].mmc[3]; return if a == 20997 { p & 255 } else { p >> 8 }; }
+    b.ram[a & 65535]
+}
+
+fn pon_nes(b: mut Bus, a: U32, v: U8, t: U64) {
+    if a < 8192 { b.ram[a & 2047] = v; return (); }
+    if a >= 24566 and a < 24576 { if b.nes_rom.len() > 0 and (a >= 24568 or b.nes[0].chips & 4 != 0) { pon_banco(mut b, a - 24560, v); } return (); }
+    if nes.suya(ref b.nes[0], a) { nes.pon(mut b.nes[0], ref b.ram, a, v, t); return (); }
+    if a == 20997 or a == 20998 { b.nes[0].mmc[a - 20995] = v; return (); }
+    // El programa no se puede cambiar, salvo en la unidad de discos.
+    if a >= 16416 and a < 32768 or b.nes[0].chips & 4 != 0 and a >= 32768 { b.ram[a & 65535] = v; }
 }
 
 fn cual_avisa(b: ref Bus) -> U64 {
@@ -188,6 +230,7 @@ fn ve_es(b: mut Bus, a: U32, t: U64) -> U8 {
 /// Lee un byte como lo ve el procesador en el ciclo `t`.
 pub fn lee(b: mut Bus, a: U32, t: U64) -> U8 {
     if b.pokeys.len() > 0 { return lee_atari(mut b, a, t); }
+    if b.nes.len() > 0 { return lee_nes(mut b, a, t); }
     if a < 53248 { if a == 1 { return b.puerto; } return b.ram[a]; }
     let p = b.puerto;
     if a < 57344 { if p & 4 != 0 and p & 3 != 0 { return ve_es(mut b, a, t); } return b.ram[a & 65535]; }
@@ -259,6 +302,7 @@ fn pon_es(b: mut Bus, a: U32, v: U8, t: U64) {
 /// Escribe un byte en el ciclo `t`.
 pub fn pon(b: mut Bus, a: U32, v: U8, t: U64) {
     if b.pokeys.len() > 0 { pon_atari(mut b, a, v, t); return (); }
+    if b.nes.len() > 0 { pon_nes(mut b, a, v, t); return (); }
     if a >= 53248 and a < 57344 and b.puerto & 4 != 0 and b.puerto & 3 != 0 { pon_es(mut b, a, v, t); return (); }
     if a == 1 { b.puerto = v; }
     b.ram[a & 65535] = v;

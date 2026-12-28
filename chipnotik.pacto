@@ -28,6 +28,7 @@ fn main(salida: Key[Console], leer: Key[FsRead], escribir: Key[FsWrite], tiempo:
     let mut se_veia = false;
     let mut cambia = true;
     let mut pintado: U64 = 0;
+    let mut tocada: U64 = 0;
     while not a.acaba {
         // Sin nada que mover en la ventana, se espera a que pase algo.
         let visible = sdl.se_ve(ref v);
@@ -35,13 +36,15 @@ fn main(salida: Key[Console], leer: Key[FsRead], escribir: Key[FsWrite], tiempo:
         se_veia = visible;
         let m = sdl.tamano(ref v);
         if m[0] != l.an or m[1] != l.al { if m[0] > 0 and m[1] > 0 { l = lienzo.nuevo(m[0], m[1]); cambia = true; } }
-        // Sesenta cuadros por segundo como mucho.
+        // Sesenta cuadros por segundo como mucho mientras alguien la maneja o hay algo que preparar; si solo suena, treinta.
+        let prepara = a.faltan.len() + a.llegan.len() + a.mide.len() + a.vueltas.len() > 0;
+        let ritmo: U64 = if prepara or sdl.ahora() - tocada < 1000 { 16 } else { 33 };
         let van = sdl.ahora() - pintado;
-        let mut espera: I32 = if quieto and not cambia { 100 } else { if visible and van < 16 { 16 - van } else { if visible { 0 } else { 15 } } };
+        let mut espera: I32 = if quieto and not cambia { 100 } else { if visible and van < ritmo { ritmo - van } else { if visible { 0 } else { 15 } } };
         let mut hay = true;
         while hay {
             match sdl.evento(ref v, espera) {
-                Some(e) => { retro.atiende(mut a, e, mut t, ref leer, ref escribir, ref s, ref db, ref v, l.an, l.al); cambia = true; },
+                Some(e) => { retro.atiende(mut a, e, mut t, ref leer, ref escribir, ref s, ref db, ref v, l.an, l.al); cambia = true; tocada = sdl.ahora(); },
                 None => { hay = false; },
             }
             espera = 0;
@@ -65,7 +68,7 @@ fn main(salida: Key[Console], leer: Key[FsRead], escribir: Key[FsWrite], tiempo:
         }
         retro.alimenta(mut a, ref leer, ref s, ref db);
         retro.mira(mut a, ref leer, ref s, ref db);
-        if visible and cambia and sdl.ahora() - pintado >= 16 {
+        if visible and cambia and sdl.ahora() - pintado >= ritmo {
             pintado = sdl.ahora();
             cambia = false;
             retro.pinta(mut l, mut t, ref a, sdl.pendientes(ref s));

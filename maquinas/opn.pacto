@@ -14,6 +14,11 @@ use maquinas.fm4
 pub type Opn {
     /// Es el grande: seis voces en estéreo, tambores y muestras.
     grande: Bool,
+    /// Es el de la Mega Drive (2612): el grande sin tambores ni tonos, y con una salida de muestras en el sitio de la sexta voz.
+    mega: Bool,
+    dac: I32,
+    dac_si: Bool,
+    dac_media: F32,
     ondas: List[fm4.Onda],
     tablas: fm4.Tablas,
     /// La nota de cada voz y su octava, y las tres de más de la tercera voz, que puede tocar cuatro a la vez.
@@ -51,7 +56,7 @@ pub type Opn {
 pub fn nuevo(reloj: F64, grande: Bool, salida: U32) -> Opn effects { alloc } requires salida > 0 "instantes por segundo" {
     let z = 0.0.to_f32();
     let mut o = Opn {
-        grande: grande, ondas: fm4.ondas(), tablas: fm4.tablas(), nota: [0, 0, 0, 0, 0, 0], sueltas: [0, 0, 0], cuatro: false, espera: [0, 0], une: [0, 0, 0, 0, 0, 0],
+        grande: grande, mega: false, dac: 0, dac_si: false, dac_media: 0.0, ondas: fm4.ondas(), tablas: fm4.tablas(), nota: [0, 0, 0, 0, 0, 0], sueltas: [0, 0, 0], cuatro: false, espera: [0, 0], une: [0, 0, 0, 0, 0, 0],
         lados: [192, 192, 192, 192, 192, 192], lento: 0, lento_va: 0, t: 0, tres: 0, entre: 0.0, paso: 0.0, reloj: reloj, salida: salida.to_f64(), viejo: [z, z], nuevo: [z, z],
         psg: ay.nuevo(reloj / 4.0, salida, true, 0), muestra: adpcm.nuevo(salida), muestra_lados: 192, tambores: if grande { imita() } else { [] },
         golpe: [-1.0, -1.0, -1.0, -1.0, -1.0, -1.0], golpe_r: [0, 0, 0, 0, 0, 0], golpe_total: 0, golpe_paso: 55466.0 / salida.to_f64(), golpe_ve: z, ve: [z, z, z, z, z, z],
@@ -124,6 +129,12 @@ pub fn escribe(o: mut Opn, puerto: U32, reg: U32, x: U32) {
     let v = x & 255;
     let r = reg & 255;
     if puerto > 0 and not o.grande { return (); }
+    if o.mega and r < 48 {
+        if puerto > 0 { return (); }
+        if r == 42 { let n: I32 = v; o.dac = (n - 128) * 64; return (); }
+        if r == 43 { o.dac_si = v & 128 != 0; return (); }
+        if r != 34 and r != 39 and r != 40 { return (); }
+    }
     if r < 48 {
         if puerto > 0 { if r < 17 { de_muestra(mut o, r, v); } return (); }
         if r < 14 { ay.escribe(mut o.psg, r, v); return (); }
@@ -257,7 +268,13 @@ fn tic(o: mut Opn) {
     for v in 0..(if o.grande { 6 } else { 3 }) {
         let a: U64 = v;
         let mut sale: I32 = 0;
-        if not fm4.muda(mut o.ondas, a) {
+        if o.dac_si and v == 5 {
+            // La salida de la consola no deja pasar lo que no se mueve.
+            o.dac_media += (o.dac.to_f32() - o.dac_media) * 0.0004;
+            sale = o.dac - o.dac_media.to_i64();
+            if o.lados[5] & 128 != 0 { izq += sale; }
+            if o.lados[5] & 64 != 0 { der += sale; }
+        } else if not fm4.muda(mut o.ondas, a) {
             let tiembla = lenta != 0 and o.lados[v] & 7 != 0;
             for k in 0..4 {
                 let q = a + k * 8;
@@ -319,6 +336,7 @@ pub fn mezcla(o: mut Opn, sale: mut List[F32], donde: U64, n: U64, fuerza: F32) 
         sale[i * 2] += (o.viejo[0] + (o.nuevo[0] - o.viejo[0]) * f) * fuerza;
         sale[i * 2 + 1] += (o.viejo[1] + (o.nuevo[1] - o.viejo[1]) * f) * fuerza;
     }
+    if o.mega { return (); }
     // Un tono del AY mide de pico a pico como dos tercios de una voz de las otras.
     ay.suena(mut o.psg, mut sale, donde, n, 15600.0.to_f32() * fuerza);
     if o.grande and o.tambores.len() == 6 {

@@ -1,0 +1,129 @@
+module musica.psf level 1
+
+use comun.bytes
+use comun.deflate
+
+// PSF: la envoltura de la música de las consolas de 32 bits. Lleva un trozo comprimido de la memoria del juego y unas etiquetas de texto.
+// Muchas canciones comparten el juego en otro fichero, que nombran en `_lib`: aquí se juntan en uno, primero lo compartido.
+
+/// ¿Es un PSF, y de qué máquina? 34 es la Game Boy Advance; 1, la PlayStation. 0 si no lo es.
+pub fn clase(d: ref List[U8]) -> U32 {
+    if d.len() < 17 or d[0] != 80 or d[1] != 83 or d[2] != 70 { return 0; }
+    if d[3] == 250 { return if d.len() > 28 { d[4] } else { 0 }; }
+    d[3]
+}
+
+/// ¿Le falta juntarse con lo que nombra?
+pub fn suelto(d: ref List[U8]) -> Bool { d.len() > 16 and d[0] == 80 and d[1] == 83 and d[2] == 70 and d[3] != 250 }
+
+fn pon32(b: mut List[U8], v: U64) effects { alloc } { for i in 0..4 { b.push((v >> (i * 8)) & 255); } }
+
+/// Junta varios en uno: van en el orden en que se cargan.
+pub fn junta(partes: ref List[List[U8]], maquina: U32) -> List[U8] effects { alloc } {
+    let mut b: List[U8] = [80, 83, 70, 250, maquina & 255];
+    b.push(partes.len() & 255);
+    for p in partes { pon32(mut b, p.len()); for x in p { b.push(x); } }
+    b
+}
+
+/// Dónde empieza y cuánto mide cada parte.
+pub fn partes(d: ref List[U8]) -> List[Array[U64, 2]] effects { alloc } {
+    let mut l: List[Array[U64, 2]] = [];
+    if suelto(ref d) { let a: Array[U64, 2] = [0, d.len()]; l.push(a); return l; }
+    let mut i: U64 = 6;
+    for _k in 0..bytes.u8(ref d, 5) {
+        let n: U64 = bytes.u32(ref d, i);
+        if i + 4 + n <= d.len() { let a: Array[U64, 2] = [i + 4, n]; l.push(a); }
+        i += 4 + n;
+    }
+    l
+}
+
+/// El programa que lleva una parte, ya sin comprimir.
+pub fn programa(d: ref List[U8], parte: ref Array[U64, 2], tope: U64) -> List[U8] effects { alloc } {
+    let a = parte[0];
+    let de_mas: U64 = bytes.u32(ref d, a + 4);
+    let mide: U64 = bytes.u32(ref d, a + 8);
+    if mide < 3 or 16 + de_mas + mide > parte[1] { return []; }
+    deflate.suelta(ref d, a + 18 + de_mas, tope)
+}
+
+/// Lo que va guardado aparte, sin comprimir, si es pequeño: en los de la Nintendo DS, un cambio en la memoria de la consola ya encendida.
+pub fn aparte(d: ref List[U8], parte: ref Array[U64, 2]) -> List[U8] effects { alloc } {
+    let a = parte[0];
+    let n: U64 = bytes.u32(ref d, a + 4);
+    if n < 16 or n > 400 or n + 16 > parte[1] or d[a + 16] != 83 or d[a + 17] != 65 { return []; }
+    deflate.suelta(ref d, a + 30, 1024)
+}
+
+/// Lo que vale una etiqueta de una parte, o nada. Si sale varias veces, son varias líneas.
+pub fn etiqueta(d: ref List[U8], parte: ref Array[U64, 2], cual: ref Text) -> Text effects { alloc } {
+    let a = parte[0];
+    let fin = a + parte[1];
+    let de_mas: U64 = bytes.u32(ref d, a + 4);
+    let mide: U64 = bytes.u32(ref d, a + 8);
+    let mut i = a + 16 + de_mas + mide;
+    // Empiezan por [TAG].
+    if i + 5 >= fin or fin > d.len() or d[i] != 91 or d[i + 1] != 84 or d[i + 2] != 65 { return ""; }
+    i += 5;
+    let quiero = cual.bytes();
+    let mut sale: List[U8] = [];
+    let mut linea: List[U8] = [];
+    while i <= fin {
+        let c: U8 = if i < fin { d[i] } else { 10 };
+        if c == 10 {
+            let mut igual: U64 = 0;
+            while igual < linea.len() and linea[igual] != 61 { igual += 1; }
+            if igual < linea.len() {
+                let mut n = igual;
+                while n > 0 and linea[n - 1] <= 32 { n -= 1; }
+                let mut mismo = n == quiero.len();
+                if mismo { for k in 0..n { let x = linea[k]; let y = if x > 64 and x < 91 { x + 32 } else { x }; if y != quiero[k] { mismo = false; } } }
+                if mismo {
+                    if sale.len() > 0 { sale.push(10); }
+                    let mut k = igual + 1;
+                    while k < linea.len() and linea[k] <= 32 { k += 1; }
+                    while k < linea.len() { if linea[k] != 13 { sale.push(linea[k]); } k += 1; }
+                }
+            }
+            linea = [];
+        } else { linea.push(c); }
+        i += 1;
+    }
+    let ultima = sale.len();
+    match sale.utf8() { Some(t) => t.copy(), None => bytes.texto(ref sale, 0, ultima), }
+}
+
+/// Un tiempo escrito como 2:34.5, en segundos; 0 si no lo es.
+pub fn tiempo(t: ref Text) -> F64 effects { alloc } {
+    let mut total = 0.0;
+    let mut va = 0.0;
+    let mut parte = 0.0;
+    for c in t.bytes() {
+        if c >= 48 and c <= 57 {
+            let n: F64 = (c - 48).to_f64();
+            if parte > 0.0 { va += n * parte; parte = parte / 10.0; } else { va = va * 10.0 + n; }
+        }
+        if c == 58 { total = (total + va) * 60.0; va = 0.0; }
+        if c == 46 or c == 44 { parte = 0.1; }
+    }
+    if total + va > 36000.0 { 0.0 } else { total + va }
+}
+
+pub type Ficha { titulo: Text, autor: Text, nota: Text, dura: F64, baja: F64 }
+
+/// Lo que dice de sí misma la canción, que es la última parte que lleva título.
+pub fn ficha(d: ref List[U8]) -> Ficha effects { alloc } {
+    let mut f = Ficha { titulo: "", autor: "", nota: "", dura: 0.0, baja: 0.0 };
+    for p in partes(ref d) {
+        let t = etiqueta(ref d, ref p, ref "title");
+        let a = etiqueta(ref d, ref p, ref "artist");
+        let g = etiqueta(ref d, ref p, ref "game");
+        let l = etiqueta(ref d, ref p, ref "length");
+        if t != "" { f.titulo = t.copy(); }
+        if a != "" { f.autor = a.copy(); }
+        if g != "" { f.nota = g.copy(); }
+        if l != "" { let b = etiqueta(ref d, ref p, ref "fade"); f.dura = tiempo(ref l); f.baja = tiempo(ref b); }
+    }
+    f
+}

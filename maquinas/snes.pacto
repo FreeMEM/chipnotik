@@ -1,0 +1,756 @@
+module maquinas.snes level 1
+
+use comun.mates
+use maquinas.oida
+use maquinas.oida.{Oida}
+
+// El sonido de la Super Nintendo: un ordenador aparte, con su procesador (SPC700), sus 64 KB, tres relojes y el S-DSP, que toca ocho
+// voces de muestras comprimidas y les pone eco. Hecho a partir de los documentos de anomie y de fullsnes (Martin Korth).
+
+/// Una voz del S-DSP.
+type Voz {
+    suena: Bool,
+    /// Instantes que faltan para que empiece después de pulsarla.
+    espera: U32,
+    /// Dónde está el bloque que suena, el siguiente y qué hacer al acabarlo.
+    bloque: U32,
+    cabeza: U32,
+    /// Las dieciséis muestras del bloque, por cuál va y las dos últimas del anterior.
+    trozo: Array[I32, 16],
+    va: U64,
+    p1: I32,
+    p2: I32,
+    /// Las cuatro muestras entre las que se dibuja la curva, y cuánto ha pasado de la segunda, en 4096 partes.
+    h: Array[I32, 4],
+    fase: U32,
+    /// La fuerza, de 0 a 2047, antes de recortarla, y en qué parte va: 0 sube, 1 baja, 2 se mantiene, 3 se apaga.
+    fuerza: I32,
+    cruda: I32,
+    parte: U32,
+    sale: I32,
+    golpes: U64,
+}
+
+pub type Snes {
+    ram: List[U8],
+    a: U32, x: U32, y: U32, sp: U32, pc: U32,
+    /// Los indicadores: signo en el bit 7 de `n`, cero si `z` es 0, y los demás 0 o 1. `pag` es 0 o 256.
+    n: U32, z: U32, c: U32, v: U32, h: U32, pag: U32, rompe: U32, deja: U32,
+    parado: Bool,
+    /// Ciclos gastados, y hasta dónde ha sonado el S-DSP.
+    t: U64,
+    sonado: U64,
+    ciclos: List[U8],
+    /// Lo que la consola le escribió en sus cuatro puertas.
+    puertas: Array[U32, 4],
+    /// Los relojes: si andan, hasta cuánto cuentan, por dónde van, las vueltas dadas y hasta cuándo están al día.
+    anda: Array[Bool, 3],
+    tope: Array[U32, 3],
+    cuenta: Array[U32, 3],
+    vueltas: Array[U32, 3],
+    al_dia: Array[U64, 3],
+    /// Los números del S-DSP y cuál se ha elegido.
+    r: List[U32],
+    elegido: U32,
+    pulsa: U32,
+    voces: List[Voz],
+    curva: List[I32],
+    ritmo: U64,
+    par: Bool,
+    ruido: U32,
+    eco: U32,
+    eco_largo: U32,
+    /// Las ocho últimas muestras del eco, de cada lado.
+    pasado: List[I32],
+    pasa: U64,
+    izq: I32,
+    der: I32,
+    /// Lo último que ha sonado de cada voz, de -1 a 1.
+    ve: Array[F32, 8],
+}
+
+/// La curva con la que se unen las muestras: 512 números que se calculan (la fórmula la encontró el proyecto ares).
+fn gauss() -> List[I32] effects { alloc } {
+    let mut t: List[F64] = [];
+    for _i in 0..512 { t.push(0.0); }
+    let pi = 3.141592653589793;
+    for i in 0..512 {
+        let k = i.to_f64() + 0.5;
+        let s = mates.seno(pi * k * 1.28 / 1024.0);
+        let a = (mates.coseno(pi * k * 2.0 / 1023.0) - 1.0) * 0.5;
+        let b = (mates.coseno(pi * k * 4.0 / 1023.0) - 1.0) * 0.08;
+        t[511 - i] = s * (a + b + 1.0) / k;
+    }
+    let mut r: List[I32] = [];
+    for _i in 0..512 { r.push(0); }
+    for i in 0..128 {
+        let e = 2048.0 / (t[i] + t[i + 256] + t[511 - i] + t[255 - i]);
+        for k in [i, i + 256, 511 - i, 255 - i] { r[k] = (t[k] * e + 0.5).to_i64(); }
+    }
+    r
+}
+
+/// Una Super Nintendo callada.
+pub fn nueva() -> Snes effects { alloc } {
+    let mut ram: List[U8] = [];
+    for _i in 0..65536 { ram.push(0); }
+    let mut r: List[U32] = [];
+    for _i in 0..128 { r.push(0); }
+    let mut pasado: List[I32] = [];
+    for _i in 0..16 { pasado.push(0); }
+    let mut voces: List[Voz] = [];
+    for _i in 0..8 {
+        voces.push(Voz { suena: false, espera: 0, bloque: 0, cabeza: 0, trozo: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], va: 0, p1: 0, p2: 0, h: [0, 0, 0, 0], fase: 0, fuerza: 0, cruda: 0, parte: 3, sale: 0, golpes: 0 });
+    }
+    let mut ciclos: List[U8] = [];
+    // La división tarda doce: el signo que va detrás del nueve en su sitio.
+    for b in "28453436265454682845455655652246284534362654545428454556556522382845343626445466284545565545224328453436264454552845455655552236284534362654524528454556555522<5384534362644524428454556555522343845454725645249284556674555226328453436245343432845455634542243".bytes() { ciclos.push(b - 48); }
+    Snes {
+        ram: ram, a: 0, x: 0, y: 0, sp: 255, pc: 0, n: 0, z: 1, c: 0, v: 0, h: 0, pag: 0, rompe: 0, deja: 0, parado: false, t: 0, sonado: 0, ciclos: ciclos, puertas: [0, 0, 0, 0],
+        anda: [false, false, false], tope: [256, 256, 256], cuenta: [0, 0, 0], vueltas: [0, 0, 0], al_dia: [0, 0, 0],
+        r: r, elegido: 0, pulsa: 0, voces: voces, curva: gauss(), ritmo: 0, par: false, ruido: 16384, eco: 0, eco_largo: 0,
+        pasado: pasado, pasa: 0, izq: 0, der: 0, ve: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    }
+}
+
+// ---- La memoria, las puertas y los relojes ----
+
+/// Pone al día un reloj: los dos primeros andan a 8 kHz y el tercero a 64.
+fn reloj(s: mut Snes, i: U64) requires i < 3 "hay tres relojes" {
+    let cada: U64 = if i == 2 { 16 } else { 128 };
+    let pasan = s.t / cada - s.al_dia[i] / cada;
+    s.al_dia[i] = s.t;
+    if not s.anda[i] { return (); }
+    let van: U64 = s.cuenta[i] + pasan;
+    let tope: U64 = s.tope[i];
+    s.vueltas[i] = (s.vueltas[i] + van / tope) & 15;
+    s.cuenta[i] = van % tope;
+}
+
+fn lee(s: mut Snes, a: U32) -> U32 {
+    let d = a & 65535;
+    if d < 240 or d > 255 { return s.ram[d]; }
+    if d == 242 { return s.elegido; }
+    if d == 243 { return s.r[s.elegido & 127]; }
+    if d >= 244 and d <= 247 { return s.puertas[d - 244]; }
+    if d == 248 or d == 249 { return s.ram[d]; }
+    if d >= 253 {
+        let i: U64 = d - 253;
+        reloj(mut s, i);
+        let v = s.vueltas[i];
+        s.vueltas[i] = 0;
+        return v;
+    }
+    0
+}
+
+fn escribe(s: mut Snes, a: U32, v: U32) {
+    let d = a & 65535;
+    let b = v & 255;
+    s.ram[d] = b;
+    if d < 240 or d > 255 { return (); }
+    if d == 241 {
+        for i in 0..3 {
+            reloj(mut s, i);
+            let k: U32 = i;
+            let anda = (b >> k) & 1 == 1;
+            if anda and not s.anda[i] { s.cuenta[i] = 0; s.vueltas[i] = 0; }
+            s.anda[i] = anda;
+        }
+        if b & 16 != 0 { s.puertas[0] = 0; s.puertas[1] = 0; }
+        if b & 32 != 0 { s.puertas[2] = 0; s.puertas[3] = 0; }
+    }
+    if d == 242 { s.elegido = b; }
+    if d == 243 and s.elegido < 128 { let cual = s.elegido; pon(mut s, cual, b); }
+    if d >= 250 and d <= 252 {
+        let i: U64 = d - 250;
+        reloj(mut s, i);
+        s.tope[i] = if b == 0 { 256 } else { b };
+    }
+}
+
+/// Escribe un número del S-DSP.
+pub fn pon(s: mut Snes, cual: U32, v: U32) requires cual < 128 "hay 128 números" {
+    s.r[cual] = v & 255;
+    if cual == 76 { s.pulsa = v & 255; }
+    // Escribir aquí borra los avisos de final, se escriba lo que se escriba.
+    if cual == 124 { s.r[124] = 0; }
+}
+
+// ---- El procesador ----
+
+fn coge(s: mut Snes) -> U32 { let p = s.pc; s.pc = (p + 1) & 65535; lee(mut s, p) }
+fn coge16(s: mut Snes) -> U32 { let b = coge(mut s); let a = coge(mut s); b | (a << 8) }
+fn directa(s: mut Snes, mas: U32) -> U32 { let b = coge(mut s); ((b + mas) & 255) | s.pag }
+fn palabra(s: mut Snes, a: U32) -> U32 { let b = lee(mut s, a); let c = lee(mut s, (a & 65280) | ((a + 1) & 255)); b | (c << 8) }
+fn mete(s: mut Snes, v: U32) { s.ram[256 + s.sp] = v & 255; s.sp = (s.sp + 255) & 255; }
+fn saca(s: mut Snes) -> U32 { s.sp = (s.sp + 1) & 255; s.ram[256 + s.sp] }
+fn nz(s: mut Snes, v: U32) { s.n = v & 128; s.z = v & 255; }
+
+fn estado(s: ref Snes) -> U32 {
+    s.n | (s.v << 6) | (if s.pag > 0 { 32 } else { 0 }) | (s.rompe << 4) | (s.h << 3) | (s.deja << 2) | (if s.z == 0 { 2 } else { 0 }) | s.c
+}
+
+/// Pone los indicadores de una vez.
+pub fn pon_estado(s: mut Snes, p: U32) {
+    s.n = p & 128;
+    s.v = (p >> 6) & 1;
+    s.pag = if p & 32 != 0 { 256 } else { 0 };
+    s.rompe = (p >> 4) & 1;
+    s.h = (p >> 3) & 1;
+    s.deja = (p >> 2) & 1;
+    s.z = (p & 2) ^ 2;
+    s.c = p & 1;
+}
+
+fn suma(s: mut Snes, a: U32, b: U32) -> U32 {
+    let r = a + b + s.c;
+    s.c = r >> 8;
+    s.h = ((a ^ b ^ r) >> 4) & 1;
+    s.v = (((a ^ r) & (b ^ r)) >> 7) & 1;
+    nz(mut s, r & 255);
+    r & 255
+}
+
+fn compara(s: mut Snes, a: U32, b: U32) {
+    s.c = if a >= b { 1 } else { 0 };
+    nz(mut s, (a + 256 - b) & 255);
+}
+
+/// Las seis operaciones que comparten sus maneras de buscar el dato. Da lo que hay que guardar.
+fn opera(s: mut Snes, que: U32, a: U32, b: U32) -> U32 {
+    if que == 0 { let r = a | b; nz(mut s, r); return r; }
+    if que == 1 { let r = a & b; nz(mut s, r); return r; }
+    if que == 2 { let r = a ^ b; nz(mut s, r); return r; }
+    if que == 3 { compara(mut s, a, b); return a; }
+    if que == 4 { return suma(mut s, a, b); }
+    suma(mut s, a, b ^ 255)
+}
+
+/// La dirección del dato según la mitad de abajo de la orden, de 4 a 7, y su bit 4.
+fn donde(s: mut Snes, op: U32) -> U32 {
+    let x = s.x;
+    let y = s.y;
+    match op & 31 {
+        4 => directa(mut s, 0),
+        20 => directa(mut s, x),
+        5 => coge16(mut s),
+        21 => (coge16(mut s) + x) & 65535,
+        6 => x | s.pag,
+        22 => (coge16(mut s) + y) & 65535,
+        7 => { let p = directa(mut s, x); palabra(mut s, p) },
+        _ => { let p = directa(mut s, 0); (palabra(mut s, p) + y) & 65535 },
+    }
+}
+
+/// Mover un bit a la izquierda o a la derecha: 0 ASL, 1 ROL, 2 LSR, 3 ROR, 4 DEC, 5 INC.
+fn mueve(s: mut Snes, que: U32, v: U32) -> U32 {
+    let entra = if que & 1 == 1 { s.c } else { 0 };
+    let r = if que < 2 { (v << 1) | entra } else { if que < 4 { (v >> 1) | (entra << 7) } else { if que == 4 { v + 255 } else { v + 1 } } };
+    if que < 2 { s.c = v >> 7; }
+    if que == 2 or que == 3 { s.c = v & 1; }
+    nz(mut s, r & 255);
+    r & 255
+}
+
+fn salta(s: mut Snes, si: Bool) {
+    let d = coge(mut s);
+    if si { s.pc = (s.pc + (d ^ 128) + 65408) & 65535; s.t += 2; }
+}
+
+fn llama(s: mut Snes, a: U32) { let p = s.pc; mete(mut s, p >> 8); mete(mut s, p & 255); s.pc = a; }
+
+fn paso(s: mut Snes) {
+    let op = coge(mut s);
+    s.t += s.ciclos[op];
+    let bajo = op & 15;
+    let alto = op >> 4;
+    if bajo == 1 { let a = palabra(mut s, 65502 - alto * 2); llama(mut s, a); return (); }
+    if bajo == 2 {
+        let a = directa(mut s, 0);
+        let bit: U32 = 1 << (alto >> 1);
+        let v = lee(mut s, a);
+        escribe(mut s, a, if alto & 1 == 0 { v | bit } else { v & (255 - bit) });
+        return ();
+    }
+    if bajo == 3 {
+        let a = directa(mut s, 0);
+        let v = lee(mut s, a);
+        salta(mut s, (v >> (alto >> 1)) & 1 == (if alto & 1 == 0 { 1 } else { 0 }));
+        return ();
+    }
+    if bajo == 0 and alto & 1 == 1 {
+        let si = match alto >> 1 { 0 => s.n == 0, 1 => s.n != 0, 2 => s.v == 0, 3 => s.v != 0, 4 => s.c == 0, 5 => s.c != 0, 6 => s.z != 0, _ => s.z == 0 };
+        salta(mut s, si);
+        return ();
+    }
+    if alto < 12 and bajo >= 4 and bajo <= 9 {
+        let que = alto >> 1;
+        if bajo == 8 and alto & 1 == 0 { let b = coge(mut s); let a = s.a; s.a = opera(mut s, que, a, b); return (); }
+        if bajo >= 8 {
+            // De memoria a memoria.
+            let mut b: U32 = 0;
+            let mut a: U32 = 0;
+            if op & 31 == 24 { b = coge(mut s); a = directa(mut s, 0); }
+            if op & 31 == 9 { let q = directa(mut s, 0); b = lee(mut s, q); a = directa(mut s, 0); }
+            if op & 31 == 25 { b = lee(mut s, s.y | s.pag); a = s.x | s.pag; }
+            let v = lee(mut s, a);
+            let r = opera(mut s, que, v, b);
+            if que != 3 { escribe(mut s, a, r); }
+            return ();
+        }
+        let d = donde(mut s, op);
+        let b = lee(mut s, d);
+        let a = s.a;
+        s.a = opera(mut s, que, a, b);
+        return ();
+    }
+    if alto >= 12 and bajo >= 4 and bajo <= 7 {
+        let d = donde(mut s, op);
+        if alto < 14 { let a = s.a; escribe(mut s, d, a); } else { let v = lee(mut s, d); s.a = v; nz(mut s, v); }
+        return ();
+    }
+    if alto < 12 and (bajo == 11 or bajo == 12) {
+        let que = alto >> 1;
+        if op & 31 == 28 { let a = s.a; s.a = mueve(mut s, que, a); return (); }
+        let x = s.x;
+        let d = if bajo == 12 { coge16(mut s) } else { directa(mut s, if alto & 1 == 1 { x } else { 0 }) };
+        let v = lee(mut s, d);
+        let r = mueve(mut s, que, v);
+        escribe(mut s, d, r);
+        return ();
+    }
+    if bajo == 10 and alto & 1 == 0 {
+        // Los que trabajan con un bit de la memoria y el acarreo.
+        let q = coge16(mut s);
+        let d = q & 8191;
+        let bit = q >> 13;
+        let v = lee(mut s, d);
+        let b = (v >> bit) & 1;
+        let uno: U32 = 1 << bit;
+        match alto >> 1 {
+            0 => { s.c = s.c | b; },
+            1 => { s.c = s.c | (b ^ 1); },
+            2 => { s.c = s.c & b; },
+            3 => { s.c = s.c & (b ^ 1); },
+            4 => { s.c = s.c ^ b; },
+            5 => { s.c = b; },
+            6 => { let c = s.c; escribe(mut s, d, v & (255 - uno) | (c << bit)); },
+            _ => { escribe(mut s, d, v ^ uno); },
+        }
+        return ();
+    }
+    resto(mut s, op);
+}
+
+/// Sumar o restar dos bytes a YA.
+fn suma16(s: mut Snes, op: U32) {
+    let a = s.a;
+    let y = s.y;
+    let d = directa(mut s, 0);
+    let v = palabra(mut s, d) ^ (if op == 154 { 65535 } else { 0 });
+    s.c = if op == 154 { 1 } else { 0 };
+    let bajo = suma(mut s, a, v & 255);
+    let alto = suma(mut s, y, v >> 8);
+    s.a = bajo;
+    s.y = alto;
+    nz16(mut s, bajo | (alto << 8));
+
+}
+
+/// Saltar si A no es lo que hay en la memoria.
+fn distinto(s: mut Snes, op: U32) {
+    let a = s.a;
+    let x = s.x;
+    let d = directa(mut s, if op == 222 { x } else { 0 }); let v = lee(mut s, d); salta(mut s, v != a);
+}
+
+/// Encender o apagar en la memoria los bits de A.
+fn enciende(s: mut Snes, op: U32) {
+    let a = s.a;
+    let d = coge16(mut s);
+    let v = lee(mut s, d);
+    nz(mut s, (a + 256 - v) & 255);
+    escribe(mut s, d, if op == 14 { v | a } else { v & (255 - a) });
+
+}
+
+/// Las órdenes que no siguen ninguna regla.
+fn resto(s: mut Snes, op: U32) {
+    let a = s.a;
+    let x = s.x;
+    let y = s.y;
+    match op {
+        0 => {},
+        32 => { s.pag = 0; },
+        64 => { s.pag = 256; },
+        96 => { s.c = 0; },
+        128 => { s.c = 1; },
+        160 => { s.deja = 1; },
+        192 => { s.deja = 0; },
+        224 => { s.v = 0; s.h = 0; },
+        237 => { s.c = s.c ^ 1; },
+        26 => { let d = directa(mut s, 0); let v = (palabra(mut s, d) + 65535) & 65535; guarda16(mut s, d, v); },
+        58 => { let d = directa(mut s, 0); let v = (palabra(mut s, d) + 1) & 65535; guarda16(mut s, d, v); },
+        90 => {
+            let d = directa(mut s, 0);
+            let v = palabra(mut s, d);
+            let ya = a | (y << 8);
+            s.c = if ya >= v { 1 } else { 0 };
+            nz16(mut s, (ya + 65536 - v) & 65535);
+        },
+        122 => { suma16(mut s, op); },
+        154 => { suma16(mut s, op); },
+        186 => { let d = directa(mut s, 0); let v = palabra(mut s, d); s.a = v & 255; s.y = v >> 8; nz16(mut s, v); },
+        218 => { let d = directa(mut s, 0); escribe(mut s, d, a); escribe(mut s, (d & 65280) | ((d + 1) & 255), y); },
+        250 => { let q = directa(mut s, 0); let v = lee(mut s, q); let d = directa(mut s, 0); escribe(mut s, d, v); },
+        143 => { let v = coge(mut s); let d = directa(mut s, 0); escribe(mut s, d, v); },
+        175 => { escribe(mut s, x | s.pag, a); s.x = (x + 1) & 255; },
+        191 => { let v = lee(mut s, x | s.pag); s.x = (x + 1) & 255; s.a = v; nz(mut s, v); },
+        // Copiar entre registros.
+        93 => { s.x = a; nz(mut s, a); },
+        125 => { s.a = x; nz(mut s, x); },
+        221 => { s.a = y; nz(mut s, y); },
+        253 => { s.y = a; nz(mut s, a); },
+        157 => { let v = s.sp; s.x = v; nz(mut s, v); },
+        189 => { s.sp = x; },
+        29 => { s.x = mueve(mut s, 4, x); },
+        61 => { s.x = mueve(mut s, 5, x); },
+        220 => { s.y = mueve(mut s, 4, y); },
+        252 => { s.y = mueve(mut s, 5, y); },
+        // Los datos de X y de Y.
+        205 => { let v = coge(mut s); s.x = v; nz(mut s, v); },
+        141 => { let v = coge(mut s); s.y = v; nz(mut s, v); },
+        232 => { let v = coge(mut s); s.a = v; nz(mut s, v); },
+        233 => { let d = coge16(mut s); let v = lee(mut s, d); s.x = v; nz(mut s, v); },
+        248 => { let d = directa(mut s, 0); let v = lee(mut s, d); s.x = v; nz(mut s, v); },
+        249 => { let d = directa(mut s, y); let v = lee(mut s, d); s.x = v; nz(mut s, v); },
+        236 => { let d = coge16(mut s); let v = lee(mut s, d); s.y = v; nz(mut s, v); },
+        235 => { let d = directa(mut s, 0); let v = lee(mut s, d); s.y = v; nz(mut s, v); },
+        251 => { let d = directa(mut s, x); let v = lee(mut s, d); s.y = v; nz(mut s, v); },
+        201 => { let d = coge16(mut s); escribe(mut s, d, x); },
+        216 => { let d = directa(mut s, 0); escribe(mut s, d, x); },
+        217 => { let d = directa(mut s, y); escribe(mut s, d, x); },
+        204 => { let d = coge16(mut s); escribe(mut s, d, y); },
+        203 => { let d = directa(mut s, 0); escribe(mut s, d, y); },
+        219 => { let d = directa(mut s, x); escribe(mut s, d, y); },
+        200 => { let v = coge(mut s); compara(mut s, x, v); },
+        173 => { let v = coge(mut s); compara(mut s, y, v); },
+        30 => { let d = coge16(mut s); let v = lee(mut s, d); compara(mut s, x, v); },
+        62 => { let d = directa(mut s, 0); let v = lee(mut s, d); compara(mut s, x, v); },
+        94 => { let d = coge16(mut s); let v = lee(mut s, d); compara(mut s, y, v); },
+        126 => { let d = directa(mut s, 0); let v = lee(mut s, d); compara(mut s, y, v); },
+        // La pila.
+        13 => { let p = estado(ref s); mete(mut s, p); },
+        45 => { mete(mut s, a); },
+        77 => { mete(mut s, x); },
+        109 => { mete(mut s, y); },
+        142 => { let p = saca(mut s); pon_estado(mut s, p); },
+        174 => { s.a = saca(mut s); },
+        206 => { s.x = saca(mut s); },
+        238 => { s.y = saca(mut s); },
+        // Los saltos.
+        47 => { let d = coge(mut s); s.pc = (s.pc + (d ^ 128) + 65408) & 65535; },
+        95 => { s.pc = coge16(mut s); },
+        31 => { let d = coge16(mut s); let b = lee(mut s, d + x); let c = lee(mut s, d + x + 1); s.pc = b | (c << 8); },
+        63 => { let d = coge16(mut s); llama(mut s, d); },
+        79 => { let d = coge(mut s); llama(mut s, 65280 | d); },
+        111 => { let b = saca(mut s); let c = saca(mut s); s.pc = b | (c << 8); },
+        127 => { let p = saca(mut s); pon_estado(mut s, p); let b = saca(mut s); let c = saca(mut s); s.pc = b | (c << 8); },
+        15 => {
+            let p = s.pc;
+            mete(mut s, p >> 8);
+            mete(mut s, p & 255);
+            let e = estado(ref s);
+            mete(mut s, e);
+            s.pc = palabra(mut s, 65502);
+            s.rompe = 1;
+            s.deja = 0;
+        },
+        46 => { distinto(mut s, op); },
+        222 => { distinto(mut s, op); },
+        110 => { let d = directa(mut s, 0); let v = (lee(mut s, d) + 255) & 255; escribe(mut s, d, v); salta(mut s, v != 0); },
+        254 => { let v = (y + 255) & 255; s.y = v; salta(mut s, v != 0); },
+        // Los que encienden o apagan varios bits.
+        14 => { enciende(mut s, op); },
+        78 => { enciende(mut s, op); },
+        159 => { let v = (a >> 4) | ((a << 4) & 240); s.a = v; nz(mut s, v); },
+        207 => { let v = y * a; s.a = v & 255; s.y = v >> 8; nz(mut s, v >> 8); },
+        158 => {
+            let ya = a | (y << 8);
+            s.h = if y & 15 >= x & 15 { 1 } else { 0 };
+            s.v = if y >= x { 1 } else { 0 };
+            if y < x * 2 {
+                s.a = (ya / x) & 255;
+                s.y = ya % x;
+            } else {
+                let que = ya - x * 512;
+                s.a = (511 - que / (256 - x)) & 255;
+                s.y = (x + que % (256 - x)) & 255;
+            }
+            let r = s.a;
+            nz(mut s, r);
+        },
+        223 => {
+            let mut v = a;
+            if s.c == 1 or v > 153 { v += 96; s.c = 1; }
+            if s.h == 1 or v & 15 > 9 { v += 6; }
+            s.a = v & 255;
+            nz(mut s, v & 255);
+        },
+        190 => {
+            let mut v = a;
+            if s.c == 0 or v > 153 { v += 160; s.c = 0; }
+            if s.h == 0 or v & 15 > 9 { v += 250; }
+            s.a = v & 255;
+            nz(mut s, v & 255);
+        },
+        // Dormir y pararse: nadie lo va a despertar.
+        _ => { s.parado = true; },
+    }
+}
+
+fn nz16(s: mut Snes, v: U32) { s.n = (v >> 8) & 128; s.z = if v == 0 { 0 } else { 1 }; }
+fn guarda16(s: mut Snes, d: U32, v: U32) { escribe(mut s, d, v & 255); escribe(mut s, (d & 65280) | ((d + 1) & 255), v >> 8); nz16(mut s, v); }
+
+// ---- El sonido ----
+
+fn recorta(x: I32) -> I32 { if x > 32767 { 32767 } else { if x < -32768 { -32768 } else { x } } }
+fn vuelta(x: I32) -> I32 { ((x + 32768) & 65535) - 32768 }
+fn con_signo(v: U32) -> I32 { let x: I32 = v & 255; if x > 127 { x - 256 } else { x } }
+
+/// ¿Le toca a algo que va a este ritmo?
+fn toca(ritmo: U64, cual: U32) -> Bool {
+    if cual == 0 { return false; }
+    let cada: Array[U64, 32] = [1, 2048, 1536, 1280, 1024, 768, 640, 512, 384, 320, 256, 192, 160, 128, 96, 80, 64, 48, 40, 32, 24, 20, 16, 12, 10, 8, 6, 5, 4, 3, 2, 1];
+    let corre: U64 = if cual >= 30 { 0 } else { if cual % 3 == 1 { 0 } else { if cual % 3 == 2 { 1040 } else { 536 } } };
+    (ritmo + corre) % cada[cual & 31] == 0
+}
+
+/// Descomprime el bloque de nueve bytes por el que va una voz.
+fn descomprime(s: mut Snes, i: U64) requires i < 8 "hay ocho voces" {
+    let d = s.voces[i].bloque;
+    let cabeza: U32 = s.ram[d & 65535];
+    s.voces[i].cabeza = cabeza;
+    let sube = cabeza >> 4;
+    let filtro = (cabeza >> 2) & 3;
+    let mut p1 = s.voces[i].p1;
+    let mut p2 = s.voces[i].p2;
+    for k in 0..16 {
+        let b: U32 = s.ram[(d + 1 + k / 2) & 65535];
+        let q = if k % 2 == 0 { b >> 4 } else { b & 15 };
+        let mut x: I32 = if q > 7 { let w: I32 = q; w - 16 } else { q };
+        x = if sube <= 12 { (x * (1 << sube)) >> 1 } else { if x < 0 { -2048 } else { 0 } };
+        // Cada muestra se apoya en las dos anteriores.
+        let m = p2 >> 1;
+        if filtro == 1 { x += (p1 >> 1) + ((0 - p1) >> 5); }
+        if filtro == 2 { x += p1 - m + (m >> 4) + ((p1 * -3) >> 6); }
+        if filtro == 3 { x += p1 - m + ((p1 * -13) >> 7) + ((m * 3) >> 4); }
+        x = vuelta(recorta(x) * 2);
+        p2 = p1;
+        p1 = x;
+        s.voces[i].trozo[k] = x;
+    }
+    s.voces[i].p1 = p1;
+    s.voces[i].p2 = p2;
+    s.voces[i].va = 0;
+}
+
+/// La muestra siguiente de una voz.
+fn avanza(s: mut Snes, i: U64) requires i < 8 "hay ocho voces" {
+    if s.voces[i].va >= 16 {
+        let c = s.voces[i].cabeza;
+        if c & 1 == 1 {
+            let k: U32 = i;
+            s.r[124] = s.r[124] | (1 << k);
+            if c & 2 == 0 { s.voces[i].parte = 3; s.voces[i].fuerza = 0; s.voces[i].cruda = 0; }
+            let f = ficha(ref s, i) + 2;
+            s.voces[i].bloque = dos(ref s, f);
+        } else { s.voces[i].bloque = (s.voces[i].bloque + 9) & 65535; }
+        descomprime(mut s, i);
+    }
+    let v = s.voces[i].trozo[s.voces[i].va & 15];
+    s.voces[i].va += 1;
+    for k in 0..3 { s.voces[i].h[k] = s.voces[i].h[k + 1]; }
+    s.voces[i].h[3] = v;
+}
+
+/// Dónde dice en qué sitio empieza y dónde vuelve la muestra de una voz.
+fn ficha(s: ref Snes, i: U64) -> U32 requires i < 8 "hay ocho voces" { s.r[93] * 256 + s.r[i * 16 + 4] * 4 }
+
+fn envuelve(s: mut Snes, i: U64) requires i < 8 "hay ocho voces" {
+    let mut e = s.voces[i].fuerza;
+    let parte = s.voces[i].parte;
+    if parte == 3 { e -= 8; s.voces[i].fuerza = if e < 0 { 0 } else { e }; return (); }
+    let uno = s.r[i * 16 + 5];
+    let mut dato = s.r[i * 16 + 6];
+    let mut cada: U32 = 31;
+    if uno & 128 != 0 {
+        if parte >= 1 {
+            e -= 1;
+            e -= e >> 8;
+            cada = if parte == 1 { ((uno >> 3) & 14) + 16 } else { dato & 31 };
+        } else {
+            cada = (uno & 15) * 2 + 1;
+            e += if cada < 31 { 32 } else { 1024 };
+        }
+    } else {
+        dato = s.r[i * 16 + 7];
+        let modo = dato >> 5;
+        if modo < 4 { e = dato * 16; } else {
+            cada = dato & 31;
+            if modo == 4 { e -= 32; } else { if modo < 6 { e -= 1; e -= e >> 8; } else {
+                e += 32;
+                if modo == 7 and (s.voces[i].cruda >= 1536 or s.voces[i].cruda < 0) { e -= 24; }
+            } }
+        }
+    }
+    let meta: I32 = dato >> 5;
+    if parte == 1 and e >> 8 == meta { s.voces[i].parte = 2; }
+    s.voces[i].cruda = e;
+    if e > 2047 or e < 0 {
+        e = if e < 0 { 0 } else { 2047 };
+        if s.voces[i].parte == 0 { s.voces[i].parte = 1; }
+    }
+    if toca(s.ritmo, cada) { s.voces[i].fuerza = e; }
+}
+
+/// Un instante del S-DSP: 32000 por segundo.
+fn instante(s: mut Snes) {
+    s.ritmo = if s.ritmo == 0 { 30719 } else { s.ritmo - 1 };
+    s.par = not s.par;
+    let mando = s.r[108];
+    if s.par {
+        let suelta = s.r[92];
+        for i in 0..8 {
+            let k: U32 = i;
+            if (suelta >> k) & 1 == 1 { s.voces[i].parte = 3; }
+            if (s.pulsa >> k) & 1 == 1 { s.voces[i].espera = 5; s.voces[i].parte = 0; s.voces[i].golpes += 1; s.r[124] = s.r[124] & (255 - (1 << k)); }
+        }
+        s.pulsa = 0;
+    }
+    if toca(s.ritmo, mando & 31) {
+        let f = ((s.ruido << 13) ^ (s.ruido << 14)) & 16384;
+        s.ruido = f ^ (s.ruido >> 1);
+    }
+    let mut mi: I32 = 0;
+    let mut md: I32 = 0;
+    let mut ei: I32 = 0;
+    let mut ed: I32 = 0;
+    let mut antes: I32 = 0;
+    for i in 0..8 {
+        let k: U32 = i;
+        let base = i * 16;
+        let mut fuera: I32 = 0;
+        if s.voces[i].espera > 0 {
+            s.voces[i].espera -= 1;
+            s.voces[i].fuerza = 0;
+            s.voces[i].cruda = 0;
+            if s.voces[i].espera == 0 {
+                let f = ficha(ref s, i);
+                s.voces[i].bloque = dos(ref s, f);
+                s.voces[i].p1 = 0;
+                s.voces[i].p2 = 0;
+                s.voces[i].fase = 0;
+                s.voces[i].suena = true;
+                descomprime(mut s, i);
+                for _j in 0..4 { avanza(mut s, i); }
+            }
+        } else { if s.voces[i].suena {
+            if mando & 128 != 0 { s.voces[i].parte = 3; s.voces[i].fuerza = 0; }
+            let mut x: I32 = 0;
+            if (s.r[61] >> k) & 1 == 1 { x = vuelta(s.ruido * 2); } else {
+                let q: U64 = (s.voces[i].fase >> 4) & 255;
+                x = ((s.curva[255 - q] * s.voces[i].h[0]) >> 11) + ((s.curva[511 - q] * s.voces[i].h[1]) >> 11) + ((s.curva[256 + q] * s.voces[i].h[2]) >> 11);
+                x = recorta(vuelta(x) + ((s.curva[q] * s.voces[i].h[3]) >> 11));
+                x = x - (x & 1);
+            }
+            fuera = (x * s.voces[i].fuerza) >> 11;
+            fuera = fuera - (fuera & 1);
+            envuelve(mut s, i);
+            let mut tono: I32 = s.r[base + 2] | ((s.r[base + 3] & 63) << 8);
+            if i > 0 and (s.r[45] >> k) & 1 == 1 { tono += ((antes >> 5) * tono) >> 10; }
+            if tono < 0 { tono = 0; }
+            if tono > 32767 { tono = 32767; }
+            let mut fase: I32 = s.voces[i].fase + tono;
+            while fase >= 4096 { fase -= 4096; avanza(mut s, i); }
+            s.voces[i].fase = fase;
+        } }
+        s.r[base + 8] = (s.voces[i].fuerza >> 4) & 127;
+        s.r[base + 9] = (fuera >> 8) & 255;
+        antes = fuera;
+        s.voces[i].sale = fuera;
+        let vi = (fuera * con_signo(s.r[base])) >> 7;
+        let vd = (fuera * con_signo(s.r[base + 1])) >> 7;
+        s.ve[i] = (vi + vd).to_f32() / 24000.0;
+        mi = recorta(mi + vi);
+        md = recorta(md + vd);
+        if (s.r[77] >> k) & 1 == 1 { ei = recorta(ei + vi); ed = recorta(ed + vd); }
+    }
+    // El eco: se lee de la memoria, pasa por un filtro de ocho muestras y vuelve a ella.
+    let sitio = (s.r[109] * 256 + s.eco) & 65535;
+    s.pasa = (s.pasa + 1) % 8;
+    let mut fi: I32 = 0;
+    let mut fd: I32 = 0;
+    s.pasado[s.pasa * 2] = muestra(ref s, sitio) >> 1;
+    s.pasado[s.pasa * 2 + 1] = muestra(ref s, sitio + 2) >> 1;
+    for k in 0..8 {
+        let peso = con_signo(s.r[k * 16 + 15]);
+        let j = (s.pasa + 1 + k) % 8 * 2;
+        if k == 7 { fi = vuelta(fi); fd = vuelta(fd); }
+        fi += (s.pasado[j] * peso) >> 6;
+        fd += (s.pasado[j + 1] * peso) >> 6;
+    }
+    fi = recorta(fi);
+    fd = recorta(fd);
+    fi = fi - (fi & 1);
+    fd = fd - (fd & 1);
+    let sigue = con_signo(s.r[13]);
+    if mando & 32 == 0 {
+        let oi = recorta(ei + ((fi * sigue) >> 7));
+        let od = recorta(ed + ((fd * sigue) >> 7));
+        apunta(mut s, sitio, oi - (oi & 1));
+        apunta(mut s, sitio + 2, od - (od & 1));
+    }
+    if s.eco == 0 { s.eco_largo = (s.r[125] & 15) * 2048; }
+    s.eco += 4;
+    if s.eco >= s.eco_largo { s.eco = 0; }
+    s.izq = recorta(((mi * con_signo(s.r[12])) >> 7) + ((fi * con_signo(s.r[44])) >> 7));
+    s.der = recorta(((md * con_signo(s.r[28])) >> 7) + ((fd * con_signo(s.r[60])) >> 7));
+    if mando & 64 != 0 { s.izq = 0; s.der = 0; }
+}
+
+/// Dos bytes seguidos de la memoria.
+fn dos(s: ref Snes, a: U32) -> U32 {
+    let b: U32 = s.ram[a & 65535];
+    let c: U32 = s.ram[(a + 1) & 65535];
+    b | (c << 8)
+}
+fn muestra(s: ref Snes, a: U32) -> I32 {
+    let v: I32 = dos(ref s, a);
+    if v > 32767 { v - 65536 } else { v }
+}
+fn apunta(s: mut Snes, a: U32, v: I32) {
+    let u: U32 = v & 65535;
+    s.ram[a & 65535] = u & 255;
+    s.ram[(a + 1) & 65535] = u >> 8;
+}
+
+/// Anda un instante del S-DSP entero (32 ciclos) y deja lo que suena en `izq` y `der`.
+pub fn corre(s: mut Snes) {
+    let meta = s.sonado + 32;
+    while s.t < meta and not s.parado { paso(mut s); }
+    if s.parado { s.t = meta; }
+    instante(mut s);
+    s.sonado = meta;
+}
+
+/// Lo que toca una voz.
+pub fn escucha(s: ref Snes, i: U64) -> Oida requires i < 8 "hay ocho voces" {
+    let k: U32 = i;
+    let tono: U32 = s.r[i * 16 + 2] | ((s.r[i * 16 + 3] & 63) << 8);
+    let vol: U32 = s.voces[i].fuerza >> 5;
+    let golpe = 4294967296 - s.voces[i].golpes;
+    if (s.r[61] >> k) & 1 == 1 { return oida.ruido(vol, 255, golpe); }
+    oida.muestra(tono.to_f64() * 32000.0 / 4096.0 / 2.0, vol, s.r[i * 16 + 4], golpe)
+}

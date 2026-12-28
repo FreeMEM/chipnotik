@@ -1,0 +1,414 @@
+module musica.vgm level 1
+
+use comun.bytes
+use comun.deflate
+use maquinas.ay
+use maquinas.oida
+use maquinas.oida.{Oida}
+use maquinas.opl
+use maquinas.opll
+use maquinas.opm
+use maquinas.opn
+use maquinas.scc
+use maquinas.sn76489
+use maquinas.sn76489.{Sn}
+
+// VGM: la grabación de todo lo que un juego escribía en sus chips de sonido, con esperas de 44100 por segundo. Suele ir comprimido
+// (VGZ). Y GYM, lo mismo pero solo de la Mega Drive y con el reloj de la pantalla: al abrirlo se pasa a VGM.
+
+pub type Vgm {
+    d: List[U8],
+    pos: U64,
+    ini: U64,
+    fin: U64,
+    vuelve: U64,
+    pulso: F64,
+    falta: F64,
+    acabada: Bool,
+    sns: List[Sn],
+    opns: List[opn.Opn],
+    opms: List[opm.Opm],
+    oplls: List[opll.Opll],
+    opls: List[opl.Opl],
+    ays: List[ay.Ay],
+    sccs: List[scc.Scc],
+    scc_elige: U32,
+    /// Qué OPN es cada uno: el de la Mega Drive (2612), el 2203 y el 2608; 9 si no está.
+    mega: U64,
+    chico: U64,
+    grande: U64,
+    /// Las muestras de la Mega Drive, dónde empieza cada tanda, y por dónde se va leyendo.
+    muestras: List[U8],
+    tandas: List[U64],
+    lee: U64,
+    /// La tanda que suena sola: hasta dónde, a qué ritmo, y si se repite.
+    sola: Bool,
+    sola_ini: U64,
+    sola_fin: U64,
+    sola_va: F64,
+    sola_paso: F64,
+    sola_repite: Bool,
+    sola_salta: U64,
+    salida: F64,
+    titulo: Text,
+    autor: Text,
+    nota: Text,
+    dura: F64,
+}
+
+fn es_vgm(d: ref List[U8]) -> Bool { d.len() > 64 and d[0] == 86 and d[1] == 103 and d[2] == 109 and d[3] == 32 }
+
+/// Un GYM no dice lo que es, salvo los que llevan ficha: se mira si las órdenes tienen sentido.
+fn es_gym(d: ref List[U8]) -> Bool {
+    if d.len() > 428 and d[0] == 71 and d[1] == 89 and d[2] == 77 and d[3] == 88 { return true; }
+    if d.len() < 2000 { return false; }
+    let mut i: U64 = 0;
+    let mut esperas: U64 = 0;
+    let mut notas: U64 = 0;
+    while i + 2 < d.len() and i < 60000 {
+        let c = d[i];
+        if c == 0 { esperas += 1; i += 1; } else {
+            if c == 3 { i += 2; } else {
+                if c > 3 { return false; }
+                let r = d[i + 1];
+                if r < 33 or r > 182 { return false; }
+                if c == 1 and r == 40 { notas += 1; }
+                i += 3;
+            }
+        }
+    }
+    esperas > 20 and notas > 4
+}
+
+/// ¿Es un VGM o un GYM, comprimido o no?
+pub fn es(d: ref List[U8]) -> Bool effects { alloc } {
+    if es_vgm(ref d) or es_gym(ref d) { return true; }
+    if d.len() < 40 or d[0] != 31 or d[1] != 139 { return false; }
+    let p = deflate.primero(ref d, 80);
+    es_vgm(ref p)
+}
+
+fn pon16(b: mut List[U8], v: U64) effects { alloc } { b.push(v & 255); b.push((v >> 8) & 255); }
+
+/// De GYM a VGM. Lo que se escribe a la salida de muestras en una vuelta de pantalla se reparte por toda ella.
+fn de_gym(crudo: ref List[U8]) -> List[U8] effects { alloc } {
+    // Los que llevan ficha suelen ir comprimidos, y dicen cuánto miden por dentro.
+    let con_ficha = crudo.len() > 430 and crudo[0] == 71 and crudo[1] == 89;
+    let mide: U64 = if con_ficha { bytes.u32(ref crudo, 424) } else { 0 };
+    let d = if mide > 0 { deflate.suelta(ref crudo, 430, if mide > 48000000 { 48000000 } else { mide }) } else { crudo.copy() };
+    let mut b: List[U8] = [86, 103, 109, 32];
+    while b.len() < 64 { b.push(0); }
+    let sn: Array[U8, 4] = [153, 158, 54, 0];
+    let fm: Array[U8, 4] = [182, 10, 117, 0];
+    for i in 0..4 { b[12 + i] = sn[i]; b[44 + i] = fm[i]; }
+    b[8] = 80; b[9] = 1; b[52] = 12;
+    let mut i: U64 = if con_ficha and mide == 0 { 428 } else { 0 };
+    while i < d.len() {
+        // Cuántas muestras hay en esta vuelta.
+        let mut j = i;
+        let mut total: U64 = 0;
+        while j < d.len() and d[j] != 0 { if d[j] == 1 and j + 1 < d.len() and d[j + 1] == 42 { total += 1; } j += if d[j] == 3 { 2 } else { 3 }; }
+        let mut va: U64 = 0;
+        while i < j and i + 1 < d.len() {
+            let c = d[i];
+            if c == 3 { b.push(80); b.push(d[i + 1]); i += 2; } else {
+                let v = bytes.u8(ref d, i + 2);
+                b.push(if c == 1 { 82 } else { 83 }); b.push(d[i + 1]); b.push(v & 255);
+                if c == 1 and d[i + 1] == 42 {
+                    let espera = 735 * (va + 1) / total - 735 * va / total;
+                    if espera > 0 { b.push(97); pon16(mut b, espera); }
+                    va += 1;
+                }
+                i += 3;
+            }
+        }
+        if total == 0 { b.push(98); }
+        i = j + 1;
+    }
+    b.push(102);
+    b
+}
+
+/// Los textos del final: título, juego, máquina, autor y fecha, primero en inglés y luego en japonés.
+fn fichas(d: ref List[U8]) -> List[Text] effects { alloc } {
+    let mut r: List[Text] = [];
+    let q: U64 = bytes.u32(ref d, 20);
+    let mut i = q + 20 + 12;
+    if q == 0 or i >= d.len() or d[i - 12] != 71 or d[i - 11] != 100 { return r; }
+    for _k in 0..9 {
+        let mut b: List[U8] = [];
+        let mut mas = true;
+        while mas and i + 1 < d.len() {
+            let c: U32 = bytes.u16(ref d, i);
+            i += 2;
+            if c == 0 { mas = false; } else {
+                if c < 128 { b.push(c & 127); } else {
+                    if c < 2048 { b.push(192 | c >> 6); } else { if c >= 55296 and c < 57344 { b.push(63); } else { b.push(224 | c >> 12); b.push(128 | c >> 6 & 63); } }
+                    if c < 2048 or c < 55296 or c >= 57344 { b.push(128 | c & 63); }
+                }
+            }
+        }
+        r.push(b.utf8().unwrap_or("").copy());
+    }
+    r
+}
+
+fn reloj(d: ref List[U8], i: U64, ini: U64) -> F64 { if i + 4 > ini { return 0.0; } let v: U32 = bytes.u32(ref d, i); (v & 1073741823).to_f64() }
+
+/// Lo pone todo en su sitio para empezar a sonar.
+pub fn monta(crudo: ref List[U8], salida: U32) -> Option[Vgm] effects { alloc } requires salida > 0 "instantes por segundo" {
+    let d = if es_vgm(ref crudo) { crudo.copy() } else { if crudo.len() > 2 and crudo[0] == 31 and crudo[1] == 139 { deflate.primero(ref crudo, 48000000) } else { if es_gym(ref crudo) { de_gym(ref crudo) } else { crudo.copy() } } };
+    if not es_vgm(ref d) { return None; }
+    let version = bytes.u16(ref d, 8);
+    let sitio: U64 = bytes.u32(ref d, 52);
+    let ini: U64 = if version >= 336 and sitio > 0 { 52 + sitio } else { 64 };
+    if ini >= d.len() { return None; }
+    let bucle: U64 = bytes.u32(ref d, 28);
+    let vuelve = if bucle > 0 and bucle + 28 >= ini and bucle + 28 < d.len() { bucle + 28 } else { 0 };
+    let total: U32 = bytes.u32(ref d, 24);
+    let f = fichas(ref d);
+    let mut x = Vgm {
+        d: d.copy(), pos: ini, ini: ini, fin: d.len(), vuelve: vuelve, pulso: salida.to_f64() / 44100.0, falta: 0.0, acabada: false, sns: [], opns: [], opms: [], oplls: [], opls: [], ays: [], sccs: [], scc_elige: 0,
+        mega: 9, chico: 9, grande: 9, muestras: [], tandas: [], lee: 0, sola: false, sola_ini: 0, sola_fin: 0, sola_va: 0.0, sola_paso: 0.0, sola_repite: false, sola_salta: 1, salida: salida.to_f64(),
+        titulo: "", autor: "", nota: "", dura: total.to_f64() / 44100.0,
+    };
+    let sn = reloj(ref d, 12, ini);
+    if sn > 0.0 {
+        let vuelta: U32 = if version >= 272 { bytes.u16(ref d, 40) } else { 0 };
+        let ancho: U32 = if version >= 272 { bytes.u8(ref d, 42) } else { 0 };
+        x.sns.push(sn76489.nuevo(sn, salida, if vuelta == 0 { 9 } else { vuelta }, if ancho == 0 { 16 } else { ancho }));
+        // El segundo chip, en las recreativas que llevaban dos.
+        let dos: U32 = bytes.u32(ref d, 12);
+        if dos & 1073741824 != 0 { x.sns.push(sn76489.nuevo(sn, salida, if vuelta == 0 { 9 } else { vuelta }, if ancho == 0 { 16 } else { ancho })); }
+    }
+    let viejo = version < 272;
+    // Antes de la 1.10 los tres chips de FM compartían el reloj del primero.
+    let fm = reloj(ref d, 16, ini);
+    if fm > 0.0 and (not viejo or fm < 5000000.0) { x.oplls.push(opll.nuevo(salida)); }
+    let md = if viejo { if fm >= 5000000.0 { fm } else { 0.0 } } else { reloj(ref d, 44, ini) };
+    if md > 0.0 { x.mega = x.opns.len(); let mut o = opn.nuevo(md, true, salida); o.mega = true; x.opns.push(o); }
+    let ym = if viejo { 0.0 } else { reloj(ref d, 48, ini) };
+    if ym > 0.0 { let mut m = opm.nuevo(salida); m.paso = ym / 64.0 / salida.to_f64(); x.opms.push(m); }
+    if version >= 337 {
+        let a = reloj(ref d, 68, ini);
+        if a > 0.0 { x.chico = x.opns.len(); x.opns.push(opn.nuevo(a, false, salida)); }
+        let b = reloj(ref d, 72, ini);
+        if b > 0.0 { x.grande = x.opns.len(); x.opns.push(opn.nuevo(b, true, salida)); }
+        if reloj(ref d, 80, ini) > 0.0 or reloj(ref d, 84, ini) > 0.0 { x.opls.push(opl.nuevo(salida)); }
+        let c = reloj(ref d, 116, ini);
+        if c > 0.0 { x.ays.push(ay.nuevo(c, salida, false, 0)); }
+        let s = reloj(ref d, 156, ini);
+        if s > 0.0 { x.sccs.push(scc.nuevo(s * 2.0, salida)); }
+    }
+    if x.dura == 0.0 { x.dura = cuenta(mut x); }
+    if x.sns.len() + x.opns.len() + x.opms.len() + x.oplls.len() + x.opls.len() + x.ays.len() + x.sccs.len() == 0 { return None; }
+    if f.len() > 8 {
+        x.titulo = if f[0] == "" { f[1].copy() } else { f[0].copy() };
+        x.autor = if f[6] == "" { f[7].copy() } else { f[6].copy() };
+        x.nota = (if f[2] == "" { f[3].copy() } else { f[2].copy() }) + (if f[4] == "" { "" } else { "\n" + f[4] }) + (if f[8] == "" { "" } else { "\n" + f[8] });
+    }
+    if crudo.len() > 428 and crudo[0] == 71 and crudo[1] == 89 { let t = bytes.texto(ref crudo, 4, 32); let j = bytes.texto(ref crudo, 36, 32); x.titulo = t.trim().copy(); x.nota = j.trim().copy(); }
+    // Las muestras van por delante, y se guardan ya.
+    guarda_muestras(mut x);
+    Some(x)
+}
+
+/// Cuánto mide una orden.
+fn mide(d: ref List[U8], i: U64) -> U64 {
+    let c = d[i];
+    if c == 97 { return 3; }
+    if c == 98 or c == 99 or c >= 112 and c < 144 { return 1; }
+    if c == 103 { let n: U64 = bytes.u32(ref d, i + 3); return 7 + (n & 2147483647); }
+    if c == 104 { return 12; }
+    if c == 144 or c == 145 or c == 149 { return 5; }
+    if c == 146 { return 6; }
+    if c == 147 { return 11; }
+    if c == 148 { return 2; }
+    if c == 79 or c == 80 or c == 63 or c >= 48 and c < 64 { return 2; }
+    if c >= 64 and c < 79 or c >= 81 and c < 96 or c >= 160 and c < 192 { return 3; }
+    if c >= 192 and c < 224 { return 4; }
+    if c >= 224 { return 5; }
+    1
+}
+
+/// Los segundos que dura uno que no lo dice.
+fn cuenta(x: mut Vgm) -> F64 {
+    let mut i = x.ini;
+    let mut n: U64 = 0;
+    while i < x.fin and x.d[i] != 102 {
+        let c: U64 = x.d[i];
+        if c == 97 { n += bytes.u16(ref x.d, i + 1); }
+        if c == 98 { n += 735; }
+        if c == 99 { n += 882; }
+        if c >= 112 and c < 128 { n += (c & 15) + 1; }
+        if c >= 128 and c < 144 { n += c & 15; }
+        i += mide(ref x.d, i);
+    }
+    n.to_f64() / 44100.0
+}
+
+fn guarda_muestras(x: mut Vgm) effects { alloc } {
+    let mut i = x.ini;
+    while i < x.fin and x.d[i] != 102 {
+        let n = mide(ref x.d, i);
+        if x.d[i] == 103 and i + 7 <= x.fin and x.d[i + 2] == 0 {
+            x.tandas.push(x.muestras.len());
+            for k in i + 7..i + n { if k < x.fin { x.muestras.push(x.d[k]); } }
+        }
+        i += n;
+    }
+    x.tandas.push(x.muestras.len());
+}
+
+fn de_mega(x: mut Vgm, puerto: U32, r: U32, v: U32) { if x.mega < x.opns.len() { opn.escribe(mut x.opns[x.mega], puerto, r, v); } }
+fn muestra(x: mut Vgm) { if x.lee < x.muestras.len() { let v = x.muestras[x.lee]; de_mega(mut x, 0, 42, v); } x.lee += 1; }
+
+/// Hace una orden y dice cuántos pulsos hay que esperar.
+fn orden(x: mut Vgm) -> U32 {
+    let i = x.pos;
+    let c: U32 = x.d[i];
+    let a: U32 = bytes.u8(ref x.d, i + 1);
+    let b: U32 = bytes.u8(ref x.d, i + 2);
+    x.pos += mide(ref x.d, i);
+    if c >= 128 and c < 144 { muestra(mut x); return c & 15; }
+    if c >= 112 and c < 128 { return (c & 15) + 1; }
+    match c {
+        97 => { return a | b << 8; },
+        98 => { return 735; },
+        99 => { return 882; },
+        80 => { if x.sns.len() > 0 { sn76489.escribe(mut x.sns[0], a); } },
+        48 => { if x.sns.len() > 1 { sn76489.escribe(mut x.sns[1], a); } },
+        79 => { if x.sns.len() > 0 { sn76489.reparte(mut x.sns[0], a); } },
+        81 => { if x.oplls.len() > 0 { opll.escribe(mut x.oplls[0], a, b); } },
+        82 => { de_mega(mut x, 0, a, b); },
+        83 => { de_mega(mut x, 1, a, b); },
+        84 => { if x.opms.len() > 0 { opm.escribe(mut x.opms[0], a, b); } },
+        85 => { if x.chico < x.opns.len() { opn.escribe(mut x.opns[x.chico], 0, a, b); } },
+        86 => { if x.grande < x.opns.len() { opn.escribe(mut x.opns[x.grande], 0, a, b); } },
+        87 => { if x.grande < x.opns.len() { opn.escribe(mut x.opns[x.grande], 1, a, b); } },
+        90 => { if x.opls.len() > 0 { opl.escribe(mut x.opls[0], a, b); } },
+        91 => { if x.opls.len() > 0 { opl.escribe(mut x.opls[0], a, b); } },
+        160 => { if x.ays.len() > 0 and a < 14 { ay.escribe(mut x.ays[0], a, b); } },
+        210 => {
+            let v: U32 = bytes.u8(ref x.d, i + 3);
+            if x.sccs.len() > 0 {
+                // 0 las ondas, 1 los tonos, 2 los volúmenes, 3 cuáles suenan, 4 las ondas del chip nuevo.
+                let q = a & 127;
+                if q == 0 and b < 128 { scc.escribe(mut x.sccs[0], b, v); }
+                if q == 1 and b < 10 { scc.escribe(mut x.sccs[0], 128 + b, v); }
+                if q == 2 and b < 5 { scc.escribe(mut x.sccs[0], 138 + b, v); }
+                if q == 3 { scc.escribe(mut x.sccs[0], 143, v); }
+                if q == 4 and b < 160 { scc.escribe_i(mut x.sccs[0], b, v); }
+            }
+        },
+        224 => { x.lee = bytes.u32(ref x.d, i + 1); },
+        145 => { let s: U32 = bytes.u8(ref x.d, i + 3); x.sola_salta = if s == 0 { 1 } else { s }; },
+        146 => { let hz: U32 = bytes.u32(ref x.d, i + 2); x.sola_paso = hz.to_f64() / x.salida; if x.sola_paso > 1000.0 { x.sola_paso = 1000.0; } },
+        147 => {
+            let de: U64 = bytes.u32(ref x.d, i + 2);
+            let como: U32 = bytes.u8(ref x.d, i + 6);
+            let n: U64 = bytes.u32(ref x.d, i + 7);
+            if de < 4294967295 { x.sola_ini = de; }
+            x.sola_fin = if como & 3 == 1 { x.sola_ini + n * x.sola_salta } else { if como & 3 == 2 { x.sola_ini + (n.to_f64() * x.sola_paso * x.salida / 1000.0).to_i64() } else { x.muestras.len() } };
+            x.sola_repite = como & 128 != 0;
+            x.sola = true;
+            x.sola_va = 0.0;
+        },
+        148 => { x.sola = false; },
+        149 => {
+            let k: U64 = bytes.u16(ref x.d, i + 2);
+            if k + 1 < x.tandas.len() {
+                x.sola_ini = x.tandas[k];
+                x.sola_fin = x.tandas[k + 1];
+                x.sola_repite = bytes.u8(ref x.d, i + 4) & 1 != 0;
+                x.sola = true;
+                x.sola_va = 0.0;
+            }
+        },
+        _ => {},
+    }
+    0
+}
+
+/// Sigue hasta la próxima espera, y dice de cuántos pulsos es.
+fn sigue(x: mut Vgm) -> U32 {
+    let mut vueltas: U32 = 0;
+    while true {
+        if x.pos >= x.fin or x.d[x.pos] == 102 {
+            x.acabada = true;
+            vueltas += 1;
+            // Una vuelta sin esperas no acabaría nunca.
+            if x.vuelve == 0 or vueltas > 1 { x.pos = x.fin; return 4410; }
+            x.pos = x.vuelve;
+        } else { let n = orden(mut x); if n > 0 { return n; } }
+    }
+    1
+}
+
+fn chips(x: mut Vgm, sale: mut List[F32], desde: U64, n: U64) requires sale.len() >= (desde + n) * 2 "dos números por instante" {
+    let con_fm = x.opns.len() + x.oplls.len() > 0;
+    for q in 0..x.sns.len() { sn76489.suena(mut x.sns[q], mut sale, desde, n, if con_fm { 5000.0 } else { 9000.0 }); }
+    for q in 0..x.opns.len() { opn.mezcla(mut x.opns[q], mut sale, desde, n, 1.0); }
+    for q in 0..x.opms.len() { opm.mezcla(mut x.opms[q], mut sale, desde, n, 1.0); }
+    for q in 0..x.oplls.len() { opl.mezcla(mut x.oplls[q].chip, mut sale, desde, n, 0.7); }
+    for q in 0..x.opls.len() { opl.mezcla(mut x.opls[q], mut sale, desde, n, 1.0); }
+    for q in 0..x.ays.len() { ay.suena(mut x.ays[q], mut sale, desde, n, 9000.0); }
+    for q in 0..x.sccs.len() { scc.suena(mut x.sccs[q], mut sale, desde, n, 5600.0); }
+}
+
+/// Suma los siguientes `n` instantes, en estéreo.
+pub fn rellena(x: mut Vgm, sale: mut List[F32], n: U64) requires sale.len() >= n * 2 "dos números por instante" {
+    let mut hecho: U64 = 0;
+    while hecho < n {
+        while x.falta < 1.0 { let p = sigue(mut x); x.falta += p.to_f64() * x.pulso; }
+        let mut k: U64 = if x.falta > 100000.0 { 100000 } else { x.falta.to_i64() };
+        if k > n - hecho { k = n - hecho; }
+        // Mientras suena una tanda sola, de instante en instante.
+        if x.sola and x.sola_paso > 0.0 {
+            k = 1;
+            x.sola_va += x.sola_paso;
+            while x.sola_va >= 1.0 and x.sola {
+                x.sola_va -= 1.0;
+                x.lee = x.sola_ini;
+                x.sola = x.sola_ini < x.sola_fin and x.sola_ini < x.muestras.len();
+                if x.sola { muestra(mut x); x.sola_ini += x.sola_salta; }
+            }
+        }
+        x.falta -= k.to_f64();
+        chips(mut x, mut sale, hecho, k);
+        hecho += k;
+    }
+}
+
+/// Cuántas voces se pueden dibujar.
+pub fn voces(x: ref Vgm) -> U64 {
+    let mut n = x.sns.len() * 4 + x.opms.len() * 8 + (x.oplls.len() + x.opls.len()) * 9 + x.ays.len() * 3 + x.sccs.len() * 5;
+    for o in x.opns { n += if o.mega { 6 } else { opn.voces(ref o) }; }
+    if n > 32 { 32 } else { n }
+}
+
+/// Lo que da ahora mismo una voz, para dibujarla.
+pub fn ve(x: ref Vgm, i: U64) -> F32 {
+    let mut k = i;
+    for o in x.opns { let c = if o.mega { 6 } else { opn.voces(ref o) }; if k < c { return opn.ve(ref o, k); } k -= c; }
+    for o in x.sns { if k < 4 { return o.ve[k]; } k -= 4; }
+    for o in x.opms { if k < 8 { return o.ve[k]; } k -= 8; }
+    for o in x.oplls { if k < 9 { return o.chip.ve[k]; } k -= 9; }
+    for o in x.opls { if k < 9 { return o.ve[k]; } k -= 9; }
+    for o in x.ays { if k < 3 { return o.ve[k]; } k -= 3; }
+    for o in x.sccs { if k < 5 { return o.ve[k]; } k -= 5; }
+    0.0
+}
+
+/// Lo que toca una voz. `salida` son los instantes por segundo.
+pub fn escucha(x: ref Vgm, i: U64, salida: F64) -> Oida {
+    let mut k = i;
+    for o in x.opns { let c = if o.mega { 6 } else { opn.voces(ref o) }; if k < c { return opn.escucha(ref o, k, salida); } k -= c; }
+    for o in x.sns { if k < 4 { return sn76489.escucha(ref o, k, salida); } k -= 4; }
+    for o in x.opms { if k < 8 { return opm.escucha(ref o, k, salida); } k -= 8; }
+    for o in x.oplls { if k < 9 { return opl.escucha(ref o.chip, k); } k -= 9; }
+    for o in x.opls { if k < 9 { return opl.escucha(ref o, k); } k -= 9; }
+    for o in x.ays { if k < 3 { return ay.escucha(ref o, k, salida); } k -= 3; }
+    for o in x.sccs { if k < 5 { return scc.escucha(ref o, k, salida); } k -= 5; }
+    oida.nada()
+}

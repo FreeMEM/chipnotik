@@ -1,0 +1,129 @@
+module maquinas.qsound level 1
+
+use maquinas.oida
+use maquinas.oida.{Oida}
+
+// El QSound de las recreativas de Capcom: un procesador de sonido (DSP16A) con dieciséis voces de muestras de 8 bits, situadas de
+// izquierda a derecha, y un eco. Los números de sus registros son los que documentó el proyecto MAME (Valley Bell y superctr).
+// Falta lo que hace que el sonido parezca salir de fuera de los altavoces, y las tres voces de muestras apretadas.
+
+pub type Qsound {
+    muestras: List[U8],
+    banco: Array[U32, 16],
+    /// Por dónde va cada voz, en 4096 partes de muestra, dónde acaba y cuánto vuelve atrás.
+    va: Array[I32, 16],
+    fase: Array[U32, 16],
+    ritmo: Array[I32, 16],
+    vuelve: Array[I32, 16],
+    fin: Array[I32, 16],
+    vol: Array[I32, 16],
+    lado: Array[U32, 16],
+    al_eco: Array[I32, 16],
+    izq: Array[F32, 16],
+    der: Array[F32, 16],
+    golpes: Array[U64, 16],
+    ve: Array[F32, 16],
+    eco: List[F32],
+    eco_va: U64,
+    eco_largo: U64,
+    eco_queda: F32,
+    eco_antes: F32,
+}
+
+/// Cuántas veces por segundo hace una muestra: 60 MHz entre 2, y 1248 pasos por muestra.
+pub fn por_segundo() -> F64 { 60000000.0 / 2.0 / 1248.0 }
+
+/// El chip en silencio, con las muestras del juego.
+pub fn nuevo(muestras: List[U8]) -> Qsound effects { alloc } {
+    let mut eco: List[F32] = [];
+    for _i in 0..1024 { eco.push(0.0); }
+    let mut q = Qsound {
+        muestras: muestras, banco: Array.fill(0), va: Array.fill(0), fase: Array.fill(0), ritmo: Array.fill(0), vuelve: Array.fill(0), fin: Array.fill(0), vol: Array.fill(0),
+        lado: Array.fill(16), al_eco: Array.fill(0), izq: Array.fill(0.0), der: Array.fill(0.0), golpes: Array.fill(0), ve: Array.fill(0.0),
+        eco: eco, eco_va: 0, eco_largo: 0, eco_queda: 0.0, eco_antes: 0.0,
+    };
+    for k in 0..16 { situa(mut q, k, 288); }
+    q
+}
+
+fn con_signo(v: U32) -> I32 { let x: I32 = v & 65535; if x > 32767 { x - 65536 } else { x } }
+
+/// Pone una voz en su sitio: de 0, a la izquierda, a 32, a la derecha. La misma fuerza en todos.
+fn situa(q: mut Qsound, k: U64, v: U32) requires k < 16 "hay 16 voces" {
+    let mut x: U32 = if v >= 272 { v - 272 } else { 16 };
+    if x >= 48 { x -= 48; }
+    if x > 32 { x = 32; }
+    q.lado[k] = x;
+    q.der[k] = (x.to_f32() / 32.0).sqrt();
+    q.izq[k] = ((32 - x).to_f32() / 32.0).sqrt();
+}
+
+/// Escribe uno de sus números.
+pub fn escribe(q: mut Qsound, reg: U32, v: U32) {
+    if reg < 128 {
+        let k: U64 = reg >> 3;
+        let que = reg & 7;
+        // El banco es el de la voz siguiente: así salió el chip.
+        if que == 0 { q.banco[(k + 1) & 15] = v & 32767; }
+        if que == 1 { q.va[k] = con_signo(v); q.golpes[k] = q.golpes[k] +% 1; }
+        if que == 2 { q.ritmo[k] = v & 65535; }
+        if que == 3 { q.fase[k] = v & 65535; }
+        if que == 4 { q.vuelve[k] = con_signo(v); }
+        if que == 5 { q.fin[k] = con_signo(v); }
+        if que == 6 { q.vol[k] = con_signo(v); }
+        return ();
+    }
+    if reg < 144 { let k: U64 = reg - 128; situa(mut q, k, v); return (); }
+    if reg == 147 { q.eco_queda = con_signo(v).to_f32() / 32768.0; }
+    if reg >= 186 and reg < 202 { let k: U64 = reg - 186; q.al_eco[k] = con_signo(v); }
+    if reg == 217 { let x: U64 = if v > 1364 { v - 1364 } else { 0 }; q.eco_largo = if x > 1024 { 1024 } else { x }; }
+}
+
+/// Una muestra de las dieciséis voces: lo de la izquierda y lo de la derecha, de -1 a 1 cada voz.
+pub fn da(q: mut Qsound) -> Array[F32, 2] {
+    let mut izq: F32 = 0.0;
+    let mut der: F32 = 0.0;
+    let mut eco: F32 = 0.0;
+    for k in 0..16 {
+        let va = q.va[k];
+        let donde: U64 = q.banco[k] << 16 | (va & 65535);
+        let b: I32 = if donde < q.muestras.len() { q.muestras[donde] } else { 0 };
+        let x = (if b > 127 { b - 256 } else { b }).to_f32() / 128.0 * (q.vol[k].to_f32() / 16384.0);
+        q.ve[k] = x;
+        izq += x * q.izq[k];
+        der += x * q.der[k];
+        if q.al_eco[k] != 0 { eco += x * (q.al_eco[k].to_f32() / 16384.0); }
+        // Avanza, y al llegar al final vuelve atrás lo que diga.
+        let parte: I32 = q.fase[k] >> 4;
+        let mut sigue: I32 = va * 4096 + parte + q.ritmo[k];
+        if (sigue >> 12) >= q.fin[k] { sigue = sigue - q.vuelve[k] * 4096; }
+        if sigue > 134217727 { sigue = 134217727; }
+        if sigue < -134217728 { sigue = -134217728; }
+        q.va[k] = sigue >> 12;
+        q.fase[k] = (sigue & 4095) << 4;
+    }
+    if q.eco_largo > 0 {
+        let viejo = q.eco[q.eco_va];
+        let suave = (viejo + q.eco_antes) * 0.5;
+        q.eco_antes = viejo;
+        let mut mete = eco + suave * q.eco_queda;
+        if mete > 4.0 { mete = 4.0; }
+        if mete < -4.0 { mete = -4.0; }
+        q.eco[q.eco_va] = mete;
+        q.eco_va += 1;
+        if q.eco_va >= q.eco_largo { q.eco_va = 0; }
+        izq += suave;
+        der += suave;
+    }
+    let sale: Array[F32, 2] = [izq, der];
+    sale
+}
+
+/// Lo que se oye de una voz, para escribir sus notas.
+pub fn escucha(q: ref Qsound, k: U64) -> Oida requires k < 16 "hay 16 voces" {
+    let v = q.vol[k];
+    if v <= 0 or q.ritmo[k] == 0 or q.va[k] >= q.fin[k] { return oida.nada(); }
+    let fuerza: U32 = v >> 7;
+    let fin: U32 = q.fin[k] & 65535;
+    oida.muestra(q.ritmo[k].to_f64() / 4096.0 * por_segundo(), if fuerza > 63 { 63 } else { fuerza }, oida.junta(q.banco[k], fin), q.golpes[k])
+}

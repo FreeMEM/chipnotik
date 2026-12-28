@@ -1,6 +1,6 @@
 # Chipnotik — contexto del proyecto
 
-Reproductor de música de ordenadores de 8 y 16 bits (sin consolas), escrito en Pacto (github.com/FreeMEM/pacto) sobre SDL3. Nació dentro del repositorio de Pacto.
+Reproductor de música de ordenadores y consolas de 8 y 16 bits, escrito en Pacto (github.com/FreeMEM/pacto) sobre SDL3. Nació dentro del repositorio de Pacto.
 
 ## Reglas
 

@@ -1,0 +1,21 @@
+module pruebas.hes level 1
+
+use musica.hes
+
+// Lista los números que son canciones de un fichero HES. Lee nombres, dentro de --root, hasta una línea vacía.
+fn main(c: Key[Console], disco: Key[FsRead]) -> Result[(), Text] effects { par, console.print, console.read, fs.read, alloc } {
+    while true {
+        let nombre = c.read_line().unwrap_or("");
+        if nombre.is_empty() { return Ok(()); }
+        match disco.read_bytes(nombre) {
+            Err(e) => { c.print("no se lee: " + nombre + e.to_text()); },
+            Ok(d) => {
+                let v = hes.canciones(ref d);
+                let mut t = nombre + ": " + v.len().to_text() + " canciones:";
+                for x in v { t = t + " " + x.to_text(); }
+                c.print(t);
+            },
+        }
+    }
+    Ok(())
+}

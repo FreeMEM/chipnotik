@@ -1,0 +1,137 @@
+module musica.gbs level 1
+
+use comun.bytes
+use maquinas.gameboy
+use maquinas.gameboy.{Gameboy}
+use musica.resumen
+
+// Los ficheros GBS de la Game Boy: el programa que toca la música del juego, con la dirección que prepara una canción y la que hay que
+// llamar en cada vuelta, al ritmo de la pantalla o del reloj.
+
+pub type Maquina {
+    g: Gameboy,
+    toca: U32,
+    pila: U32,
+    cuadro: F64,
+    proxima: F64,
+    ocioso: Bool,
+}
+
+pub type Ficha { titulo: Text, autor: Text, nota: Text, canciones: U64, primera: U64 }
+
+/// ¿Es un GBS?
+pub fn es(d: ref List[U8]) -> Bool effects { alloc } { d.len() > 112 and bytes.pone(ref d, 0, ref "GBS") and d[3] == 1 }
+
+fn dice(d: ref List[U8], i: U64) -> Text effects { alloc } { let t = bytes.texto(ref d, i, 32); let r = t.trim(); if r == "<?>" { "" } else { r.copy() } }
+
+/// Lo que dice de sí mismo.
+pub fn ficha(d: ref List[U8]) -> Ficha effects { alloc } {
+    let n: U64 = bytes.u8(ref d, 4);
+    let p: U64 = bytes.u8(ref d, 5);
+    let canciones = if n == 0 { 1 } else { n };
+    Ficha { titulo: dice(ref d, 16), autor: dice(ref d, 48), nota: dice(ref d, 80), canciones: canciones, primera: if p == 0 or p > canciones { 0 } else { p - 1 } }
+}
+
+/// Al volver de una rutina, el programa cae aquí.
+fn casa() -> U32 { 65279 }
+
+fn llama(m: mut Maquina, donde: U32) {
+    m.g.sp = (m.pila + 65534) & 65535;
+    let p: U64 = m.g.sp;
+    m.g.ram[p] = casa() & 255;
+    m.g.ram[(p + 1) & 65535] = casa() >> 8;
+    m.g.pc = donde;
+    m.g.duerme = false;
+    m.ocioso = false;
+}
+
+/// Prepara una canción.
+pub fn monta(d: ref List[U8], cual: U64, salida: U32) -> Maquina effects { alloc } {
+    let carga: U64 = bytes.u16(ref d, 6);
+    let mut g = gameboy.nueva(salida);
+    for _i in 0..carga { g.rom.push(0); }
+    for i in 112..d.len() { let x = d[i]; g.rom.push(x); }
+    // Los saltos cortos (RST) van al principio de la carga.
+    for k in 0..8 { let a = carga + k * 8; let j = k * 8; if j < carga { g.rom[j] = 195; if j + 2 < carga { g.rom[j + 1] = a & 255; g.rom[j + 2] = (a >> 8) & 255; } } }
+    for i in 0..16384 { g.ram[i] = if i < g.rom.len() { g.rom[i] } else { 0 }; }
+    gameboy.pon_banco(mut g, 1);
+    let manda: U32 = bytes.u8(ref d, 15);
+    let modulo: U32 = bytes.u8(ref d, 14);
+    let reloj: Array[F64, 4] = [1024.0, 16.0, 64.0, 256.0];
+    let mut cuadro = 70224.0;
+    if manda & 4 != 0 { cuadro = reloj[manda & 3] * (256 - modulo).to_f64(); if manda & 128 != 0 { cuadro = cuadro / 2.0; } }
+    let mut m = Maquina { g: g, toca: bytes.u16(ref d, 10), pila: bytes.u16(ref d, 12), cuadro: cuadro, proxima: 1.0e15, ocioso: false };
+    for k in [[22, 128], [20, 119], [21, 255]] { let a: U32 = k[0]; let v: U32 = k[1]; gameboy.pon(mut m.g, a, v); }
+    m.g.a = cual & 255;
+    let inicio: U32 = bytes.u16(ref d, 8);
+    llama(mut m, inicio);
+    let tope = m.g.t + 20000000;
+    while not m.ocioso and not m.g.colgado and m.g.t < tope { corre(mut m, m.g.t + 1); }
+    let t = m.g.t;
+    gameboy.avanza(mut m.g, t);
+    m.g.n = 0;
+    m.proxima = t.to_f64();
+    m.ocioso = true;
+    m
+}
+
+/// Deja correr el programa hasta el ciclo `hasta`.
+pub fn corre(m: mut Maquina, hasta: U64) {
+    while m.g.t < hasta {
+        let toca: U64 = m.proxima.to_i64();
+        if m.g.t >= toca and m.ocioso { m.proxima += m.cuadro; let a = m.toca; llama(mut m, a); }
+        if m.ocioso or m.g.colgado {
+            m.g.t = if m.ocioso and toca < hasta and toca > m.g.t { toca } else { hasta };
+        } else {
+            gameboy.paso(mut m.g);
+            // Dormida, espera a la próxima vuelta: aquí no hay quien la despierte.
+            if m.g.pc == casa() or m.g.duerme { m.ocioso = true; m.g.duerme = false; }
+        }
+    }
+}
+
+/// Sigue el programa sin sonido hasta justo antes de la próxima llamada a la música, y da una huella de lo que suena.
+pub fn sigue(m: mut Maquina) -> U64 {
+    m.g.sordo = true;
+    let mut meta: U64 = m.proxima.to_i64();
+    if meta <= m.g.t { meta = m.g.t + m.cuadro.to_i64(); }
+    corre(mut m, meta);
+    gameboy.avanza(mut m.g, meta);
+    let mut h = resumen.vacia();
+    for i in 0..4 {
+        let b = i * 5;
+        let v: U64 = m.g.r[b + 3] | (m.g.r[b + 4] & 7) << 8 | m.g.r[b + 2] << 12 | (m.g.r[b + 1] & 192) << 20;
+        h = resumen.suma(h, v);
+    }
+    h
+}
+
+/// La huella más basta: solo las notas, sin sus temblores.
+pub fn gruesas(m: ref Maquina) -> U64 {
+    let mut h = resumen.vacia();
+    for i in 0..3 { let v: U64 = 2048 - (m.g.r[i * 5 + 3] | (m.g.r[i * 5 + 4] & 7) << 8); h = resumen.suma(h, resumen.gruesa(v)); }
+    h
+}
+
+/// Los segundos que lleva.
+pub fn va_por(m: ref Maquina) -> F64 { m.g.t.to_f64() / 4194304.0 }
+
+/// Suma `n` instantes de sonido a `sale`.
+pub fn rellena(m: mut Maquina, sale: mut List[F32], n: U64) requires sale.len() >= n * 2 "cada instante lleva dos números" {
+    let mut hecho: U64 = 0;
+    while hecho < n {
+        let quiero = if n - hecho > 4096 { 4096 } else { n - hecho };
+        while m.g.n < quiero {
+            let faltan: U64 = quiero - m.g.n;
+            let ciclos: U64 = (faltan.to_f64() * m.g.por).to_i64();
+            let meta = m.g.sonado + ciclos + 1;
+            corre(mut m, meta);
+            gameboy.avanza(mut m.g, meta);
+        }
+        for i in 0..quiero { sale[(hecho + i) * 2] += m.g.izq[i] * 26000.0; sale[(hecho + i) * 2 + 1] += m.g.der[i] * 26000.0; }
+        let sobra = m.g.n - quiero;
+        for i in 0..sobra { m.g.izq[i] = m.g.izq[quiero + i]; m.g.der[i] = m.g.der[quiero + i]; }
+        m.g.n = sobra;
+        hecho += quiero;
+    }
+}

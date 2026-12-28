@@ -13,6 +13,10 @@ fn main(c: Key[Console], leer: Key[FsRead], escribir: Key[FsWrite]) -> Result[()
     for f in coleccion.busca(ref db, ref "", ref "")? {
         c.print(f.formato + " | " + f.maquina + " | " + f.autor + " | " + f.titulo + " | " + f.segundos.to_text() + " s | " + f.canciones.to_text());
     }
+    for m in coleccion.maquinas(ref db)? {
+        let lista = "maquina:" + m;
+        c.print("filtro " + m + ": " + coleccion.busca(ref db, ref lista, ref "")?.len().to_text());
+    }
     c.print(coleccion.busca(ref db, ref "maquina:c64", ref "HUBBARD")?.len());
     Ok(())
 }

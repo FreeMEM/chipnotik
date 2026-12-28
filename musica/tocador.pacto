@@ -137,6 +137,8 @@ pub fn camina(t: mut Tocador) -> Bool effects { extern, alloc } {
     if t.pos >= t.meta { return true; }
     let falta = t.meta - t.pos;
     let n = if falta < 4096 { falta } else { 4096 };
+    // En el Commodore 64, casi todo el tiempo se va en el chip de sonido: hasta poco antes de llegar no hace falta oírlo.
+    if falta > t.salida * 4 and cancion.salta(mut t.c, n) { t.pos += n; return false; }
     cancion.avanza(mut t.c, mut t.borrador, n);
     t.pos += n;
     t.pos >= t.meta

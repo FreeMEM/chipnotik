@@ -1,0 +1,30 @@
+module pruebas.averigua level 1
+
+use musica.fichero
+use musica.vueltas
+
+// Averigua cuánto duran canciones que son programas sin fin (C64, MSX, NES, Game Boy…), como hace el reproductor mientras suenan. Lee
+// nombres de fichero, dentro de --root, hasta una línea vacía.
+
+fn main(c: Key[Console], disco: Key[FsRead]) -> Result[(), Text] effects { par, extern, console.print, console.read, fs.read, alloc } {
+    while true {
+        let nombre = c.read_line().unwrap_or("");
+        if nombre.is_empty() { return Ok(()); }
+        match fichero.lee(ref disco, ref nombre) {
+            Err(e) => { c.print("no se lee: " + nombre + e.to_text()); },
+            Ok(d) => {
+                let ninguno: List[U64] = [];
+                match vueltas.nuevo(ref d, 0, ref ninguno) {
+                    None => { c.print("no se sigue: " + nombre); },
+                    Some(b) => {
+                        let mut busca = b;
+                        while not vueltas.camina(mut busca, 1000) {}
+                        let v = vueltas.dura(ref busca);
+                        c.print((v.ms / 1000).to_text() + " s" + (if v.baja { ", da vueltas: " } else { ", se acaba: " }) + nombre);
+                    },
+                }
+            },
+        }
+    }
+    Ok(())
+}

@@ -19,6 +19,11 @@ pub type Bus {
     en_cola: U64,
     /// Lo que contesta el chip MSX-AUDIO.
     estado: U8,
+    /// En las recreativas de Capcom (máquina 3): el programa entero, qué trozo se ve entre 8000 y BFFF, y las órdenes ya
+    /// descifradas, si el procesador es de los que las llevan cifradas.
+    rom: List[U8],
+    banco: U32,
+    ordenes: List[U8],
 }
 
 pub type Cpu {
@@ -46,7 +51,7 @@ pub type Cpu {
 pub fn bus() -> Bus effects { alloc } {
     let mut ram: List[U8] = [];
     for i in 0..65536 { ram.push(0); let _i = i; }
-    Bus { ram: ram, hay: false, puerto: 0, valor: 0, ay: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], elegido: 0, maquina: 0, cola: [0, 0, 0, 0], en_cola: 0, estado: 255 }
+    Bus { ram: ram, hay: false, puerto: 0, valor: 0, ay: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], elegido: 0, maquina: 0, cola: [0, 0, 0, 0], en_cola: 0, estado: 255, rom: [], banco: 0, ordenes: [] }
 }
 
 /// Un procesador recién encendido.
@@ -58,13 +63,24 @@ pub fn nueva() -> Cpu {
 }
 
 /// El byte de una dirección.
-pub fn lee(b: ref Bus, a: U32) -> U8 { b.ram[a & 65535] }
+pub fn lee(b: ref Bus, a: U32) -> U8 {
+    if b.maquina == 3 and a & 49152 == 32768 {
+        let k: U64 = 32768 + b.banco * 16384 + (a & 16383);
+        return if k < b.rom.len() { b.rom[k] } else { 0 };
+    }
+    b.ram[a & 65535]
+}
 /// Escribe un byte.
 pub fn pon(b: mut Bus, a: U32, v: U8) {
     if b.maquina == 2 and a & 49152 == 32768 and b.en_cola < 4 {
         b.cola[b.en_cola] = ((a & 65535) << 8) | v;
         b.en_cola += 1;
         return ();
+    }
+    if b.maquina == 3 {
+        // Hasta BFFF no se puede escribir; de D000 a DFFF está el chip.
+        if a & 49152 != 49152 { return (); }
+        if a & 61440 == 53248 { if b.en_cola < 4 { b.cola[b.en_cola] = ((a & 65535) << 8) | v; b.en_cola += 1; } return (); }
     }
     b.ram[a & 65535] = v;
 }
@@ -122,6 +138,14 @@ fn sigue(c: mut Cpu, b: ref Bus) -> U8 {
     let v = lee(ref b, c.pc);
     c.pc = (c.pc + 1) & 65535;
     v
+}
+
+/// El primer byte de una orden: en un procesador con cifrado no se lee igual que los datos.
+fn orden(c: mut Cpu, b: ref Bus) -> U8 {
+    let k: U64 = c.pc;
+    if k >= b.ordenes.len() { return sigue(mut c, ref b); }
+    c.pc = (c.pc + 1) & 65535;
+    b.ordenes[k]
 }
 
 fn sigue16(c: mut Cpu, b: ref Bus) -> U32 {
@@ -264,7 +288,7 @@ fn de_cb(c: mut Cpu, b: mut Bus, x: U32) {
     } else {
         dir = par(ref c, 2);
     }
-    let op: U32 = sigue(mut c, ref b);
+    let op: U32 = if x > 0 { sigue(mut c, ref b) } else { orden(mut c, ref b) };
     let y = (op >> 3) & 7;
     let z = op & 7;
     let mem = x > 0 or z == 6;
@@ -350,7 +374,7 @@ fn de_bloque(c: mut Cpu, b: mut Bus, y: U32, z: U32) {
 
 /// Las órdenes con prefijo ED.
 fn de_ed(c: mut Cpu, b: mut Bus) {
-    let op: U32 = sigue(mut c, ref b);
+    let op: U32 = orden(mut c, ref b);
     c.refresco = c.refresco +% 1;
     let g = op >> 6;
     let y = (op >> 3) & 7;
@@ -446,13 +470,13 @@ fn daa(c: mut Cpu) {
 pub fn paso(c: mut Cpu, b: mut Bus) {
     c.espera = false;
     if c.parado { c.t += 4; return (); }
-    let mut op: U32 = sigue(mut c, ref b);
+    let mut op: U32 = orden(mut c, ref b);
     c.refresco = (c.refresco & 128) | ((c.refresco +% 1) & 127);
     let mut x: U32 = 0;
     while op == 221 or op == 253 {
         x = if op == 221 { 1 } else { 2 };
         c.t += 4;
-        op = sigue(mut c, ref b);
+        op = orden(mut c, ref b);
         c.refresco = (c.refresco & 128) | ((c.refresco +% 1) & 127);
     }
     if op == 203 { de_cb(mut c, mut b, x); return (); }

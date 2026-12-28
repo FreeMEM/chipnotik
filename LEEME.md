@@ -7,7 +7,7 @@
 ![Chipnotik con un módulo de Amiga](docs/ventana.png)
 
 Amiga, Commodore 64, ZX Spectrum, Atari ST, MSX, Amstrad CPC, PC-98, Sharp X68000, VIC-20, SAM Coupé, Archimedes, Apple IIGS
-y los PC de entonces. Solo ordenadores, sin consolas.
+y los PC de entonces. Y también las consolas de 8 y 16 bits.
 
 Los formatos los lee y los toca código escrito en [Pacto](https://github.com/FreeMEM/pacto), un lenguaje que escribe una IA y
 revisa una persona. También están imitados en Pacto los chips de sonido y los procesadores: SID, Paula, AY, POKEY, VIC, OPL2, OPL3,
@@ -31,6 +31,9 @@ De momento, solo Linux en x86-64.
 Para cambiar de carpeta desde la ventana, pulsa "Elegir carpeta", junto a la búsqueda, o arrastra la carpeta a la ventana: se cierra y se
 vuelve a abrir en ella. Si arrastras canciones sueltas, las copia en `añadidas`, dentro de tu carpeta, y toca la primera. Las que
 guardan sus muestras aparte (TFMX, por ejemplo) necesitan todos sus ficheros: arrástralos juntos.
+
+Encima de la lista hay un filtro por cada carpeta que haya dentro de la tuya: `amiga`, `c64`, `msx`… Si todo está dentro de una sola,
+salen las de dentro de esa.
 
 Lee los ficheros de esa carpeta y escribe en ella `coleccion.db`, con tus favoritas y tus listas, y lo que arrastres.
 
@@ -57,6 +60,8 @@ También obedece a las teclas multimedia del escritorio.
 - **Commodore 64 y VIC-20:** SID, GoatTracker (1 y 2), Sidplayer (las miles de canciones `.mus` de la revista COMPUTE!, también en estéreo para dos chips), CyberTracker, VIC-Tracker.
 - **Spectrum, CPC y SAM Coupé:** AY, VTX, de PT1 a PT3, STC, ASC, SQT, Beepola, TurboFM, Starkos, Arkos Tracker 2 y 3.
 - **Atari:** SNDH, SC68, YMST (las de Atari ST preparadas para MYST, del Amiga), YM, MusicMon 2, SidSound Designer, Magic Synth, SAP.
+- **Consolas:** NES (NSF, también con los chips VRC6, MMC5, Namco 163, Sunsoft 5B y el de discos), Super Nintendo (SPC), Game Boy (GBS), Game Boy Advance (GSF), Nintendo DS (2SF, los que usan el programa de música de Nintendo), PC Engine (HES), PlayStation (PSF), Mega Drive (VGM, VGZ y GYM), Master System, Game Gear y ColecoVision (SGC, VGM y VGZ).
+- **Recreativas:** las de Capcom con chip QSound (QSF).
 - **MSX y ordenadores japoneses:** KSS, MGSDRV, MPK, MoonBlaster, MuSICA, FAC SoundTracker, MDX, S98, PMD, FMP, EUP.
 - **PC:** S3M, XM, IT, STM, MTM, 669, FAR, ULT, D00, RAD, Loudness ("Tyrian"), RIX (los juegos de Softstar), ROL (Visual Composer de AdLib), los de LucasArts (Monkey Island, Indiana Jones, Day of the Tentacle), AdLib Tracker 2 (OPL3), las aventuras SCI de Sierra (King's Quest, Laura Bow; hace falta el `patch.003` del juego), KSM ("Ken's Labyrinth"), BAM, MK-Jamz, AMusic, Surprise! AdLib Tracker, Mlat, Digital FM y Master Tracker, IMF (los juegos de Id Software y Apogee), capturas DRO de DOSBox, HSC, CMF y más, y MIDI con FluidSynth.
 

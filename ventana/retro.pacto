@@ -10,6 +10,7 @@ use ventana.lienzo.{Lienzo}
 use ventana.estilo
 use ventana.rejilla
 use ventana.estilo.{Letras, fondo, panel, claro, medio, tenue, realce, ambar, blanco, mayor, menor, cerca, reloj}
+use musica.cancion
 use musica.coleccion
 use musica.coleccion.{Ficha}
 use musica.fichero
@@ -133,7 +134,14 @@ fn pon_pestanas(a: mut App, db: ref Db) effects { extern, alloc, fs.read, fs.wri
         Err(_) => {},
     }
     match coleccion.maquinas(ref db) {
-        Ok(l) => { for m in l { a.nombres.push(m.copy()); a.listas.push("maquina:" + m); } },
+        Ok(l) => {
+            for m in l {
+                let mut nombre = "";
+                for t in m.split("/") { nombre = t.copy(); }
+                a.nombres.push(nombre);
+                a.listas.push("maquina:" + m);
+            }
+        },
         Err(_) => {},
     }
     if a.pestana >= a.listas.len() { a.pestana = 0; }
@@ -282,6 +290,12 @@ fn otra_de_dentro(a: mut App, leer: ref Key[FsRead], s: ref Sonido, db: ref Db, 
     let cual = if adelante { (a.sonando[0].c.cual + 1) % n } else { (a.sonando[0].c.cual + n - 1) % n };
     let ruta = a.actual[0].ruta.copy();
     pon(mut a, ref leer, ref s, ref db, ref ruta, cual);
+}
+
+/// Al acabar una canción de un juego, ¿sigue otra del mismo? Si la que acaba ha durado muy poco es que ya han llegado los efectos de
+/// sonido, que van al final, y se pasa al fichero siguiente. Al azar, siempre se pasa.
+fn queda_dentro(a: ref App) -> Bool requires a.sonando.len() > 0 "suena algo" {
+    not a.al_azar and cancion.es_de_juego(ref a.sonando[0].c) and a.sonando[0].c.cual + 1 < a.sonando[0].c.canciones and a.sonando[0].pos >= 480000
 }
 
 fn salta_a(a: mut App, s: ref Sonido, instante: I64) effects { par, extern, alloc } {
@@ -628,10 +642,11 @@ pub fn pinta(l: mut Lienzo, t: mut Letras, a: ref App, pendientes: U64) effects 
         let _t = lienzo.escribe(mut l, mut t.grande, x, 48, an, ref a.actual[0].titulo, blanco());
         let mut debajo = a.actual[0].autor.copy();
         if a.sonando[0].c.canciones > 1 {
-            debajo = debajo + "   ·   " + (a.sonando[0].c.cual + 1).to_text() + " de " + a.sonando[0].c.canciones.to_text() + "  " + a.sonando[0].c.titulo;
+            if a.sonando[0].c.titulo != "" and a.sonando[0].c.titulo != a.actual[0].titulo { debajo = debajo + "   ·   " + a.sonando[0].c.titulo; }
+            pinta_cual(mut l, mut t, ref a);
         }
         let f = lienzo.escribe(mut l, mut t.negrita, x, 74, 120, ref a.actual[0].formato, color);
-        let _d = lienzo.escribe(mut l, mut t.normal, f + 12, 74, an - (f - x) - 12 - (if con_partitura(ref a) { ancho_boton() + 8 } else { 0 }), ref debajo, medio());
+        let _d = lienzo.escribe(mut l, mut t.normal, f + 12, 74, an - (f - x) - 12 - (l.an - 28 - x_cual(ref a, l.an)) - 8, ref debajo, medio());
         if tocador_salta(ref a) {
             let _s = lienzo.escribe(mut l, mut t.normal, x, 112, an, ref "Buscando el sitio…", medio());
         }
@@ -791,6 +806,27 @@ fn tiempo_en(a: mut App, s: ref Sonido, x: I32, an: I32) effects { par, extern, 
     if dura > 0 and ancho > 0 { salta_a(mut a, ref s, dura * dentro / ancho); }
 }
 
+/// Donde empieza lo que cambia de canción dentro del fichero: dos flechas con el número en medio, a la izquierda de "notas".
+fn x_cual(a: ref App, an: I32) -> I32 {
+    let mut x = an - 28;
+    if con_partitura(ref a) { x -= ancho_boton() + 8; }
+    if a.sonando.len() > 0 and a.sonando[0].c.canciones > 1 { x -= ancho_cual(); }
+    x
+}
+fn ancho_cual() -> I32 { 150 }
+
+fn pinta_cual(l: mut Lienzo, t: mut Letras, a: ref App) effects { extern, alloc } requires a.sonando.len() > 0 "suena algo" {
+    let x = x_cual(ref a, l.an);
+    let an = ancho_cual();
+    lienzo.redonda(mut l, x, 57, an, 26, 13, realce(), 256);
+    let encima = a.raton_y >= 57 and a.raton_y < 83 and a.raton_x >= x and a.raton_x < x + an;
+    let _a = lienzo.escribe(mut l, mut t.negrita, x + 14, 75, 20, ref "‹", if encima and a.raton_x < x + an / 2 { ambar() } else { claro() });
+    let _d = lienzo.escribe(mut l, mut t.negrita, x + an - 20, 75, 20, ref "›", if encima and a.raton_x >= x + an / 2 { ambar() } else { claro() });
+    let que = (a.sonando[0].c.cual + 1).to_text() + " de " + a.sonando[0].c.canciones.to_text();
+    let mide = lienzo.mide(mut t.normal, ref que);
+    let _q = lienzo.escribe(mut l, mut t.normal, x + (an - mide) / 2, 75, an, ref que, claro());
+}
+
 fn clic(a: mut App, t: mut Letras, x: I32, y: I32, veces: I32, an: I32, al: I32, leer: ref Key[FsRead], s: ref Sonido, db: ref Db) effects { par, extern, alloc, fs.read, fs.write } {
     if x < ancho_lista() {
         if en_carpeta(x, y) and not a.pregunta { a.pide_carpeta = true; return (); }
@@ -813,6 +849,10 @@ fn clic(a: mut App, t: mut Letras, x: I32, y: I32, veces: I32, an: I32, al: I32,
         return ();
     }
     if y > 56 and y < 84 and x > an - 32 - ancho_boton() and con_partitura(ref a) { cambia_partitura(mut a, ref db); return (); }
+    if y > 56 and y < 84 and a.sonando.len() > 0 and a.sonando[0].c.canciones > 1 {
+        let cx = x_cual(ref a, an);
+        if x >= cx and x < cx + ancho_cual() { otra_de_dentro(mut a, ref leer, ref s, ref db, x >= cx + ancho_cual() / 2); return (); }
+    }
     let by = al - 40;
     if y >= al - alto_pie() and y < al - alto_pie() + 34 {
         a.arrastra = 1;
@@ -930,7 +970,8 @@ pub fn alimenta(a: mut App, leer: ref Key[FsRead], s: ref Sonido, db: ref Db) ef
     }
     if tocador.acabada(ref a.sonando[0]) {
         if sdl.pendientes(ref s) > 0 { return (); }
-        if a.repite { let ruta = a.actual[0].ruta.copy(); let cual = a.sonando[0].c.cual; pon(mut a, ref leer, ref s, ref db, ref ruta, cual); } else { otra(mut a, ref leer, ref s, ref db, true); }
+        if a.repite { let ruta = a.actual[0].ruta.copy(); let cual = a.sonando[0].c.cual; pon(mut a, ref leer, ref s, ref db, ref ruta, cual); }
+        else { if queda_dentro(ref a) { otra_de_dentro(mut a, ref leer, ref s, ref db, true); } else { otra(mut a, ref leer, ref s, ref db, true); } }
         return ();
     }
     let cola = sdl.pendientes(ref s);

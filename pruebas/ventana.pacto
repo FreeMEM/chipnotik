@@ -2,6 +2,7 @@ module pruebas.ventana level 1
 
 use bibliotecas.sdl
 use bibliotecas.sdl.{Evento, Tecla}
+use musica.tocador
 use ventana.lienzo
 use ventana.retro
 use ventana.estilo
@@ -23,7 +24,9 @@ fn main(c: Key[Console], leer: Key[FsRead], escribir: Key[FsWrite], tiempo: Key[
     retro.atiende(mut a, Evento.Pulsa(Tecla.Borrar, false, false), mut t, ref leer, ref escribir, ref s, ref db, ref v, 1120, 720);
     retro.atiende(mut a, Evento.Pulsa(Tecla.Intro, false, false), mut t, ref leer, ref escribir, ref s, ref db, ref v, 1120, 720);
     // Con "salta" en la tercera línea, salta 60 segundos, pasa a la siguiente canción de dentro y vuelve 10.
-    let salta = c.read_line().unwrap_or("") == "salta";
+    // Con "dentro", pulsa la flecha de la siguiente canción del fichero, espera a saber cuánto dura y deja que acabe.
+    let que = c.read_line().unwrap_or("");
+    let salta = que == "salta";
     // En la cuarta, el ancho de la ventana.
     let an: I32 = c.read_line().unwrap_or("1120").parse_int().unwrap_or(1120);
     if an >= 640 and an <= 4000 { l = lienzo.nuevo(an, 720); }
@@ -31,6 +34,14 @@ fn main(c: Key[Console], leer: Key[FsRead], escribir: Key[FsWrite], tiempo: Key[
         for i in 0..6 { let _i = i; retro.atiende(mut a, Evento.Pulsa(Tecla.Derecha, false, false), mut t, ref leer, ref escribir, ref s, ref db, ref v, 1120, 720); }
         while a.sonando[0].pos < a.sonando[0].meta { retro.alimenta(mut a, ref leer, ref s, ref db); }
         retro.atiende(mut a, Evento.Pulsa(Tecla.Izquierda, false, false), mut t, ref leer, ref escribir, ref s, ref db, ref v, 1120, 720);
+    }
+    if que == "dentro" {
+        retro.atiende(mut a, Evento.Boton(992, 70, 1, true, 1), mut t, ref leer, ref escribir, ref s, ref db, ref v, 1120, 720);
+        c.print("tras la flecha, la " + (a.sonando[0].c.cual + 1).to_text() + " de " + a.sonando[0].c.canciones.to_text());
+        let espera = sdl.ahora();
+        while a.sonando[0].dura == 0 and sdl.ahora() - espera < 40000 { retro.alimenta(mut a, ref leer, ref s, ref db); }
+        let fin: I64 = a.sonando[0].dura;
+        tocador.salta(mut a.sonando[0], fin - 48000);
     }
     let t0 = sdl.ahora();
     let mut cuadros: U64 = 0;
@@ -47,6 +58,7 @@ fn main(c: Key[Console], leer: Key[FsRead], escribir: Key[FsWrite], tiempo: Key[
         sdl.esperar(8);
     }
     c.print("cuadros " + cuadros.to_text() + ", ms por cuadro " + (gastado.to_f64() / cuadros.to_f64()).to_text() + ", sin sonido " + vacios.to_text());
+    for x in a.sonando { c.print("suena la " + (x.c.cual + 1).to_text() + " de " + x.c.canciones.to_text()); }
     for x in a.sonando { c.print(a.actual[0].ruta + " va por " + (x.pos / 48).to_text() + " y dura " + (x.dura / 48).to_text() + (if x.baja { " y baja" } else { "" }) + (if a.vueltas.len() > 0 { ", buscando" } else { "" })); }
     for x in a.sonando { c.print("ganancia " + x.ganancia.to_text() + " de " + x.pide.to_text() + (if a.mide.len() > 0 { ", midiendo" } else { "" })); }
     match escribir.write_bytes("foto.bmp", lienzo.foto(ref l)) {
