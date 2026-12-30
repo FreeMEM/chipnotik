@@ -19,6 +19,7 @@ typedef struct PactoEscena {
     int a, de;
     char b[1024];
     size_t n;
+    char *raiz;
 } PactoEscena;
 
 static void acaba(PactoEscena *e) {
@@ -30,12 +31,16 @@ static void acaba(PactoEscena *e) {
     e->pid = 0;
     e->n = 0;
 }
-PactoEscena *pacto_escena_abre(void) {
+// `raiz` es la carpeta de la música, la única de la que podrá enseñar ficheros.
+PactoEscena *pacto_escena_abre(const uint8_t *raiz) {
     PactoEscena *e = calloc(1, sizeof *e);
-    if (e) e->a = e->de = -1;
+    if (!e) return NULL;
+    e->a = e->de = -1;
+    e->raiz = strdup((const char *)raiz);
+    if (!e->raiz) { free(e); return NULL; }
     return e;
 }
-void pacto_escena_cierra(PactoEscena *e) { if (e) { acaba(e); free(e); } }
+void pacto_escena_cierra(PactoEscena *e) { if (e) { acaba(e); free(e->raiz); free(e); } }
 void pacto_escena_quita(PactoEscena *e) { acaba(e); }
 
 // Una tubería que no heredan los programas que se lancen.
@@ -57,7 +62,7 @@ static pid_t lanza(char *const v[], int entra, int sale) {
     return p;
 }
 
-// Una orden: "ve DIRECCION", "para", "sigue", "salta SEGUNDOS", "volumen TANTO".
+// Una orden: "ve DIRECCION", "abre FICHERO", "para", "sigue", "salta SEGUNDOS", "volumen TANTO".
 bool pacto_escena_manda(PactoEscena *e, const uint8_t *orden) {
     if (e->a < 0) return false;
     size_t n = strlen((const char *)orden);
@@ -65,7 +70,8 @@ bool pacto_escena_manda(PactoEscena *e, const uint8_t *orden) {
     return write(e->a, orden, n) == (ssize_t)n && write(e->a, "\n", 1) == 1;
 }
 
-// Enseña una página en la ventana de vídeo, abriéndola si no está. Da 1 si va, 2 si se ha abierto en el navegador y 0 si no hay manera.
+// Enseña una página o un fichero en la ventana de vídeo, abriéndola si no está. Da 1 si va, 2 si se ha abierto `fuera` con el
+// programa que tenga puesto el escritorio y 0 si no hay manera.
 int32_t pacto_escena_ve(PactoEscena *e, const uint8_t *orden, const uint8_t *fuera) {
     if (e->pid > 0 && pacto_escena_manda(e, orden)) return 1;
     acaba(e);
@@ -79,7 +85,7 @@ int32_t pacto_escena_ve(PactoEscena *e, const uint8_t *orden, const uint8_t *fue
     int ida[2], vuelta[2];
     if (k > 0 && !access(ruta, X_OK) && !tubo(ida)) {
         if (tubo(vuelta)) { close(ida[0]); close(ida[1]); return 0; }
-        char *v[] = { ruta, NULL };
+        char *v[] = { ruta, e->raiz, NULL };
         e->pid = lanza(v, ida[0], vuelta[1]);
         close(ida[0]);
         close(vuelta[1]);

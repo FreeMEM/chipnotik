@@ -8,7 +8,9 @@ url="https://github.com/FreeMEM/chipnotik"
 license=('MIT OR Apache-2.0')
 depends=('sdl3' 'fluidsynth' 'sqlite' 'freetype2' 'fontconfig' 'ttf-font' 'systemd-libs' 'curl')
 optdepends=('soundfont-fluid: instrumentos para los MIDI'
-            'webkit2gtk-4.1: los vídeos de las demos en su propia ventana')
+            'webkit2gtk-4.1: los vídeos, los tuyos y los de las demos, en su propia ventana'
+            'gst-libav: los vídeos MP4 y otros con patente'
+            'gst-plugins-good: los vídeos WebM y MKV')
 options=('!debug')
 
 package() {

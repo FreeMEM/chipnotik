@@ -11,7 +11,8 @@ use ventana.estilo
 // Escribir busca. Intro toca la elegida, el espacio para y sigue, y las flechas mueven la lista y saltan diez segundos. Con
 // Mayús, las flechas cambian de canción dentro del fichero; con Control, de fichero y de volumen. Control+F marca como
 // favorita, Control+S pone al azar, Control+R repite, Control+G quita o pone que todas suenen igual de fuerte, F11 llena la
-// pantalla, Control+O elige otra carpeta de música, Control+E pasa a la web o vuelve y Control+Q sale. Lo que se arrastra a la ventana se añade y suena.
+// pantalla, Control+O elige otra carpeta de música, Control+E pasa a la web o vuelve y Control+Q sale. Lo que se arrastra a la
+// ventana se añade y suena. Control+K enseña la cola, y Control+N o el botón derecho añaden a ella la elegida.
 
 fn main(salida: Key[Console], leer: Key[FsRead], escribir: Key[FsWrite], tiempo: Key[Clock]) -> Result[(), Text] effects { par, extern, console.print, alloc, clock.read, fs.read, fs.write } {
     let db = retro.abre_coleccion(ref leer, ref escribir)?;

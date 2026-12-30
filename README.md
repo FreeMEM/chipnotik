@@ -47,12 +47,20 @@ is in Spanish.
 | Control + arrows | another file; volume |
 | Control + F | favorite |
 | Control + L | your lists |
+| Control + K | the queue, what plays next; Enter jumps to one, Delete removes it and Control + Shift + arrows move it |
+| Control + N, right button | add to the queue |
 | Control + O | choose another music folder |
 | Control + E | go to the web, or back to your music |
 | Tab | next folder; on the web, tunes or demos |
 | Control + S, R, G | shuffle, repeat, same loudness for all |
 | Control + P | show or hide the patterns, like in a tracker; if the song has none, the notes each voice is playing |
 | F11, Control + Q | full screen, quit |
+
+### Videos
+
+Videos in your folder (MP4, WebM, MKV, AVI, MOV, OGV and MPEG) show up in the list like any other piece and have their own filter,
+"vídeos". They play in their own window, and the queue goes on when one ends. This needs `webkit2gtk-4.1`, plus `gst-libav` for MP4;
+without the former, they open in your video player. That window can only read your folder.
 
 ### On the web
 

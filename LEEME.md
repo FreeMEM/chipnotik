@@ -46,12 +46,20 @@ Lee los ficheros de esa carpeta y escribe en ella `coleccion.db`, con tus favori
 | Control + flechas | otro fichero; volumen |
 | Control + F | favorita |
 | Control + L | tus listas |
+| Control + K | la cola, lo que va a sonar; Intro salta a una, Supr la quita y Control + Mayús + flechas la mueve |
+| Control + N, botón derecho | añadir a la cola |
 | Control + O | elegir otra carpeta de música |
 | Control + E | pasar a la web, o volver a tu música |
 | Tabulador | la carpeta siguiente; en la web, canciones o demos |
 | Control + S, R, G | al azar, repetir, todas igual de fuerte |
 | Control + P | enseñar o quitar los patrones, como en un tracker; si la canción no los tiene, las notas que toca cada voz |
 | F11, Control + Q | pantalla completa, salir |
+
+### Vídeos
+
+Los vídeos que haya en la carpeta (MP4, WebM, MKV, AVI, MOV, OGV y MPEG) salen en la lista como una pieza más y tienen su propio
+filtro, "vídeos". Se ven en su ventana, y al acabar uno sigue lo siguiente de la cola. Hace falta `webkit2gtk-4.1`, y
+`gst-libav` para los MP4; si no está el primero, se abren en tu reproductor de vídeo. La ventana solo puede leer esa carpeta.
 
 ### En la web
 

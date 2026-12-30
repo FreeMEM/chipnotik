@@ -4,7 +4,7 @@ module bibliotecas.escena level 1
 
 extern "C" lib "libcurl" {
     type EscenaC drop pacto_escena_cierra;
-    fn pacto_escena_abre() -> Option[EscenaC] effects { alloc };
+    fn pacto_escena_abre(raiz: ref Text) -> Option[EscenaC] effects { alloc };
     fn pacto_escena_ve(e: ref EscenaC, orden: ref Text, fuera: ref Text) -> I32;
     fn pacto_escena_manda(e: ref EscenaC, orden: ref Text) -> Bool;
     fn pacto_escena_mira(e: ref EscenaC, d: mut Array[F64, 3]) -> I32;
@@ -27,14 +27,25 @@ pub enum Cuenta {
 /// Dónde se ha abierto un vídeo.
 pub enum Donde { Ventana, Navegador, Nada }
 
-/// Prepara la ventana, sin abrirla.
-pub fn abrir() -> Option[Escena] effects { extern, alloc } {
-    match unsafe "no recibe nada" { pacto_escena_abre() } { Some(e) => Some(Escena { e: e }), None => None }
+/// Prepara la ventana, sin abrirla. `raiz` es la carpeta de la que podrá enseñar ficheros.
+pub fn abrir(raiz: ref Text) -> Option[Escena] effects { extern, alloc } {
+    match raiz.con_cero() {
+        None => None,
+        Some(r) => match unsafe "acaba en cero" { pacto_escena_abre(ref r) } { Some(e) => Some(Escena { e: e }), None => None },
+    }
+}
+
+/// Enseña un vídeo del disco, con su ruta entera.
+pub fn abre_fichero(e: ref Escena, ruta: ref Text) -> Donde effects { extern, alloc } {
+    // Las órdenes van una por línea: una ruta con dos podría colar otra.
+    if ruta.contains("\n") or ruta.contains("\r") { return Donde.Nada; }
+    enseña(ref e, "abre " + ruta, ref ruta)
 }
 
 /// Enseña la página de un vídeo. `fuera` es la que se abre en el navegador si no hay ventana de vídeo.
-pub fn ve(e: ref Escena, pagina: ref Text, fuera: ref Text) -> Donde effects { extern, alloc } {
-    let orden = "ve " + pagina;
+pub fn ve(e: ref Escena, pagina: ref Text, fuera: ref Text) -> Donde effects { extern, alloc } { enseña(ref e, "ve " + pagina, ref fuera) }
+
+fn enseña(e: ref Escena, orden: Text, fuera: ref Text) -> Donde effects { extern, alloc } {
     match orden.con_cero() {
         None => Donde.Nada,
         Some(o) => match fuera.con_cero() {

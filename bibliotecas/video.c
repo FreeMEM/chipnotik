@@ -1,10 +1,12 @@
-// chipnotik-video: la ventana donde Chipnotik enseña los vídeos de las demos, con WebKitGTK. Lo lanza él y le escribe órdenes
-// por la entrada ("ve DIRECCION", "para", "sigue", "salta SEGUNDOS", "volumen TANTO"); lo que pasa en la página lo dice su
-// título, y se copia a la salida. Al cerrarse la entrada, acaba. No guarda nada en el disco, corre en la caja de arena de WebKit,
-// no deja bajar ficheros ni da permisos, y la página principal solo puede ser del sitio que se le ha dicho.
+// chipnotik-video: la ventana donde Chipnotik enseña los vídeos, los de las demos de la web y los de la carpeta de la música, con
+// WebKitGTK. Lo lanza él con esa carpeta y le escribe órdenes por la entrada ("ve DIRECCION", "abre FICHERO", "para", "sigue",
+// "salta SEGUNDOS", "volumen TANTO"); lo que pasa en la página lo dice su título, y se copia a la salida. Al cerrarse la entrada,
+// acaba. No guarda nada en el disco, corre en la caja de arena de WebKit, que de los ficheros solo ve esa carpeta y sin poder
+// escribir, no deja bajar nada ni da permisos, y la página principal solo puede ser del sitio que se le ha dicho.
 #include <gio/gunixinputstream.h>
 #include <gtk/gtk.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <webkit2/webkit2.h>
 
@@ -13,6 +15,7 @@ static WebKitWebView *vista;
 static double volumen = 100;
 static gboolean nuevo;
 static char *sitio;
+static char *raiz;
 
 static void pide(const char *que, double n) {
     char num[G_ASCII_DTOSTR_BUF_SIZE];
@@ -57,6 +60,35 @@ static char *sitio_de(const char *u) {
     return g_strndup(u, (gsize)(b - u) + 1);
 }
 
+// Un vídeo del disco, dentro de una página que no puede pedir nada más. Tiene que ser un fichero de la carpeta de la música.
+static gboolean abre(const char *ruta) {
+    g_autofree char *r = raiz ? realpath(ruta, NULL) : NULL;
+    size_t n = raiz ? strlen(raiz) : 0;
+    if (!r || strncmp(r, raiz, n) || (n > 1 && r[n] != '/') || !g_file_test(r, G_FILE_TEST_IS_REGULAR)) return FALSE;
+    g_autofree char *u = g_filename_to_uri(r, NULL, NULL);
+    if (!u) return FALSE;
+    g_autofree char *eu = g_markup_escape_text(u, -1);
+    g_autofree char *nombre = g_filename_display_basename(r);
+    g_autofree char *en = g_markup_escape_text(nombre, -1);
+    g_autofree char *h = g_strconcat(
+        "<!doctype html><meta charset=utf-8><meta http-equiv=Content-Security-Policy content=\"default-src 'none'; media-src file:; style-src 'unsafe-inline'; script-src 'unsafe-inline'\">"
+        "<title>", en, "</title><style>html,body{margin:0;height:100%;background:#000}video{width:100%;height:100%;object-fit:contain}</style>"
+        "<video autoplay controls src=\"", eu, "\"></video><script>"
+        "const v=document.querySelector('video');let fin=0;"
+        "const di=()=>{if(!fin)document.title=`va ${v.currentTime.toFixed(1)} ${(isFinite(v.duration)?v.duration:0).toFixed(1)} ${v.paused?2:v.readyState<3?3:1}`};"
+        "for(const q of ['timeupdate','playing','pause','waiting','durationchange','seeked'])v.addEventListener(q,di);"
+        "v.onended=()=>{if(!fin){fin=1;document.title='fin'}};v.onerror=()=>{if(!fin){fin=1;v.pause();document.title='fallo'}};"
+        // Un fichero que solo trae sonido, o un vídeo que no se sabe abrir, se quedaría en negro.
+        "v.onloadedmetadata=()=>{if(!v.videoWidth)v.onerror()};"
+        "window.orden=(q,n)=>{if(q==='para')v.pause();if(q==='sigue')v.play();if(q==='ve')v.currentTime=n;if(q==='volumen')v.volume=Math.min(1,Math.max(0,n/100))};"
+        "</script>", NULL);
+    g_free(sitio);
+    sitio = g_strdup("file:///");
+    nuevo = TRUE;
+    webkit_web_view_load_html(vista, h, "file:///");
+    return TRUE;
+}
+
 static void vigila(GObject *o, GParamSpec *p, gpointer nada) {
     (void)o; (void)p; (void)nada;
     const char *u = webkit_web_view_get_uri(vista);
@@ -96,6 +128,8 @@ static void lee(GObject *de, GAsyncResult *r, gpointer nada) {
             webkit_web_view_load_uri(vista, l + 3);
             gtk_window_present(GTK_WINDOW(ventana));
         } else { puts("fallo"); fflush(stdout); }
+    } else if (g_str_has_prefix(l, "abre ")) {
+        if (abre(l + 5)) gtk_window_present(GTK_WINDOW(ventana)); else { puts("fallo"); fflush(stdout); }
     } else if (!strcmp(l, "para") || !strcmp(l, "sigue")) pide(l, 0);
     else if (g_str_has_prefix(l, "salta ")) pide("ve", g_ascii_strtod(l + 6, NULL));
     else if (g_str_has_prefix(l, "volumen ")) { volumen = g_ascii_strtod(l + 8, NULL); pide("volumen", volumen); }
@@ -118,6 +152,8 @@ int main(int n, char **v) {
     gtk_window_set_default_size(GTK_WINDOW(ventana), 960, 540);
     WebKitWebContext *c = webkit_web_context_new_ephemeral();
     webkit_web_context_set_sandbox_enabled(c, TRUE);
+    raiz = n > 1 ? realpath(v[1], NULL) : NULL;
+    if (raiz) webkit_web_context_add_path_to_sandbox(c, raiz, TRUE);
     g_signal_connect(c, "download-started", G_CALLBACK(bajada), NULL);
     WebKitWebsitePolicies *deja = webkit_website_policies_new_with_policies("autoplay", WEBKIT_AUTOPLAY_ALLOW, NULL);
     vista = WEBKIT_WEB_VIEW(g_object_new(WEBKIT_TYPE_WEB_VIEW, "web-context", c, "website-policies", deja, NULL));

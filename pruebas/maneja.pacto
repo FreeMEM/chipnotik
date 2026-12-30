@@ -8,7 +8,8 @@ use ventana.estilo
 
 // Maneja el reproductor con órdenes escritas, una por línea, como lo haría una persona:
 //
-//   escribe TEXTO   borra   intro   tab   escape   abajo N   control LETRA   clic X Y   doble X Y
+//   escribe TEXTO   borra   intro   tab   escape   abajo N   control LETRA   clic X Y   doble X Y   derecho X Y
+//   suprime   baja (Ctrl+Mayús+Abajo)
 //   espera MILÉSIMAS   foto NOMBRE   dice
 //
 // "dice" cuenta qué hay en la lista y qué suena. Con SDL_VIDEODRIVER=dummy y SDL_AUDIODRIVER=dummy ni se ve ni se oye.
@@ -54,6 +55,9 @@ fn main(c: Key[Console], leer: Key[FsRead], escribir: Key[FsWrite], tiempo: Key[
         if que == "siguiente" { eventos.push(Evento.Pulsa(Tecla.Derecha, false, true)); }
         if que == "abajo" { for i in 0..numero(ref o, 1) { let _i = i; eventos.push(Evento.Pulsa(Tecla.Abajo, false, false)); } }
         if que == "control" { eventos.push(Evento.Pulsa(Tecla.Letra(o.split(" ")[1].copy()), false, true)); }
+        if que == "suprime" { eventos.push(Evento.Pulsa(Tecla.Suprimir, false, false)); }
+        if que == "baja" { eventos.push(Evento.Pulsa(Tecla.Abajo, true, true)); }
+        if que == "derecho" { eventos.push(Evento.Boton(numero(ref o, 1), numero(ref o, 2), 3, true, 1)); }
         if que == "clic" or que == "doble" {
             eventos.push(Evento.Raton(numero(ref o, 1), numero(ref o, 2)));
             eventos.push(Evento.Boton(numero(ref o, 1), numero(ref o, 2), 1, true, if que == "doble" { 2 } else { 1 }));

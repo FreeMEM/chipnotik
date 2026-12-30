@@ -152,10 +152,11 @@ pub fn ensenar(v: ref Ventana, pixeles: ref List[U32], ancho: I32, alto: I32) ->
 }
 
 /// El carácter de un código de hasta dos bytes en UTF-8: basta para los teclados latinos, griegos y cirílicos.
-fn letra(c: I32) -> Option[Text] effects { alloc } {
+pub fn letra(c: I32) -> Option[Text] effects { alloc } {
     if c <= 32 or c >= 2048 { return None; }
-    if c < 128 { return [c].utf8(); }
-    [192 | (c >> 6), 128 | (c & 63)].utf8()
+    // La lista tiene que ser de bytes: `utf8` lee su memoria tal cual.
+    let b: List[U8] = if c < 128 { [c] } else { [192 | (c >> 6), 128 | (c & 63)] };
+    b.utf8()
 }
 
 fn tecla(c: I32) -> Tecla effects { alloc } {
@@ -215,6 +216,16 @@ pub fn clase_soltado(v: ref Ventana) -> Clase effects { extern, fs.read } {
     if c == 3 { return Clase.Cerrada; }
     if c == 4 { return Clase.Enorme; }
     Clase.Nada
+}
+
+/// La carpeta que abre la llave, con su ruta entera y la barra del final, o "".
+pub fn raiz(leer: ref Key[FsRead]) -> Text effects { alloc, fs.read } {
+    match unsafe "solo se mira en qué carpeta está" { leer.ruta_c(".x") } { Ok(r) => sin_final(ref r, 2), Err(_) => "" }
+}
+
+/// La ruta entera de un fichero que abre la llave, para dársela a otro programa.
+pub fn entera(leer: ref Key[FsRead], ruta: ref Text) -> Option[Text] effects { alloc, fs.read } {
+    match unsafe "el otro programa solo lo lee" { leer.ruta_c(ruta.copy()) } { Ok(r) => Some(r.copy()), Err(_) => None }
 }
 
 /// Si una ruta está dentro de lo que abre la llave, su nombre para ella.
