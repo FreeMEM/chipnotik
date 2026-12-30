@@ -8,7 +8,9 @@ extern "C" lib "libcurl" {
     fn pacto_escena_abre(raiz: ref Text) -> Option[EscenaC] effects { alloc };
     fn pacto_escena_ve(e: ref EscenaC, orden: ref Text, fuera: ref Text) -> I32;
     fn pacto_escena_manda(e: ref EscenaC, orden: ref Text) -> Bool;
-    fn pacto_escena_mira(e: ref EscenaC, d: mut Array[F64, 3]) -> I32;
+    fn pacto_escena_mira(e: ref EscenaC, d: mut Array[F64, 5]) -> I32;
+    fn pacto_escena_fuera(que: ref Text) -> Bool;
+    fn pacto_escena_ocupa(ruta: ref Text) -> I64 effects { fs.read };
     fn pacto_escena_quita(e: ref EscenaC);
 }
 
@@ -19,7 +21,8 @@ pub type Escena { e: EscenaC }
 pub enum Cuenta {
     Nada,
     /// Por dónde va y cuánto dura, en segundos. `estado` es 1 si se mueve, 0 si está en pausa y 2 si está cargando.
-    Va(va: F64, dura: F64, estado: F64),
+    /// `an` y `al` son lo que mide la imagen, o 0 si no se sabe.
+    Va(va: F64, dura: F64, estado: F64, an: F64, al: F64),
     Fin,
     NoSeVe,
     Cerrada,
@@ -69,15 +72,25 @@ pub fn manda(e: ref Escena, orden: ref Text) effects { extern, alloc } {
 
 /// Lo siguiente que cuenta.
 pub fn mira(e: ref Escena) -> Cuenta effects { extern } {
-    let mut d: Array[F64, 3] = Array.fill(0.0);
-    let r = unsafe "escribe como mucho tres números y hay sitio para tres" { pacto_escena_mira(ref e.e, mut d) };
-    if r == 1 { return Cuenta.Va(d[0], d[1], d[2]); }
+    let mut d: Array[F64, 5] = Array.fill(0.0);
+    let r = unsafe "escribe como mucho cinco números y hay sitio para cinco" { pacto_escena_mira(ref e.e, mut d) };
+    if r == 1 { return Cuenta.Va(d[0], d[1], d[2], d[3], d[4]); }
     if r == 2 { return Cuenta.Fin; }
     if r == 3 { return Cuenta.NoSeVe; }
     if r == 4 { return Cuenta.Cerrada; }
     if r == 5 { return Cuenta.Completa(true); }
     if r == 6 { return Cuenta.Completa(false); }
     Cuenta.Nada
+}
+
+/// Abre una dirección o una carpeta con lo que tenga puesto el escritorio.
+pub fn fuera(que: ref Text) -> Bool effects { extern, alloc } {
+    match que.con_cero() { Some(q) => unsafe "acaba en cero" { pacto_escena_fuera(ref q) }, None => false }
+}
+
+/// Lo que ocupa un fichero, con su ruta entera, o -1.
+pub fn ocupa(ruta: ref Text) -> I64 effects { extern, alloc, fs.read } {
+    match ruta.con_cero() { Some(r) => unsafe "acaba en cero, y solo se pregunta su tamaño" { pacto_escena_ocupa(ref r) }, None => -1 }
 }
 
 /// Lo para y lo cierra.

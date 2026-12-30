@@ -51,7 +51,12 @@ pub type Web {
     total: U64,
     por_pagina: U64,
     baja: List[Bajando],
+    /// La petición de una hoja, o -1.
+    hoja: I32,
 }
+
+/// Lo que se cuenta de un vídeo debajo de él: datos con su nombre, quién lo hizo y en qué, de qué grupo es y su sitio en la web.
+pub type Hoja { datos: List[Valor], gente: List[Valor], grupo: Text, pagina: Text }
 
 /// Lo que ha llegado de la web desde la última vez.
 pub enum Novedad {
@@ -74,7 +79,7 @@ pub enum Bajada {
 pub fn nueva() -> Web effects { alloc } {
     Web {
         red: [], casa: "", partes: [Parte { filtros: [], pide: -1 }, Parte { filtros: [], pide: -1 }], que: 0, abierto: 0, cambiada: 0, sucia: false, pide: -1,
-        pagina: 0, total: 0, por_pagina: 50, baja: [],
+        pagina: 0, total: 0, por_pagina: 50, baja: [], hoja: -1,
     }
 }
 
@@ -82,7 +87,7 @@ fn nombre_de(que: U64) -> Text { if que == 0 { "canciones" } else { "demos" } }
 
 /// ¿Está esperando algo?
 pub fn ocupada(w: ref Web) -> Bool {
-    if w.sucia or w.pide >= 0 or w.baja.len() > 0 { return true; }
+    if w.sucia or w.pide >= 0 or w.hoja >= 0 or w.baja.len() > 0 { return true; }
     for p in w.partes { if p.pide >= 0 { return true; } }
     false
 }
@@ -186,6 +191,46 @@ fn lee_lista(w: mut Web, d: List[U8]) -> List[Ficha] effects { alloc } {
     l
 }
 
+fn valor(clave: ref Text, nombre: ref Text) -> Valor effects { alloc } { Valor { clave: clave.copy(), nombre: nombre.copy(), cuantas: "" } }
+
+/// ¿Es un sitio de la web y nada más? Letras, cifras, guiones y barras: se le da a otro programa.
+fn es_pagina(t: ref Text) -> Bool effects { alloc } {
+    if not t.starts_with("/demo/") or t.byte_len() > 200 { return false; }
+    for x in t.bytes() { if not ((x >= 97 and x <= 122) or (x >= 48 and x <= 57) or x == 45 or x == 47) { return false; } }
+    true
+}
+
+fn lee_hoja(d: List[U8]) -> Hoja effects { alloc } {
+    let mut h = Hoja { datos: [], gente: [], grupo: "", pagina: "" };
+    let t = d.utf8().unwrap_or("");
+    for x in t.lines() {
+        let p = trozos(ref x, 3);
+        if p[0] == "+" and h.datos.len() < 12 { h.datos.push(valor(ref p[1], ref p[2])); }
+        if p[0] == "-" and h.gente.len() < 60 { h.gente.push(valor(ref p[1], ref p[2])); }
+        if p[0] == "=grupo" and h.grupo == "" { h.grupo = p[1].copy(); }
+        if p[0] == "=pagina" and es_pagina(ref p[1]) { h.pagina = p[1].copy(); }
+    }
+    h
+}
+
+/// Pide lo que se sabe de una demo, por su número con la "d" delante.
+pub fn pide_hoja(w: mut Web, id: ref Text) effects { extern, alloc } {
+    if w.red.len() == 0 or not id.starts_with("d") or not es_id(ref id) { return (); }
+    if w.hoja >= 0 { red.deja(ref w.red[0], w.hoja); }
+    let d = w.casa + "/api/escritorio/d/" + fichero.desde(ref id, 1);
+    w.hoja = red.pide(ref w.red[0], ref d, 65536);
+}
+
+/// La hoja, cuando llega: ninguna o una.
+pub fn mira_hoja(w: mut Web) -> List[Hoja] effects { extern, alloc } {
+    if w.hoja < 0 or w.red.len() == 0 { return []; }
+    match red.mira(ref w.red[0], w.hoja) {
+        Va.EnMarcha => [],
+        Va.Llego(d) => { w.hoja = -1; [lee_hoja(d.copy())] },
+        _ => { w.hoja = -1; [] },
+    }
+}
+
 /// Mira lo que ha llegado y pide lo que falte. Hay que llamarla a menudo.
 pub fn mira(w: mut Web, busca: ref Text, ahora: U64) -> Novedad effects { extern, alloc } {
     if w.red.len() == 0 { return Novedad.Nada; }
@@ -252,6 +297,9 @@ pub fn elige(w: mut Web, opcion: ref Text, ahora: U64) effects { extern, alloc }
     w.abierto = 0;
     cambia(mut w, ahora);
 }
+
+/// Quita todos los filtros de lo que se está viendo.
+pub fn sin_filtros(w: mut Web) { for i in 0..w.partes[w.que].filtros.len() { w.partes[w.que].filtros[i].va = 0; } }
 
 // ---- Bajar una canción
 

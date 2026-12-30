@@ -315,6 +315,14 @@ pub fn escuchada(db: ref Db, ruta: ref Text) -> Result[(), Fallo] effects { exte
     sqlite.ejecutar(ref db, ref "update canciones set veces = veces + 1 where ruta = ?", ref v)
 }
 
+/// Cuántas veces se ha puesto.
+pub fn veces(db: ref Db, ruta: ref Text) -> Result[I64, Fallo] effects { extern, alloc, fs.read, fs.write } {
+    let v = [Dato.Texto(ruta.copy())];
+    let mut n: I64 = 0;
+    for f in sqlite.consultar(ref db, ref "select veces from canciones where ruta = ?", ref v)? { n = entero(ref f[0]); }
+    Ok(n)
+}
+
 /// Guarda un ajuste.
 pub fn guarda(db: ref Db, clave: ref Text, valor: ref Text) -> Result[(), Fallo] effects { extern, alloc, fs.read, fs.write } {
     let v = [Dato.Texto(clave.copy()), Dato.Texto(valor.copy())];

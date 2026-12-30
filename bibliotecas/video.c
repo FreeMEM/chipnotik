@@ -149,7 +149,7 @@ static gboolean abre(const char *ruta) {
         "<title>", en, "</title><style>html,body{margin:0;height:100%;background:#000}video{width:100%;height:100%;object-fit:contain;display:block}</style>"
         "<video autoplay src=\"", eu, "\"></video><script>"
         "const v=document.querySelector('video');let fin=0;"
-        "const di=()=>{if(!fin)document.title=`va ${v.currentTime.toFixed(1)} ${(isFinite(v.duration)?v.duration:0).toFixed(1)} ${v.paused?2:v.readyState<3?3:1}`};"
+        "const di=()=>{if(!fin)document.title=`va ${v.currentTime.toFixed(1)} ${(isFinite(v.duration)?v.duration:0).toFixed(1)} ${v.paused?2:v.readyState<3?3:1} ${v.videoWidth} ${v.videoHeight}`};"
         "for(const q of ['timeupdate','playing','pause','waiting','durationchange','seeked'])v.addEventListener(q,di);"
         "v.onended=()=>{if(!fin){fin=1;document.title='fin'}};v.onerror=()=>{if(!fin){fin=1;v.pause();document.title='fallo'}};"
         // Un fichero que solo trae sonido, o un vídeo que no se sabe abrir, se quedaría en negro.

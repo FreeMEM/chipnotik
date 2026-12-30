@@ -12,6 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -115,6 +116,15 @@ bool pacto_escena_manda(PactoEscena *e, const uint8_t *orden) {
     return write(e->a, orden, n) == (ssize_t)n && write(e->a, "\n", 1) == 1;
 }
 
+// Abre una dirección, un fichero o una carpeta con lo que tenga puesto el escritorio.
+bool pacto_escena_fuera(const uint8_t *que) {
+    char *v[] = { "xdg-open", (char *)que, NULL };
+    pid_t p = lanza(v, -1, -1, -1);
+    if (p <= 0) return false;
+    waitpid(p, NULL, 0);
+    return true;
+}
+
 // Enseña una página o un fichero, poniendo en marcha el programa de vídeo si no lo está. Da 1 si va, 2 si se ha abierto `fuera` con el
 // programa que tenga puesto el escritorio y 0 si no hay manera.
 int32_t pacto_escena_ve(PactoEscena *e, const uint8_t *orden, const uint8_t *fuera) {
@@ -142,11 +152,13 @@ int32_t pacto_escena_ve(PactoEscena *e, const uint8_t *orden, const uint8_t *fue
         if (e->pid > 0 && pacto_escena_manda(e, orden)) return 1;
         acaba(e);
     }
-    char *v[] = { "xdg-open", (char *)fuera, NULL };
-    pid_t p = lanza(v, -1, -1, -1);
-    if (p <= 0) return 0;
-    waitpid(p, NULL, 0);
-    return 2;
+    return pacto_escena_fuera(fuera) ? 2 : 0;
+}
+
+// Lo que ocupa un fichero, o -1.
+int64_t pacto_escena_ocupa(const uint8_t *ruta) {
+    struct stat s;
+    return stat((const char *)ruta, &s) || !S_ISREG(s.st_mode) ? -1 : (int64_t)s.st_size;
 }
 
 // Lo siguiente que cuenta: 0 nada, 1 por dónde va (segundos, duración y si suena), 2 ha acabado, 3 no se puede ver, 4 el programa de vídeo se ha ido,
@@ -157,11 +169,13 @@ int32_t pacto_escena_mira(PactoEscena *e, double *d) {
         char *fin = memchr(e->b, '\n', e->n);
         if (fin) {
             *fin = 0;
-            int estado, r = 0;
-            if (sscanf(e->b, "va %lf %lf %d", d, d + 1, &estado) == 3) {
+            int estado, an = 0, al = 0, r = 0;
+            if (sscanf(e->b, "va %lf %lf %d %d %d", d, d + 1, &estado, &an, &al) >= 3) {
                 // Los tiempos vienen de una página: ni negativos, ni infinitos, ni de más de once días.
                 for (int k = 0; k < 2; k++) if (!(d[k] >= 0 && d[k] < 1e6)) d[k] = 0;
                 d[2] = estado == 1 ? 1 : estado == 2 ? 0 : 2;
+                if (an < 1 || al < 1 || an > 99999 || al > 99999) an = al = 0;
+                d[3] = an; d[4] = al;
                 r = 1;
             } else if (!strcmp(e->b, "fin")) r = 2;
             else if (!strcmp(e->b, "fallo")) r = 3;
