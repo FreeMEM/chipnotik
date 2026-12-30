@@ -58,14 +58,15 @@ Lee los ficheros de esa carpeta y escribe en ella `coleccion.db`, con tus favori
 ### Vídeos
 
 Los vídeos que haya en la carpeta (MP4, WebM, MKV, AVI, MOV, OGV y MPEG) salen en la lista como una pieza más y tienen su propio
-filtro, "vídeos". Se ven en su ventana, y al acabar uno sigue lo siguiente de la cola. Hace falta `webkit2gtk-4.1`, y
-`gst-libav` para los MP4; si no está el primero, se abren en tu reproductor de vídeo. La ventana solo puede leer esa carpeta.
+filtro, "vídeos". Se ven dentro de la ventana, a pantalla completa con F11, y al acabar uno sigue lo siguiente de la cola. Hace
+falta `webkit2gtk-4.1`, y `gst-libav` para los MP4; si no está el primero, se abren en tu reproductor de vídeo. El programa que los
+pone solo puede leer esa carpeta.
 
 ### En la web
 
 "En la web" enseña el índice de Chipnotik con sus filtros: máquina, puesto en las parties, año, orden. Una canción se baja al
 pulsarla, con los ficheros que necesite, y se queda en `de la web`, dentro de tu carpeta: la próxima vez suena sin conexión. Los
-vídeos de las demos se ven en su propia ventana si está instalado `webkit2gtk-4.1`; si no, en el navegador.
+vídeos de las demos se ven dentro de Chipnotik si está instalado `webkit2gtk-4.1`; si no, en el navegador.
 
 Solo habla con la web de Chipnotik, con Modland, de donde se bajan las canciones, y con YouTube al ver un vídeo. No envía nada
 tuyo ni pide cuenta.

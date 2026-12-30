@@ -17,10 +17,19 @@ typedef struct PactoVentana {
     int an, al;
     char *soltado;
     bool eligiendo;
+    // La capa: un vídeo que otro programa va dejando en memoria y que se enseña encima del lienzo, en este sitio.
+    SDL_Texture *capa;
+    SDL_FRect donde;
+    int capa_an, capa_al;
+    uint32_t cuadro;
 } PactoVentana;
+
+// Lo da bibliotecas/escena_puente.c. En un programa sin vídeo no está, y entonces no hay capa.
+__attribute__((weak)) uint32_t pacto_escena_cuadro(const uint32_t **px, int *an, int *al);
 
 void pacto_sdl_cierra(PactoVentana *v) {
     if (!v) return;
+    if (v->capa) SDL_DestroyTexture(v->capa);
     if (v->lienzo) SDL_DestroyTexture(v->lienzo);
     if (v->r) SDL_DestroyRenderer(v->r);
     if (v->w) SDL_DestroyWindow(v->w);
@@ -72,6 +81,50 @@ bool pacto_sdl_en_vela(PactoVentana *v, bool si) {
     return si ? SDL_DisableScreenSaver() : SDL_EnableScreenSaver();
 }
 
+// Dónde va el vídeo. Con ancho 0, no hay.
+void pacto_sdl_capa(PactoVentana *v, int32_t x, int32_t y, int32_t an, int32_t al) {
+    v->donde = (SDL_FRect){ (float)x, (float)y, (float)an, (float)al };
+    if (an <= 0) v->cuadro = 0;
+}
+
+// ¿Ha llegado un cuadro del vídeo que aún no se ha enseñado?
+bool pacto_sdl_capa_nueva(PactoVentana *v) {
+    const uint32_t *px;
+    int an, al;
+    if (v->donde.w <= 0 || !pacto_escena_cuadro) return false;
+    uint32_t n = pacto_escena_cuadro(&px, &an, &al);
+    return n && n != v->cuadro;
+}
+
+static void pinta_capa(PactoVentana *v) {
+    const uint32_t *px;
+    int an, al;
+    if (v->donde.w <= 0 || !pacto_escena_cuadro) return;
+    uint32_t n = pacto_escena_cuadro(&px, &an, &al);
+    if (!n) return;
+    if (!v->capa || v->capa_an != an || v->capa_al != al) {
+        if (v->capa) SDL_DestroyTexture(v->capa);
+        v->capa = SDL_CreateTexture(v->r, SDL_PIXELFORMAT_XRGB8888, SDL_TEXTUREACCESS_STREAMING, an, al);
+        if (!v->capa) return;
+        SDL_SetTextureBlendMode(v->capa, SDL_BLENDMODE_NONE);
+        v->capa_an = an; v->capa_al = al;
+        v->cuadro = 0;
+    }
+    if (n != v->cuadro && SDL_UpdateTexture(v->capa, NULL, px, an * 4)) v->cuadro = n;
+    SDL_RenderTexture(v->r, v->capa, NULL, &v->donde);
+}
+
+static bool presenta(PactoVentana *v) {
+    if (!SDL_RenderClear(v->r) || !SDL_RenderTexture(v->r, v->lienzo, NULL, NULL)) return false;
+    pinta_capa(v);
+    return SDL_RenderPresent(v->r);
+}
+
+// Enseña otra vez el último lienzo con el cuadro nuevo del vídeo: así no hay que pintarlo entero sesenta veces por segundo.
+bool pacto_sdl_repite(PactoVentana *v) { return v->lienzo && presenta(v); }
+
+void pacto_sdl_raton(PactoVentana *v, bool si) { (void)v; if (si) SDL_ShowCursor(); else SDL_HideCursor(); }
+
 // Sube los píxeles (0xAARRGGBB) y los enseña. Falso si no hay an * al.
 bool pacto_sdl_ensena(PactoVentana *v, const uint32_t *px, uint64_t n, int32_t an, int32_t al) {
     if (an <= 0 || al <= 0 || n < (uint64_t)an * (uint64_t)al) return false;
@@ -83,8 +136,7 @@ bool pacto_sdl_ensena(PactoVentana *v, const uint32_t *px, uint64_t n, int32_t a
         SDL_SetTextureScaleMode(v->lienzo, SDL_SCALEMODE_NEAREST);
         v->an = an; v->al = al;
     }
-    return SDL_UpdateTexture(v->lienzo, NULL, px, an * 4) && SDL_RenderClear(v->r) &&
-           SDL_RenderTexture(v->r, v->lienzo, NULL, NULL) && SDL_RenderPresent(v->r);
+    return SDL_UpdateTexture(v->lienzo, NULL, px, an * 4) && presenta(v);
 }
 
 // El siguiente evento: 0 ninguno, 1 cerrar, 2 tecla (código, mods, repetida), 3 botón (x, y, cuál, 1 si baja, veces),
@@ -99,7 +151,16 @@ static Uint32 de_carpeta(void) {
 
 int32_t pacto_sdl_evento(PactoVentana *v, int32_t ms, int32_t *d) {
     SDL_Event e;
-    if (!(ms > 0 ? SDL_WaitEventTimeout(&e, ms) : SDL_PollEvent(&e))) return 0;
+    if (v->donde.w > 0 && ms > 4) {
+        // Mientras se espera puede llegar un cuadro del vídeo, y eso no es un evento: se mira cada poco.
+        Uint64 fin = SDL_GetTicks() + (Uint64)ms;
+        bool hay;
+        do {
+            if (pacto_sdl_capa_nueva(v)) return 0;
+            hay = SDL_WaitEventTimeout(&e, 4);
+        } while (!hay && SDL_GetTicks() < fin);
+        if (!hay) return 0;
+    } else if (!(ms > 0 ? SDL_WaitEventTimeout(&e, ms) : SDL_PollEvent(&e))) return 0;
     if (e.type >= SDL_EVENT_USER && e.type == de_carpeta()) {
         SDL_free(v->soltado);
         v->soltado = e.user.data1;

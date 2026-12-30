@@ -59,14 +59,14 @@ is in Spanish.
 ### Videos
 
 Videos in your folder (MP4, WebM, MKV, AVI, MOV, OGV and MPEG) show up in the list like any other piece and have their own filter,
-"vídeos". They play in their own window, and the queue goes on when one ends. This needs `webkit2gtk-4.1`, plus `gst-libav` for MP4;
-without the former, they open in your video player. That window can only read your folder.
+"vídeos". They play inside the window, full screen with F11, and the queue goes on when one ends. This needs `webkit2gtk-4.1`, plus
+`gst-libav` for MP4; without the former, they open in your video player. The program that plays them can only read your folder.
 
 ### On the web
 
 "En la web" shows the Chipnotik index with its filters: machine, party placings, year, sort order. A tune is downloaded when you
-pick it, with the files it needs, and stays in `de la web` inside your folder, so next time it plays offline. Demo videos open in
-their own window if `webkit2gtk-4.1` is installed; otherwise, in your browser.
+pick it, with the files it needs, and stays in `de la web` inside your folder, so next time it plays offline. Demo videos play
+inside Chipnotik if `webkit2gtk-4.1` is installed; otherwise, in your browser.
 
 It only talks to the Chipnotik site, to Modland, where the tunes come from, and to YouTube when you watch a video. It sends nothing
 of yours and needs no account.

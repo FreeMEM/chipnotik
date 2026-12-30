@@ -1,6 +1,7 @@
 module bibliotecas.escena level 1
 
-// La ventana donde se ven los vídeos de las demos. Es otro programa, chipnotik-video: así quien solo quiere música no carga con un navegador.
+// Los vídeos. Los pone otro programa, chipnotik-video: así quien solo quiere música no carga con un navegador, y lo que venga de
+// internet se queda en su caja. No tiene ventana: los cuadros llegan por una memoria compartida y los enseña `sdl.capa`.
 
 extern "C" lib "libcurl" {
     type EscenaC drop pacto_escena_cierra;
@@ -11,10 +12,10 @@ extern "C" lib "libcurl" {
     fn pacto_escena_quita(e: ref EscenaC);
 }
 
-/// La ventana de vídeo, abierta o no. Se cierra sola.
+/// El programa de vídeo, en marcha o no. Se cierra solo.
 pub type Escena { e: EscenaC }
 
-/// Lo que cuenta la ventana.
+/// Lo que cuenta el vídeo.
 pub enum Cuenta {
     Nada,
     /// Por dónde va y cuánto dura, en segundos. `estado` es 1 si se mueve, 0 si está en pausa y 2 si está cargando.
@@ -22,12 +23,14 @@ pub enum Cuenta {
     Fin,
     NoSeVe,
     Cerrada,
+    /// Han pulsado su botón de pantalla completa, para ponerla o para quitarla.
+    Completa(si: Bool),
 }
 
 /// Dónde se ha abierto un vídeo.
-pub enum Donde { Ventana, Navegador, Nada }
+pub enum Donde { Dentro, Navegador, Nada }
 
-/// Prepara la ventana, sin abrirla. `raiz` es la carpeta de la que podrá enseñar ficheros.
+/// Lo prepara, sin ponerlo en marcha. `raiz` es la carpeta de la que podrá enseñar ficheros.
 pub fn abrir(raiz: ref Text) -> Option[Escena] effects { extern, alloc } {
     match raiz.con_cero() {
         None => None,
@@ -42,7 +45,7 @@ pub fn abre_fichero(e: ref Escena, ruta: ref Text) -> Donde effects { extern, al
     enseña(ref e, "abre " + ruta, ref ruta)
 }
 
-/// Enseña la página de un vídeo. `fuera` es la que se abre en el navegador si no hay ventana de vídeo.
+/// Enseña la página de un vídeo. `fuera` es la que se abre en el navegador si no está el programa de vídeo.
 pub fn ve(e: ref Escena, pagina: ref Text, fuera: ref Text) -> Donde effects { extern, alloc } { enseña(ref e, "ve " + pagina, ref fuera) }
 
 fn enseña(e: ref Escena, orden: Text, fuera: ref Text) -> Donde effects { extern, alloc } {
@@ -52,13 +55,14 @@ fn enseña(e: ref Escena, orden: Text, fuera: ref Text) -> Donde effects { exter
             None => Donde.Nada,
             Some(f) => {
                 let r = unsafe "los dos textos acaban en cero" { pacto_escena_ve(ref e.e, ref o, ref f) };
-                if r == 1 { Donde.Ventana } else { if r == 2 { Donde.Navegador } else { Donde.Nada } }
+                if r == 1 { Donde.Dentro } else { if r == 2 { Donde.Navegador } else { Donde.Nada } }
             },
         },
     }
 }
 
-/// Le manda una orden: "para", "sigue", "salta SEGUNDOS" o "volumen TANTO".
+/// Le manda una orden: "para", "sigue", "salta SEGUNDOS", "volumen TANTO", "cabe ANCHO ALTO", "raton X Y", "pulsa X Y", "suelta X Y",
+/// "fuera" (el ratón se ha ido) o "encoge" (se acabó la pantalla completa).
 pub fn manda(e: ref Escena, orden: ref Text) effects { extern, alloc } {
     match orden.con_cero() { Some(o) => { let _b = unsafe "acaba en cero" { pacto_escena_manda(ref e.e, ref o) }; }, None => {}, }
 }
@@ -71,8 +75,10 @@ pub fn mira(e: ref Escena) -> Cuenta effects { extern } {
     if r == 2 { return Cuenta.Fin; }
     if r == 3 { return Cuenta.NoSeVe; }
     if r == 4 { return Cuenta.Cerrada; }
+    if r == 5 { return Cuenta.Completa(true); }
+    if r == 6 { return Cuenta.Completa(false); }
     Cuenta.Nada
 }
 
-/// Cierra la ventana.
+/// Lo para y lo cierra.
 pub fn quita(e: ref Escena) effects { extern } { unsafe "la escena está abierta" { pacto_escena_quita(ref e.e) } }

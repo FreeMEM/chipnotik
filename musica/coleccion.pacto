@@ -345,7 +345,7 @@ pub fn es_ajeno(ruta: ref Text) -> Bool effects { alloc } {
     ajenos.contains(fin.to_upper())
 }
 
-/// ¿Es un vídeo? Se ve en la ventana de vídeo, y en la colección es una pieza más.
+/// ¿Es un vídeo? Se ve donde las ondas, y en la colección es una pieza más.
 pub fn es_video(ruta: ref Text) -> Bool effects { alloc } {
     let mut fin = "";
     for t in ruta.split(".") { fin = t.copy(); }

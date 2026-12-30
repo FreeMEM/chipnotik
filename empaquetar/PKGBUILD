@@ -1,14 +1,14 @@
 # El paquete de pacman, con lo ya construido en la carpeta de arriba. Se hace con: cd empaquetar && makepkg -f -d
 pkgname=chipnotik
 pkgver=$(cat ../VERSION)
-pkgrel=1
+pkgrel=2
 pkgdesc="Reproductor de música de ordenadores de 8 y 16 bits"
 arch=('x86_64')
 url="https://github.com/FreeMEM/chipnotik"
 license=('MIT OR Apache-2.0')
 depends=('sdl3' 'fluidsynth' 'sqlite' 'freetype2' 'fontconfig' 'ttf-font' 'systemd-libs' 'curl')
 optdepends=('soundfont-fluid: instrumentos para los MIDI'
-            'webkit2gtk-4.1: los vídeos, los tuyos y los de las demos, en su propia ventana'
+            'webkit2gtk-4.1: ver los vídeos, los tuyos y los de las demos, dentro de Chipnotik'
             'gst-libav: los vídeos MP4 y otros con patente'
             'gst-plugins-good: los vídeos WebM y MKV')
 options=('!debug')

@@ -41,7 +41,7 @@ use musica.vueltas.{Buscador}
 // no se repite ninguna hasta que han sonado todas y se puede volver atrás; al quitarlo vuelve el orden de antes.
 //
 // Arriba se cambia entre "Tu música" y "En la web" (Ctrl+E). Lo de la web usa la misma lista: una canción es una ficha cuya ruta
-// es "web:" y su número, y al tocarla se baja y suena la que queda en la carpeta. Una demo es un vídeo, que sale en su ventana.
+// es "web:" y su número, y al tocarla se baja y suena la que queda en la carpeta. Una demo es un vídeo, que sale donde las ondas.
 
 fn color_de(formato: ref Text) -> U32 {
     if formato == "PSID" or formato == "RSID" { return 4286351103; }
@@ -147,6 +147,16 @@ pub type App {
     en_video: Bool,
     video_va: F64,
     video_dura: F64,
+    /// El tamaño que se le ha dicho al vídeo, y si el ratón está encima de él o lo aprieta.
+    cabe: List[I32],
+    encima: Bool,
+    aprieta: Bool,
+    /// Cuándo se movió el ratón, y si está escondido.
+    movido: U64,
+    sin_raton: Bool,
+    en_vela: Bool,
+    /// La pantalla completa que se ha pedido con el ratón: 0 nada, 1 ponerla, 2 quitarla.
+    pide_completa: U32,
 }
 
 fn que_falla(f: ref Fallo) -> Text effects { alloc } {
@@ -411,7 +421,7 @@ fn trae(a: mut App, leer: ref Key[FsRead], s: ref Sonido, db: ref Db, ruta: ref 
     if not enlinea.baja(mut a.web, ref id) { a.aviso = "No puedo conectarme a la web"; }
 }
 
-/// Una demo: su vídeo se enseña en la ventana de vídeo.
+/// Una demo: su vídeo se enseña donde las ondas.
 fn ve_video(a: mut App, leer: ref Key[FsRead], ruta: ref Text) effects { extern, alloc, fs.read } {
     let id = fichero.desde(ref ruta, 5);
     a.actual = [ficha_web(ref a, ref ruta)];
@@ -421,22 +431,106 @@ fn ve_video(a: mut App, leer: ref Key[FsRead], ruta: ref Text) effects { extern,
     let fuera = casa + "/demo/" + id + "/video";
     a.en_video = true;
     match escena.ve(ref a.escena[0], ref pagina, ref fuera) {
-        Donde.Ventana => { manda_volumen(ref a); },
+        Donde.Dentro => { manda_volumen(ref a); },
         // En el navegador no se sabe cuándo acaba: se queda en esta.
-        Donde.Navegador => { a.en_video = false; a.aviso = "El vídeo se ha abierto en el navegador. Para verlo aquí y seguido, instala webkit2gtk-4.1"; },
+        Donde.Navegador => { a.en_video = false; a.aviso = "Se ha abierto en el navegador. Para verlo aquí, instala webkit2gtk-4.1"; },
         Donde.Nada => { a.en_video = false; a.aviso = "No hay con qué ver el vídeo: instala webkit2gtk-4.1"; },
     }
 }
 
-/// Prepara la ventana de vídeo para otro.
+/// Dónde va el vídeo en una ventana de `an` por `al`: esquina, ancho y alto. Con ancho 0, en ningún sitio.
+fn hueco_video(a: ref App, an: I32, al: I32) -> List[I32] effects { alloc } {
+    if not a.en_video { return [0, 0, 0, 0]; }
+    if a.completa { return [0, 0, an, al]; }
+    let x = ancho_lista() + 28;
+    let ancho = an - x - 28;
+    let alto = al - alto_cabeza() - alto_pie() - 14;
+    if ancho < 160 or alto < 90 { return [0, 0, 0, 0]; }
+    let mut w = ancho;
+    let mut h = w * 9 / 16;
+    if h > alto { h = alto; w = h * 16 / 9; }
+    [x + (ancho - w) / 2, alto_cabeza(), w, h]
+}
+
+fn manda(a: ref App, orden: Text) effects { extern, alloc } { for e in a.escena { escena.manda(ref e, ref orden); } }
+
+fn pon_completa(a: mut App, v: ref sdl.Ventana, si: Bool) effects { extern, alloc } {
+    a.completa = si;
+    let _c = sdl.pantalla_completa(ref v, si);
+    if not si and a.en_video { manda(ref a, "encoge"); }
+}
+
+/// Pone el vídeo en su sitio de la ventana y hace lo que haya pedido. Hay que llamarla en cada vuelta.
+pub fn coloca(a: mut App, v: ref sdl.Ventana, visible: Bool, an: I32, al: I32) effects { extern, alloc, clock.read } {
+    if a.pide_completa > 0 {
+        let si = a.pide_completa == 1;
+        a.pide_completa = 0;
+        if a.completa != si { pon_completa(mut a, ref v, si); }
+    }
+    let h = hueco_video(ref a, an, al);
+    if visible { sdl.capa(ref v, h[0], h[1], h[2], h[3]); } else { sdl.capa(ref v, 0, 0, 0, 0); }
+    if h[2] > 0 and (a.cabe.len() < 2 or a.cabe[0] != h[2] or a.cabe[1] != h[3]) {
+        manda(ref a, "cabe " + h[2].to_text() + " " + h[3].to_text());
+        a.cabe = [h[2], h[3]];
+    }
+    // A pantalla completa, la flecha estorba.
+    let esconde = a.completa and a.en_video and sdl.ahora() - a.movido > 2500;
+    if esconde != a.sin_raton { a.sin_raton = esconde; sdl.raton(ref v, not esconde); }
+    // Y que no se apague la pantalla a medio vídeo.
+    let vela = a.en_video and a.en_marcha;
+    if vela != a.en_vela { a.en_vela = vela; let _v = sdl.en_vela(ref v, vela); }
+}
+
+/// El ratón encima del vídeo es para la página. Dice si se lo ha quedado.
+fn raton_en_video(a: mut App, x: I32, y: I32, an: I32, al: I32) -> Bool effects { extern, alloc } {
+    let h = hueco_video(ref a, an, al);
+    let dentro = h[2] > 0 and x >= h[0] and x < h[0] + h[2] and y >= h[1] and y < h[1] + h[3];
+    if dentro or a.aprieta { manda(ref a, "raton " + (x - h[0]).to_text() + " " + (y - h[1]).to_text()); } else { if a.encima { manda(ref a, "fuera"); } }
+    a.encima = dentro;
+    dentro
+}
+
+fn boton_en_video(a: mut App, x: I32, y: I32, baja: Bool, an: I32, al: I32) -> Bool effects { extern, alloc } {
+    let h = hueco_video(ref a, an, al);
+    let sitio = (x - h[0]).to_text() + " " + (y - h[1]).to_text();
+    if not baja {
+        let era = a.aprieta;
+        a.aprieta = false;
+        if era { manda(ref a, "suelta " + sitio); }
+        return era;
+    }
+    if a.arrastra > 0 or not raton_en_video(mut a, x, y, an, al) { return false; }
+    a.aprieta = true;
+    manda(ref a, "pulsa " + sitio);
+    true
+}
+
+/// Las teclas con el vídeo a pantalla completa: la lista no se ve, así que no se toca.
+fn pulsa_en_video(a: mut App, k: Tecla, control: Bool, leer: ref Key[FsRead], s: ref Sonido, db: ref Db, v: ref sdl.Ventana) effects { par, extern, alloc, fs.read, fs.write } {
+    match k {
+        Tecla.Espacio => { marcha(mut a, ref s); },
+        Tecla.Izquierda => { if control { otra(mut a, ref leer, ref s, ref db, false); } else { salto(mut a, ref s, -10); } },
+        Tecla.Derecha => { if control { otra(mut a, ref leer, ref s, ref db, true); } else { salto(mut a, ref s, 10); } },
+        Tecla.Arriba => { let x = a.volumen + 0.05; pon_volumen(mut a, ref s, x); },
+        Tecla.Abajo => { let x = a.volumen - 0.05; pon_volumen(mut a, ref s, x); },
+        Tecla.Escape => { pon_completa(mut a, ref v, false); },
+        Tecla.Funcion(n) => { if n == 11 { pon_completa(mut a, ref v, false); } },
+        Tecla.Letra(c) => { if control and c == "q" { a.acaba = true; } },
+        _ => {},
+    }
+}
+
+/// Prepara el programa de vídeo para otro.
 fn con_escena(a: mut App, leer: ref Key[FsRead]) -> Bool effects { extern, alloc, fs.read } {
     a.video_va = 0.0;
     a.video_dura = 0.0;
+    a.cabe = [];
+    a.aprieta = false;
     if a.escena.len() == 0 { let raiz = sdl.raiz(ref leer); match escena.abrir(ref raiz) { Some(e) => { a.escena.push(e); }, None => { return false; }, } }
     true
 }
 
-/// Un vídeo de la carpeta: va en la misma ventana que los de la web.
+/// Un vídeo de la carpeta: va en el mismo sitio que los de la web.
 fn ve_local(a: mut App, leer: ref Key[FsRead], db: ref Db, ruta: ref Text) effects { extern, alloc, fs.read, fs.write } {
     match coleccion.una(ref db, ref ruta) { Ok(l) => { a.actual = l; }, Err(_) => {}, }
     if a.actual.len() == 0 { a.aviso = "no conozco " + ruta; return (); }
@@ -444,8 +538,8 @@ fn ve_local(a: mut App, leer: ref Key[FsRead], db: ref Db, ruta: ref Text) effec
     if not con_escena(mut a, ref leer) { return (); }
     a.en_video = true;
     match escena.abre_fichero(ref a.escena[0], ref entera) {
-        Donde.Ventana => { manda_volumen(ref a); let _e = coleccion.escuchada(ref db, ref ruta); },
-        Donde.Navegador => { a.en_video = false; a.aviso = "El vídeo se ha abierto en tu reproductor de vídeo. Para verlo aquí y seguido, instala webkit2gtk-4.1"; },
+        Donde.Dentro => { manda_volumen(ref a); let _e = coleccion.escuchada(ref db, ref ruta); },
+        Donde.Navegador => { a.en_video = false; a.aviso = "Se ha abierto en tu reproductor de vídeo. Para verlo aquí, instala webkit2gtk-4.1"; },
         Donde.Nada => { a.en_video = false; a.aviso = "No hay con qué ver el vídeo: instala webkit2gtk-4.1"; },
     }
 }
@@ -1051,6 +1145,7 @@ fn pinta_pie(l: mut Lienzo, t: mut Letras, a: ref App, pendientes: U64) effects 
 pub fn pinta(l: mut Lienzo, t: mut Letras, a: ref App, pendientes: U64) effects { extern, alloc } {
     let total = l.an;
     let al = l.al;
+    if a.completa and a.en_video { lienzo.caja(mut l, 0, 0, total, al, negro()); return (); }
     lienzo.caja(mut l, 0, 0, total, al, fondo());
     pinta_lista(mut l, mut t, ref a);
     let x = ancho_lista() + 28;
@@ -1084,9 +1179,24 @@ pub fn pinta(l: mut Lienzo, t: mut Letras, a: ref App, pendientes: U64) effects 
         // Una que se está bajando, o un vídeo.
         let _t = lienzo.escribe(mut l, mut t.grande, x, 48, an, ref a.actual[0].titulo, blanco());
         let f = lienzo.escribe(mut l, mut t.negrita, x, 74, 120, ref a.actual[0].formato, color_de(ref a.actual[0].formato));
-        let _d = lienzo.escribe(mut l, mut t.normal, f + 12, 74, an - (f - x) - 12, ref a.actual[0].autor, medio());
-        let dice = if a.aviso != "" { a.aviso.copy() } else { if a.en_video { "El vídeo se ve en su ventana. F11 lo pone a pantalla completa." } else { if a.web.baja.len() > 0 { "Bajándola…" } else { "" } } };
-        let _m = lienzo.escribe(mut l, mut t.normal, x, 112, an, ref dice, claro());
+        let h = hueco_video(ref a, l.an, l.al);
+        if h[2] > 0 {
+            // Un aviso no cabe donde siempre, que ahí está el vídeo.
+            let debajo = if a.aviso != "" { a.aviso.copy() } else { a.actual[0].autor.copy() };
+            let _d = lienzo.escribe(mut l, mut t.normal, f + 12, 74, an - (f - x) - 12 - ancho_completa() - 12, ref debajo, if a.aviso != "" { claro() } else { medio() });
+            let sobre = en_completa(ref a, a.raton_x, a.raton_y, l.an);
+            let dice = "pantalla completa";
+            let largo = lienzo.mide(mut t.normal, ref dice);
+            let _p = lienzo.escribe(mut l, mut t.normal, l.an - 28 - largo, 74, largo + 2, ref dice, if sobre { ambar() } else { medio() });
+            lienzo.caja(mut l, h[0], h[1], h[2], h[3], negro());
+            let abre = "Abriendo el vídeo…";
+            let mide = lienzo.mide(mut t.normal, ref abre);
+            let _a = lienzo.escribe(mut l, mut t.normal, h[0] + (h[2] - mide) / 2, h[1] + h[3] / 2, h[2], ref abre, medio());
+        } else {
+            let _d = lienzo.escribe(mut l, mut t.normal, f + 12, 74, an - (f - x) - 12, ref a.actual[0].autor, medio());
+            let dice = if a.aviso != "" { a.aviso.copy() } else { if a.en_video { "Agranda la ventana para ver el vídeo" } else { if a.web.baja.len() > 0 { "Bajándola…" } else { "" } } };
+            let _m = lienzo.escribe(mut l, mut t.normal, x, 112, an, ref dice, claro());
+        }
     } else {
         let _n = lienzo.escribe(mut l, mut t.grande, x, 48, an, ref "Chipnotik", blanco());
         let vacia = not a.en_web and a.fichas.len() == 0 and a.faltan.len() == 0 and a.busca == "";
@@ -1095,6 +1205,12 @@ pub fn pinta(l: mut Lienzo, t: mut Letras, a: ref App, pendientes: U64) effects 
     }
     pinta_pie(mut l, mut t, ref a, pendientes);
 }
+
+fn negro() -> U32 { 4278190080 }
+
+/// El letrero que pone el vídeo a pantalla completa, a la derecha del autor.
+fn ancho_completa() -> I32 { 140 }
+fn en_completa(a: ref App, x: I32, y: I32, an: I32) -> Bool { a.en_video and y > 56 and y < 84 and x > an - 36 - ancho_completa() and x < an - 20 }
 
 fn tocador_salta(a: ref App) -> Bool { a.sonando.len() > 0 and a.sonando[0].pos < a.sonando[0].meta }
 
@@ -1164,6 +1280,7 @@ fn contesta(a: mut App, k: Tecla, db: ref Db) effects { extern, alloc, clock.rea
 }
 
 fn pulsa(a: mut App, k: Tecla, mayus: Bool, control: Bool, leer: ref Key[FsRead], s: ref Sonido, db: ref Db, v: ref sdl.Ventana, filas: U64) effects { par, extern, alloc, clock.read, fs.read, fs.write } {
+    if a.completa and a.en_video { pulsa_en_video(mut a, k, control, ref leer, ref s, ref db, ref v); return (); }
     if a.pregunta { contesta(mut a, k, ref db); return (); }
     if a.en_cola {
         // Lo que es de la lista, la vuelve a enseñar.
@@ -1190,7 +1307,7 @@ fn pulsa(a: mut App, k: Tecla, mayus: Bool, control: Bool, leer: ref Key[FsRead]
         },
         Tecla.Escape => {
             if a.en_web and a.web.abierto > 0 { let abierta = a.web.abierto + 1; pulsa_pestana(mut a, ref db, abierta); return (); }
-            if a.busca != "" { a.busca = ""; refresca(mut a, ref db); } else { if a.completa { a.completa = false; let _c = sdl.pantalla_completa(ref v, false); } }
+            if a.busca != "" { a.busca = ""; refresca(mut a, ref db); } else { if a.completa { pon_completa(mut a, ref v, false); } }
         },
         Tecla.Borrar => { a.busca = sin_ultima(ref a.busca); refresca(mut a, ref db); },
         Tecla.Suprimir => { quita_de_lista(mut a, ref db); },
@@ -1203,7 +1320,7 @@ fn pulsa(a: mut App, k: Tecla, mayus: Bool, control: Bool, leer: ref Key[FsRead]
         Tecla.Izquierda => { if mayus { otra_de_dentro(mut a, ref leer, ref s, ref db, false); } else { if control { otra(mut a, ref leer, ref s, ref db, false); } else { salto(mut a, ref s, -10); } } },
         Tecla.Derecha => { if mayus { otra_de_dentro(mut a, ref leer, ref s, ref db, true); } else { if control { otra(mut a, ref leer, ref s, ref db, true); } else { salto(mut a, ref s, 10); } } },
         Tecla.Funcion(n) => {
-            if n == 11 { a.completa = not a.completa; let _c = sdl.pantalla_completa(ref v, a.completa); }
+            if n == 11 { let si = not a.completa; pon_completa(mut a, ref v, si); }
         },
         Tecla.Letra(c) => {
             if control {
@@ -1301,6 +1418,7 @@ fn clic(a: mut App, t: mut Letras, x: I32, y: I32, veces: I32, an: I32, al: I32,
         }
         return ();
     }
+    if en_completa(ref a, x, y, an) { a.pide_completa = 1; return (); }
     if y > 56 and y < 84 and x > an - 32 - ancho_boton() and con_partitura(ref a) { cambia_partitura(mut a, ref db); return (); }
     if y > 56 and y < 84 and a.sonando.len() > 0 and a.sonando[0].c.canciones > 1 {
         let cx = x_cual(ref a, an);
@@ -1387,9 +1505,13 @@ pub fn atiende(a: mut App, e: Evento, t: mut Letras, leer: ref Key[FsRead], escr
         Evento.Raton(x, y) => {
             a.raton_x = x;
             a.raton_y = y;
+            a.movido = sdl.ahora();
+            if a.arrastra == 0 { let _r = raton_en_video(mut a, x, y, an, al); }
             if a.arrastra == 2 { pon_volumen(mut a, ref s, volumen_en(x, an)); }
         },
         Evento.Boton(x, y, cual, baja, veces) => {
+            if cual == 1 and boton_en_video(mut a, x, y, baja, an, al) { return (); }
+            if a.completa and a.en_video { return (); }
             if cual == 1 and baja { a.aviso = ""; clic(mut a, mut t, x, y, veces, an, al, ref leer, ref s, ref db); }
             if cual == 3 and baja { a.aviso = ""; clic_derecho(mut a, mut t, x, y, al, ref leer, ref s, ref db); }
             if not baja {
@@ -1398,7 +1520,7 @@ pub fn atiende(a: mut App, e: Evento, t: mut Letras, leer: ref Key[FsRead], escr
             }
         },
         Evento.Rueda(x, _, pasos) => {
-            if x < ancho_lista() {
+            if x < ancho_lista() and not (a.completa and a.en_video) {
                 let caben: I64 = filas_que_caben(al, alto_lista(mut t, ref a.nombres));
                 let n: I64 = a.fichas.len();
                 let p: I64 = a.primera;
@@ -1539,8 +1661,10 @@ pub fn mira_web(a: mut App, leer: ref Key[FsRead], escribir: ref Key[FsWrite], s
             Cuenta.Nada => { hay = false; },
             Cuenta.Va(va, dura, estado) => { nuevo = true; a.video_va = va; a.video_dura = dura; if estado < 2.0 { a.en_marcha = estado > 0.5; } a.fallidas = 0; },
             Cuenta.Fin => { nuevo = true; hay = false; a.en_marcha = true; if a.repite { let r = a.suena.copy(); pon(mut a, ref leer, ref s, ref db, ref r, 999); } else { otra(mut a, ref leer, ref s, ref db, true); } },
-            Cuenta.NoSeVe => { nuevo = true; hay = false; no_va(mut a, ref leer, ref s, ref db, "Este vídeo no se puede ver aquí"); },
-            Cuenta.Cerrada => { nuevo = true; hay = false; a.en_video = false; a.actual = []; a.suena = ""; },
+            Cuenta.NoSeVe => { nuevo = true; hay = false; for e in a.escena { escena.quita(ref e); } a.en_video = false; no_va(mut a, ref leer, ref s, ref db, "Este vídeo no se puede ver aquí"); },
+            Cuenta.Cerrada => { nuevo = true; hay = false; a.en_video = false; a.suena = ""; a.aviso = "El vídeo se ha parado. Púlsalo otra vez"; },
+            // Si ya lo estaba por F11, su botón la quita: la página no lo sabía.
+            Cuenta.Completa(si) => { nuevo = true; if si and a.completa { a.pide_completa = 2; } else { a.pide_completa = if si { 1 } else { 2 }; } },
         }
     }
     nuevo
@@ -1560,8 +1684,8 @@ fn no_va(a: mut App, leer: ref Key[FsRead], s: ref Sonido, db: ref Db, que: Text
     a.aviso = que;
 }
 
-/// ¿Hay algo de la web a medias, o un vídeo en marcha? Entonces no se puede dormir.
-pub fn web_ocupada(a: ref App) -> Bool { a.en_video or enlinea.ocupada(ref a.web) }
+/// ¿Hay algo de la web a medias? Entonces no se puede dormir. Un vídeo sí deja: lo suyo despierta a `sdl.evento`.
+pub fn web_ocupada(a: ref App) -> Bool { enlinea.ocupada(ref a.web) }
 
 /// Abre la colección de la carpeta.
 pub fn abre_coleccion(leer: ref Key[FsRead], escribir: ref Key[FsWrite]) -> Result[Db, Text] effects { extern, alloc, fs.read, fs.write } {
@@ -1576,7 +1700,7 @@ pub fn nueva(leer: ref Key[FsRead], db: ref Db, azar: U64) -> App effects { exte
     let mut a = App {
         fichas: [], nombres: [], listas: [], pestana: 0, busca: "", pregunta: false, todas: false, nombre: "", elegida: 0, primera: 0, cola: [], va: 0, ordenada: [], puestas: 0, de_lista: 0, cabeza: "", en_cola: false, detras: [], detras_elegida: 0, detras_primera: 0, movida: false, sonando: [], actual: [],
         en_marcha: true, al_azar: false, repite: false, iguala: true, partitura: true, energia: 0.0, mide: [], es_la_primera: false, vueltas: [], volumen: 0.85, faltan: [], aviso: "", rehecha: 0, costo: 0, llegan: [], llegados: 0, sonara: "", mudanza: "", pide_carpeta: false, azar: azar +% 88172645463325252,
-        completa: false, raton_x: 0, raton_y: 0, arrastra: 0, acaba: false, en_web: false, web: enlinea.nueva(), suena: "", fallidas: 0, escena: [], en_video: false, video_va: 0.0, video_dura: 0.0, vistas: [],
+        completa: false, raton_x: 0, raton_y: 0, arrastra: 0, acaba: false, en_web: false, web: enlinea.nueva(), suena: "", fallidas: 0, escena: [], en_video: false, video_va: 0.0, video_dura: 0.0, vistas: [], cabe: [], encima: false, aprieta: false, movido: 0, sin_raton: false, en_vela: false, pide_completa: 0,
     };
     match coleccion.ajuste(ref db, ref "iguala") { Ok(v) => { a.iguala = v != "no"; }, Err(_) => {}, }
     match coleccion.ajuste(ref db, ref "partitura") { Ok(v) => { a.partitura = v != "no"; }, Err(_) => {}, }
