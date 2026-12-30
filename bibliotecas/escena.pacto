@@ -61,7 +61,7 @@ fn enseña(e: ref Escena, orden: Text, fuera: ref Text) -> Donde effects { exter
     }
 }
 
-/// Le manda una orden: "para", "sigue", "salta SEGUNDOS", "volumen TANTO", "cabe ANCHO ALTO", "raton X Y", "pulsa X Y", "suelta X Y",
+/// Le manda una orden: "para", "sigue", "salta SEGUNDOS", "volumen TANTO", "mandos 1" (o 0), "cabe ANCHO ALTO", "raton X Y", "pulsa X Y", "suelta X Y",
 /// "fuera" (el ratón se ha ido) o "encoge" (se acabó la pantalla completa).
 pub fn manda(e: ref Escena, orden: ref Text) effects { extern, alloc } {
     match orden.con_cero() { Some(o) => { let _b = unsafe "acaba en cero" { pacto_escena_manda(ref e.e, ref o) }; }, None => {}, }

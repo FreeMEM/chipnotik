@@ -1,7 +1,7 @@
 // chipnotik-video: los vídeos que Chipnotik enseña dentro de su ventana, los de las demos de la web y los de la carpeta de la
 // música, con WebKitGTK. Lo lanza él con esa carpeta y una memoria compartida en el descriptor 3, donde se deja cada cuadro: aquí
 // no se abre ninguna ventana. Las órdenes llegan por la entrada, una por línea: "ve DIRECCION", "abre FICHERO", "para", "sigue",
-// "salta SEGUNDOS", "volumen TANTO", "cabe ANCHO ALTO", "raton X Y", "pulsa X Y", "suelta X Y", "fuera" y "encoge". Lo que pasa
+// "salta SEGUNDOS", "volumen TANTO", "mandos 1" o "mandos 0", "cabe ANCHO ALTO", "raton X Y", "pulsa X Y", "suelta X Y", "fuera" y "encoge". Lo que pasa
 // en la página lo dice su título, y se copia a la salida. Al cerrarse la entrada, acaba. No guarda nada en el disco, corre en la
 // caja de arena de WebKit, que de los ficheros solo ve esa carpeta y sin poder escribir, no deja bajar nada ni da permisos, y la
 // página principal solo puede ser del sitio que se le ha dicho.
@@ -21,6 +21,8 @@
 static GtkWidget *ventana;
 static WebKitWebView *vista;
 static double volumen = 100;
+// Los del vídeo solo hacen falta a pantalla completa, donde no se ven los de Chipnotik.
+static gboolean mandos;
 static gboolean nuevo;
 static char *sitio;
 static char *raiz;
@@ -106,7 +108,7 @@ static void titulo(GObject *o, GParamSpec *p, gpointer nada) {
     if (!t || !*t) return;
     gboolean cuenta = g_str_has_prefix(t, "va ") || !strcmp(t, "fin") || !strcmp(t, "fallo");
     if (!cuenta) return;
-    if (nuevo) { nuevo = FALSE; pide("volumen", volumen); }
+    if (nuevo) { nuevo = FALSE; pide("volumen", volumen); pide("mandos", mandos); }
     di(t);
 }
 
@@ -145,14 +147,16 @@ static gboolean abre(const char *ruta) {
     g_autofree char *h = g_strconcat(
         "<!doctype html><meta charset=utf-8><meta http-equiv=Content-Security-Policy content=\"default-src 'none'; media-src file:; style-src 'unsafe-inline'; script-src 'unsafe-inline'\">"
         "<title>", en, "</title><style>html,body{margin:0;height:100%;background:#000}video{width:100%;height:100%;object-fit:contain;display:block}</style>"
-        "<video autoplay controls src=\"", eu, "\"></video><script>"
+        "<video autoplay src=\"", eu, "\"></video><script>"
         "const v=document.querySelector('video');let fin=0;"
         "const di=()=>{if(!fin)document.title=`va ${v.currentTime.toFixed(1)} ${(isFinite(v.duration)?v.duration:0).toFixed(1)} ${v.paused?2:v.readyState<3?3:1}`};"
         "for(const q of ['timeupdate','playing','pause','waiting','durationchange','seeked'])v.addEventListener(q,di);"
         "v.onended=()=>{if(!fin){fin=1;document.title='fin'}};v.onerror=()=>{if(!fin){fin=1;v.pause();document.title='fallo'}};"
         // Un fichero que solo trae sonido, o un vídeo que no se sabe abrir, se quedaría en negro.
         "v.onloadedmetadata=()=>{if(!v.videoWidth)v.onerror()};"
-        "window.orden=(q,n)=>{if(q==='para')v.pause();if(q==='sigue')v.play();if(q==='ve')v.currentTime=n;if(q==='volumen')v.volume=Math.min(1,Math.max(0,n/100))};"
+        "window.orden=(q,n)=>{if(q==='para')v.pause();if(q==='sigue')v.play();if(q==='ve')v.currentTime=n;if(q==='volumen')v.volume=Math.min(1,Math.max(0,n/100));if(q==='mandos')v.controls=!!n};"
+        // Con sus mandos puestos, el ratón ya hace esto él solo.
+        "v.onclick=()=>{if(!v.controls)v.paused?v.play():v.pause()};v.ondblclick=()=>{if(!v.controls)v.requestFullscreen()};"
         "</script>", NULL);
     // Dada como texto (load_html), WebKit no sabe leer el vídeo a trozos y no abre los MP4 que llevan el índice al final. Tiene que ser
     // un fichero: se deja en la carpeta de memoria de la persona y se borra en cuanto se ha leído.
@@ -210,6 +214,7 @@ static void lee(GObject *de, GAsyncResult *r, gpointer nada) {
     } else if (!strcmp(l, "para") || !strcmp(l, "sigue")) pide(l, 0);
     else if (g_str_has_prefix(l, "salta ")) pide("ve", g_ascii_strtod(l + 6, NULL));
     else if (g_str_has_prefix(l, "volumen ")) { volumen = g_ascii_strtod(l + 8, NULL); pide("volumen", volumen); }
+    else if (g_str_has_prefix(l, "mandos ")) { mandos = l[7] == '1'; pide("mandos", mandos); }
     else if (g_str_has_prefix(l, "cabe ")) {
         int an, al;
         if (sscanf(l + 5, "%d %d", &an, &al) == 2) gtk_widget_set_size_request(GTK_WIDGET(vista), CLAMP(an, 64, ESCENA_MAX_ANCHO), CLAMP(al, 36, ESCENA_MAX_ALTO));
