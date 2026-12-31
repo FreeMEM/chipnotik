@@ -251,6 +251,15 @@ fn mueve_env(s: mut Sid, i: U64, base: U64) {
     if s.env[i] == 0 { s.parada[i] = 1; }
 }
 
+/// Tras avanzar en silencio desde el ciclo `antes`, apunta como hechos los instantes que han pasado.
+pub fn cuenta(s: mut Sid, antes: U64) { s.n += (s.t.to_f64() / s.paso).to_i64() - (antes.to_f64() / s.paso).to_i64(); }
+
+/// Deja pasar `n` instantes ya hechos, sin oírlos. Los que sobren se quedan callados.
+pub fn tira(s: mut Sid, n: U64) requires s.n >= n "no hay tantos hechos" {
+    s.n -= n;
+    for i in 0..(if s.n > s.sale.len() { s.sale.len() } else { s.n }) { s.sale[i] = 0.0; }
+}
+
 /// Avanza hasta el ciclo `hasta` y deja en `sale` los instantes que vayan saliendo.
 pub fn avanza(s: mut Sid, hasta: U64) {
     if s.sordo {

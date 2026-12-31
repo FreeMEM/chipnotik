@@ -3203,6 +3203,9 @@ pub fn salta(c: mut Cancion, n: U64) -> Bool effects { alloc } {
     if c.con_ps2.len() > 0 { psfdos.salta(mut c.con_ps2[0], n); return true; }
     if c.con_n64.len() > 0 { usf.salta(mut c.con_n64[0], n); return true; }
     if c.con_pxtone.len() > 0 { pxtone.salta(mut c.con_pxtone[0], n); return true; }
+    if c.con_mus.len() > 0 { sidplayer.salta(mut c.con_mus[0], n); return true; }
+    if c.con_goat.len() > 0 { goat.salta(mut c.con_goat[0], n); return true; }
+    if c.con_cyber.len() > 0 { cybertracker.salta(mut c.con_cyber[0], n); return true; }
     if c.con_c64.len() == 0 { return false; }
     c64.salta(mut c.con_c64[0], n);
     true

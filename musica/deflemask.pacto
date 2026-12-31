@@ -296,7 +296,7 @@ pub fn monta(s: List[U8], salida: U32) -> Option[Dmf] effects { alloc } {
     let ver: U32 = bytes.u8(ref s, 16);
     let sistema: U32 = bytes.u8(ref s, 17);
     let n = canales_de(sistema);
-    if n == 0 or ver < 17 or ver > 40 { return None; }
+    if n == 0 or ver < 16 or ver > 40 { return None; }
     let mut l = Lector { p: 18 };
     let _t = palabra(ref s, mut l);
     let _a = palabra(ref s, mut l);
