@@ -68,8 +68,9 @@ pone solo puede leer esa carpeta.
 pulsarla, con los ficheros que necesite, y se queda en `de la web`, dentro de tu carpeta: la próxima vez suena sin conexión. Los
 vídeos de las demos se ven dentro de Chipnotik si está instalado `webkit2gtk-4.1`; si no, en el navegador.
 
-Solo habla con la web de Chipnotik, con Modland, de donde se bajan las canciones, y con YouTube al ver un vídeo. No envía nada
-tuyo ni pide cuenta.
+Solo habla con la [web de Chipnotik](https://chipnotik.freemem.space), con Modland, de donde se bajan las canciones, y con YouTube al
+ver un vídeo. Cuando llevas medio minuto escuchando una canción o una demo de la web, le dice cuál es, para contar sus escuchas. De la
+música de tu carpeta no cuenta nada, y no hace falta cuenta.
 
 También obedece a las teclas multimedia del escritorio.
 

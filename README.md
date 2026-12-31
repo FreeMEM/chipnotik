@@ -68,8 +68,9 @@ Videos in your folder (MP4, WebM, MKV, AVI, MOV, OGV and MPEG) show up in the li
 pick it, with the files it needs, and stays in `de la web` inside your folder, so next time it plays offline. Demo videos play
 inside Chipnotik if `webkit2gtk-4.1` is installed; otherwise, in your browser.
 
-It only talks to the Chipnotik site, to Modland, where the tunes come from, and to YouTube when you watch a video. It sends nothing
-of yours and needs no account.
+It only talks to the [Chipnotik site](https://chipnotik.freemem.space), to Modland, where the tunes come from, and to YouTube when
+you watch a video. When you have listened to a tune or a demo from the web for half a minute it tells the site which one, to count its
+plays. It says nothing about the music in your folder, and needs no account.
 
 It also answers to the media keys of your desktop.
 
