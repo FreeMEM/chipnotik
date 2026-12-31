@@ -1,0 +1,35 @@
+module pruebas.pxtone level 1
+
+use musica.fichero
+use musica.pxtone
+
+// Toca quince segundos de cada canción de Piston Collage de "lista" y dice cuántos canales tiene, lo que dura, la fuerza de cada segundo y
+// lo que toca cada canal al final.
+fn main(c: Key[Console], leer: Key[FsRead]) -> Result[(), Text] effects { console.print, alloc, fs.read } {
+    let lista = match leer.read_bytes("lista") { Ok(t) => t.utf8().unwrap_or(""), Err(e) => { return Err(e.to_text()); }, };
+    for ruta in lista.split("\n") {
+        if ruta == "" { continue; }
+        c.print("== " + ruta);
+        let d = match fichero.lee(ref leer, ref ruta) { Ok(b) => b, Err(e) => { c.print("no se lee: " + e.to_text()); continue; }, };
+        match pxtone.monta(ref d, 48000) {
+            None => c.print("   no arranca"),
+            Some(x) => {
+                let mut q = x;
+                c.print("   canales " + pxtone.canales(ref q).to_text() + ", sonidos " + q.timbres.len().to_text() + ", sucesos " + q.sucesos.len().to_text() + ", ecos " + q.ecos.len().to_text() + ", dura " + (pxtone.dura(ref q) / 48000).to_text() + " s, vuelve a los " + (q.vuelve / 48000).to_text());
+                let mut s: List[F32] = [];
+                for _i in 0..96000 { s.push(0.0); }
+                let mut t = "  ";
+                for _g in 0..15 {
+                    for i in 0..s.len() { s[i] = 0.0; }
+                    pxtone.rellena(mut q, mut s, 48000);
+                    let mut e = 0.0;
+                    for v in s { e += (v * v).to_f64(); }
+                    let n: I64 = (e / 96000.0).sqrt().to_i64();
+                    t = t + " " + n.to_text();
+                }
+                c.print(t);
+            },
+        }
+    }
+    Ok(())
+}
