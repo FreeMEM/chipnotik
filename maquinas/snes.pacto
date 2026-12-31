@@ -37,6 +37,13 @@ pub type Snes {
     /// Los indicadores: signo en el bit 7 de `n`, cero si `z` es 0, y los demás 0 o 1. `pag` es 0 o 256.
     n: U32, z: U32, c: U32, v: U32, h: U32, pag: U32, rompe: U32, deja: U32,
     parado: Bool,
+    /// Si lleva puesto el programa de arranque de la consola, por dónde va de él (0 si ya acabó) y el sitio donde guarda lo que le mandan.
+    con_rom: Bool,
+    arranque: U32,
+    destino: U32,
+    /// Una copia de un sitio a otro que ya ha leído y aún no ha escrito: el valor más uno, y dónde va.
+    a_medias: U32,
+    medias_en: U32,
     /// Ciclos gastados, y hasta dónde ha sonado el S-DSP.
     t: U64,
     sonado: U64,
@@ -106,7 +113,7 @@ pub fn nueva() -> Snes effects { alloc } {
     // La división tarda doce: el signo que va detrás del nueve en su sitio.
     for b in "28453436265454682845455655652246284534362654545428454556556522382845343626445466284545565545224328453436264454552845455655552236284534362654524528454556555522<5384534362644524428454556555522343845454725645249284556674555226328453436245343432845455634542243".bytes() { ciclos.push(b - 48); }
     Snes {
-        ram: ram, a: 0, x: 0, y: 0, sp: 255, pc: 0, n: 0, z: 1, c: 0, v: 0, h: 0, pag: 0, rompe: 0, deja: 0, parado: false, t: 0, sonado: 0, ciclos: ciclos, puertas: [0, 0, 0, 0],
+        ram: ram, a: 0, x: 0, y: 0, sp: 255, pc: 0, n: 0, z: 1, c: 0, v: 0, h: 0, pag: 0, rompe: 0, deja: 0, parado: false, con_rom: false, arranque: 0, destino: 0, a_medias: 0, medias_en: 0, t: 0, sonado: 0, ciclos: ciclos, puertas: [0, 0, 0, 0],
         anda: [false, false, false], tope: [256, 256, 256], cuenta: [0, 0, 0], vueltas: [0, 0, 0], al_dia: [0, 0, 0],
         r: r, elegido: 0, pulsa: 0, voces: voces, curva: gauss(), ritmo: 0, par: false, ruido: 16384, eco: 0, eco_largo: 0,
         pasado: pasado, pasa: 0, izq: 0, der: 0, ve: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
@@ -261,6 +268,21 @@ fn salta(s: mut Snes, si: Bool) {
 fn llama(s: mut Snes, a: U32) { let p = s.pc; mete(mut s, p >> 8); mete(mut s, p & 255); s.pc = a; }
 
 fn paso(s: mut Snes) {
+    if s.con_rom {
+        if s.arranque == 0 and s.pc >= 65472 and s.ram[241] & 128 != 0 { s.arranque = 1; s.sp = 239; s.ram[244] = 170; s.ram[245] = 187; }
+        if s.arranque > 0 { arranca(mut s); return (); }
+        // Copiar de un sitio a otro lee en el tercer ciclo y escribe en el quinto. Star Ocean avisa de que ha recibido tres bytes y luego
+        // los lee: si el último se leyera al acabar la orden, la consola ya habría puesto el siguiente encima.
+        if s.a_medias > 0 { let v = s.a_medias - 1; let en = s.medias_en; s.a_medias = 0; s.t += 2; escribe(mut s, en, v); return (); }
+        if s.ram[s.pc & 65535] == 250 {
+            s.pc = (s.pc + 1) & 65535;
+            let de = directa(mut s, 0);
+            s.a_medias = lee(mut s, de) + 1;
+            s.medias_en = directa(mut s, 0);
+            s.t += 3;
+            return ();
+        }
+    }
     let op = coge(mut s);
     s.t += s.ciclos[op];
     let bajo = op & 15;
@@ -736,10 +758,72 @@ fn apunta(s: mut Snes, a: U32, v: I32) {
     s.ram[(a + 1) & 65535] = u >> 8;
 }
 
+/// Una recién encendida, que espera a que la consola le mande su programa.
+pub fn con_arranque() -> Snes effects { alloc } {
+    let mut s = nueva();
+    s.con_rom = true;
+    s.pc = 65472;
+    s.ram[241] = 128;
+    s.r[108] = 224;
+    s
+}
+
+/// Lo que hace el arranque: la consola le dice un sitio y le va mandando bytes numerados, que él repite para decir que han llegado; un
+/// número que se adelanta abre otro trozo, y un cero en la segunda puerta le manda empezar lo recibido.
+/// Entre ver un número y leer su byte pasa un paso, como en la máquina: la consola escribe primero uno y luego el otro.
+fn arranca(s: mut Snes) {
+    s.t += 6;
+    let toca = s.puertas[0];
+    if s.arranque == 1 { if toca == 204 { s.arranque = 2; } return (); }
+    if s.arranque == 2 {
+        s.destino = s.puertas[2] | (s.puertas[3] << 8);
+        s.ram[0] = s.puertas[2];
+        s.ram[1] = s.puertas[3];
+        s.ram[244] = toca;
+        s.y = s.puertas[1];
+        if s.puertas[1] != 0 { s.arranque = 3; return (); }
+        s.arranque = 0;
+        s.pc = s.destino;
+        s.a = 0;
+        s.x = 0;
+        nz(mut s, 0);
+        return ();
+    }
+    if s.arranque == 3 { if toca == 0 { s.arranque = 4; s.y = 0; } return (); }
+    if s.arranque == 4 {
+        if toca == s.y { s.arranque = 5; } else { if (s.y + 256 - toca) & 128 != 0 { s.arranque = 2; } }
+        return ();
+    }
+    let v = s.puertas[1];
+    let en = s.destino + s.y;
+    s.ram[244] = s.y;
+    escribe(mut s, en, v);
+    s.y = (s.y + 1) & 255;
+    if s.y == 0 { s.destino = (s.destino + 256) & 65535; }
+    s.arranque = 4;
+}
+
+/// Adelanta el procesador del sonido hasta `van` ciclos (32 como mucho) dentro del instante de ahora.
+pub fn anda(s: mut Snes, van: U64) {
+    let meta = s.sonado + (if van > 32 { 32 } else { van });
+    while cabe(ref s, meta) { paso(mut s); }
+}
+
+/// ¿Acaba antes de esa hora la orden que toca? Las puertas se leen y se escriben al final de cada orden: si se hiciera entera al
+/// empezar, vería lo que la consola aún no ha acabado de escribir.
+fn cabe(s: ref Snes, meta: U64) -> Bool {
+    if s.parado { return false; }
+    if s.arranque > 0 { return s.t + 6 <= meta; }
+    if s.a_medias > 0 { return s.t + 2 <= meta; }
+    let op: U64 = s.ram[s.pc & 65535];
+    let tarda: U64 = if op == 250 { 3 } else { s.ciclos[op] };
+    s.t + tarda <= meta
+}
+
 /// Anda un instante del S-DSP entero (32 ciclos) y deja lo que suena en `izq` y `der`.
 pub fn corre(s: mut Snes) {
     let meta = s.sonado + 32;
-    while s.t < meta and not s.parado { paso(mut s); }
+    if s.con_rom { while cabe(ref s, meta) { paso(mut s); } } else { while s.t < meta and not s.parado { paso(mut s); } }
     if s.parado { s.t = meta; }
     instante(mut s);
     s.sonado = meta;
