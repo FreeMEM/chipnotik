@@ -1,0 +1,64 @@
+module pruebas.afina_defle level 1
+
+use comun.mates
+use musica.deflemask
+
+// Comprueba que cada canal de una canción de DefleMask suena en la nota que tiene escrita, y a qué volumen sale el conjunto. Lee de dos en
+// dos líneas el fichero, dentro de --root, y dónde dejar los primeros segundos ("" si no hace falta), hasta una línea vacía.
+
+fn main(c: Key[Console], disco: Key[FsRead], guarda: Key[FsWrite]) -> Result[(), Text] effects { alloc, fs.read, fs.write, console.print, console.read } {
+    let mut nombre = c.read_line().unwrap_or("");
+    while not nombre.is_empty() {
+        let sitio = c.read_line().unwrap_or("");
+        match disco.read_bytes(nombre) {
+            Err(_) => { c.print("no se lee " + nombre); },
+            Ok(d) => {
+                let s = deflemask.abre(ref d);
+                let f = deflemask.ficha(ref s);
+                match deflemask.monta(s, 48000) {
+                    None => { c.print("no se monta " + nombre); },
+                    Some(m) => {
+                        let mut x = m;
+                        let n = deflemask.canales(ref x);
+                        // De cada canal: pulsos que suena, pulsos con nota y centésimas de semitono que se aparta.
+                        let mut suena: List[U64] = [];
+                        let mut cuenta: List[U64] = [];
+                        let mut aparta: List[F64] = [];
+                        for _i in 0..n { suena.push(0); cuenta.push(0); aparta.push(0.0); }
+                        let mut pico: F32 = 0.0;
+                        let mut suma: F64 = 0.0;
+                        let mut wav: List[U8] = [];
+                        let mut trozo: List[F32] = [];
+                        for _i in 0..1600 { trozo.push(0.0); }
+                        for _t in 0..3600 {
+                            for i in 0..1600 { trozo[i] = 0.0; }
+                            deflemask.rellena(mut x, mut trozo, 800);
+                            for v in trozo {
+                                let a = if v < 0.0 { 0.0 - v } else { v };
+                                if a > pico { pico = a; }
+                                suma += v.to_f64() * v.to_f64();
+                                if not sitio.is_empty() { let w: I64 = (if v > 32767.0 { 32767.0 } else { if v < -32768.0 { -32768.0 } else { v } }).to_i64(); let u: U64 = (w + 65536) & 65535; wav.push(u & 255); wav.push(u >> 8); }
+                            }
+                            for i in 0..n {
+                                let o = deflemask.escucha(ref x, i);
+                                if o.vol > 0 { suena[i] += 1; }
+                                if o.vol > 0 and o.hz > 20.0 and x.voces[i].abierta and x.voces[i].arp == 0 and x.voces[i].vib_hondo == 0 and x.voces[i].sube == 0 and x.voces[i].meta < 0 and (not x.voces[i].lleva[1] or x.voces[i].da[1] == 12) {
+                                    let quiere = (x.voces[i].nota + deflemask.salto(x.voces[i].clase) - 57).to_f64();
+                                    let da = mates.log2(o.hz / 440.0) * 12.0;
+                                    cuenta[i] += 1;
+                                    aparta[i] += (da - quiere) * 100.0;
+                                }
+                            }
+                        }
+                        let mut t = f.maquina + " | " + nombre + " | pico " + pico.to_i64().to_text() + " media " + (suma / 5760000.0).sqrt().to_i64().to_text() + " |";
+                        for i in 0..n { t = t + " " + (suena[i] / 36).to_text() + "%" + (if cuenta[i] > 0 { ":" + (aparta[i] / cuenta[i].to_f64()).to_i64().to_text() } else { "" }); }
+                        c.print(t);
+                        if not sitio.is_empty() { match guarda.write_bytes(sitio, wav) { Ok(_) => {}, Err(_) => { c.print("no se guarda"); }, } }
+                    },
+                }
+            },
+        }
+        nombre = c.read_line().unwrap_or("");
+    }
+    Ok(())
+}

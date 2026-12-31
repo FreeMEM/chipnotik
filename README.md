@@ -82,6 +82,7 @@ It also answers to the media keys of your desktop.
 - **Spectrum, CPC and SAM Coupé:** AY, VTX, PT1 to PT3, STC, ASC, SQT, Beepola, TurboFM, Starkos, Arkos Tracker 2 and 3.
 - **Atari:** SNDH, SC68, YMST (Atari ST tunes prepared for MYST on the Amiga), YM, MusicMon 2, SidSound Designer, Magic Synth, SAP.
 - **Consoles:** NES (NSF and FamiTracker modules, also with the VRC6, VRC7, MMC5, Namco 163, Sunsoft 5B and disk system chips), Super Nintendo (SPC), Game Boy (GBS), Game Boy Advance (GSF), Nintendo DS (2SF, those that use Nintendo's own music driver), PC Engine (HES), PlayStation (PSF), Mega Drive (VGM, VGZ and GYM), Master System, Game Gear and ColecoVision (SGC, VGM and VGZ).
+- **Several at once:** DefleMask, for Mega Drive, Master System, Game Boy, PC Engine, NES, Commodore 64 and arcade boards with the YM2151 (not the Neo Geo ones).
 - **Arcade:** Capcom boards with the QSound chip (QSF).
 - **MSX and Japanese computers:** KSS, MGSDRV, MPK, MoonBlaster, MuSICA, FAC SoundTracker, MDX, S98, PMD, FMP, EUP.
 - **PC:** S3M, XM, IT, STM, MTM, 669, FAR, ULT, D00, RAD, Loudness ("Tyrian"), RIX (the Softstar games), ROL (AdLib Visual Composer), LucasArts AdLib (Monkey Island, Indiana Jones, Day of the Tentacle), AdLib Tracker 2 (OPL3), Sierra's SCI adventures (King's Quest, Laura Bow; the songs need the game's `patch.003`), KSM ("Ken's Labyrinth"), BAM, MK-Jamz, AMusic, Surprise! AdLib Tracker, Mlat, Digital FM and Master Tracker, IMF (the Id Software and Apogee games), DRO captures from DOSBox, HSC, CMF and more, and MIDI with FluidSynth.
