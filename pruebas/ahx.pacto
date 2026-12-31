@@ -1,0 +1,39 @@
+module pruebas.ahx level 1
+
+use musica.ahx
+use musica.fichero
+
+// De cada canción de AHX o HivelyTracker de "lista": lo que dura, lo fuerte que suena y una huella de sus primeros 40 segundos,
+// para saber si un cambio la deja como estaba.
+fn main(c: Key[Console], leer: Key[FsRead]) -> Result[(), Text] effects { console.print, alloc, fs.read } {
+    let lista = match leer.read_bytes("lista") { Ok(t) => t.utf8().unwrap_or(""), Err(e) => { return Err(e.to_text()); }, };
+    for ruta in lista.split("\n") {
+        if ruta == "" { continue; }
+        match fichero.lee(ref leer, ref ruta) {
+            Err(e) => { c.print("no\t" + ruta + "\t" + e); },
+            Ok(d) => {
+                if not ahx.es(ref d) { c.print("no\t" + ruta + "\tno la conoce"); continue; }
+                for cual in 0..ahx.canciones(ref d) {
+                    let mut a = ahx.monta(ref d, cual, 48000);
+                    let mut huella: U64 = 1469598103934665603;
+                    let mut pico: F32 = 0.0;
+                    for v in 0..40 {
+                        let _v = v;
+                        let mut s: List[F32] = [];
+                        for i in 0..96000 { let _i = i; s.push(0.0); }
+                        ahx.rellena(mut a, mut s, 48000);
+                        for x in s {
+                            let y: I64 = (x * 16.0).to_i64();
+                            huella = (huella ^ (y + 1000000000)) *% 1099511628211;
+                            if x > pico { pico = x; }
+                        }
+                    }
+                    let mut b = ahx.monta(ref d, cual, 48000);
+                    let n = ahx.dura(mut b, 48000 * 1200);
+                    c.print("si\t" + ruta + "\t" + cual.to_text() + "\t" + (n / 48000).to_text() + "\t" + pico.to_i64().to_text() + "\t" + huella.to_text());
+                }
+            },
+        }
+    }
+    Ok(())
+}

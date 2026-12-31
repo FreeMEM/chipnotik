@@ -1,0 +1,61 @@
+module pruebas.rompe_ahx level 1
+
+use musica.ahx
+
+// Estropea y corta las canciones de AHX y HivelyTracker de "lista", y hace otras al azar: ninguna debe parar el programa.
+fn otro(z: U64) -> U64 { (z *% 6364136223846793005) +% 1442695040888963407 }
+
+fn toca(d: ref List[U8], cual: U64) -> U64 effects { alloc } {
+    if not ahx.es(ref d) { return 0; }
+    let hay = ahx.canciones(ref d);
+    let mut m = ahx.monta(ref d, cual % hay, 48000);
+    let mut sale: List[F32] = [];
+    for _i in 0..19200 { sale.push(0.0); }
+    for _t in 0..50 { ahx.rellena(mut m, mut sale, 9600); }
+    let _n = ahx.dura(mut m, 48000 * 60);
+    1
+}
+
+fn main(c: Key[Console], leer: Key[FsRead]) -> Result[(), Text] effects { par, console.print, alloc, fs.read } {
+    let lista = match leer.read_bytes("lista") { Ok(t) => t.utf8().unwrap_or(""), Err(e) => { return Err(e.to_text()); }, };
+    let mut van: U64 = 0;
+    for ruta in lista.split("\n") {
+        if ruta == "" { continue; }
+        let d = match leer.read_bytes(ruta.copy()) { Ok(b) => b, Err(_) => { continue; }, };
+        let mut bien: List[U64] = [];
+        for _i in 0..60 { bien.push(0); }
+        par for i in 0..60 with mut bien {
+            let cual: U64 = i;
+            let mut z: U64 = (cual + 7) *% 88172645463325252;
+            let mut x: List[U8] = [];
+            // Uno de cada cinco, cortado por cualquier sitio.
+            z = otro(z);
+            let fin = if i % 5 == 4 { 16 + (z >> 33) % d.len() } else { d.len() };
+            for k in 0..d.len() { if k < fin { x.push(d[k]); } }
+            let cuantos: U64 = 1 << (i % 10);
+            for _k in 0..cuantos {
+                z = otro(z);
+                let donde = 4 + (z >> 33) % (if i % 3 == 0 { 60 } else { x.len() - 4 });
+                z = otro(z);
+                if donde < x.len() { x[donde] = (z >> 40) & 255; }
+            }
+            bien[i] = toca(ref x, i);
+        }
+        for b in bien { van += b; }
+    }
+    let mut azar: List[U64] = [];
+    for _i in 0..512 { azar.push(0); }
+    par for i in 0..512 with mut azar {
+        let cual: U64 = i;
+        let mut z: U64 = (cual + 1) *% 88172645463325252;
+        let mut x: List[U8] = [];
+        for _k in 0..20000 { z = otro(z); x.push((z >> 40) & 255); }
+        let marca: List[U8] = if i % 2 == 0 { [72, 86, 76, 1] } else { [84, 72, 88, 1] };
+        for k in 0..4 { x[k] = marca[k]; }
+        x[8] = x[8] & 51;
+        azar[i] = toca(ref x, i);
+    }
+    for b in azar { van += b; }
+    c.print(van.to_text() + " tocadas sin pararse");
+    Ok(())
+}

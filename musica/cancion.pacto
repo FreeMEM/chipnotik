@@ -2170,7 +2170,7 @@ fn abre_ahx(d: ref List[U8], cual: U64, salida: U32) -> Cancion effects { alloc 
     let hay = ahx.canciones(ref d);
     let elegida = if cual < hay { cual } else { 0 };
     let a = ahx.monta(ref d, elegida, salida);
-    let mut c = vacia("AHX", a.titulo.copy());
+    let mut c = vacia(if a.hvl { "HivelyTracker" } else { "AHX" }, a.titulo.copy());
     c.fuerza = 0.22;
     c.nota = a.nota.copy();
     c.canciones = hay;
@@ -2689,8 +2689,9 @@ pub fn canales(c: ref Cancion) -> U64 {
     if c.con_defle.len() > 0 { return deflemask.canales(ref c.con_defle[0]); }
     if c.con_furnace.len() > 0 { return furnace.canales(ref c.con_furnace[0]); }
     if c.con_kss.len() > 0 { return if c.con_kss[0].pac.len() + c.con_kss[0].audio.len() > 0 { 12 } else { 8 }; }
-    if c.con_juego.len() > 0 or c.con_ahx.len() > 0 or c.con_fc.len() > 0 or c.con_bp.len() > 0 or c.con_puma.len() > 0 or c.con_jam.len() > 0 or c.con_sid2.len() > 0 or c.con_sonix.len() > 0 or c.con_sjs.len() > 0 or c.con_zound.len() > 0 or c.con_escultura.len() > 0 or c.con_verswyvelen.len() > 0 or c.con_shields.len() > 0 or c.con_fashion.len() > 0 or c.con_ems.len() > 0 or c.con_speedy.len() > 0 or c.con_gluemon.len() > 0 or c.con_dream.len() > 0 or c.con_robotham.len() > 0 or c.con_aprosys.len() > 0 or c.con_page.len() > 0 or c.con_digisonix.len() > 0 or c.con_enlight.len() > 0 or c.con_synthpack.len() > 0 or c.con_maximo.len() > 0 or c.con_lowe.len() > 0 or c.con_pap.len() > 0 or c.con_info.len() > 0 or c.con_quadra.len() > 0 or c.con_dss.len() > 0 { return 4; }
-    if c.con_juego.len() > 0 or c.con_ahx.len() > 0 or c.con_fc.len() > 0 or c.con_bp.len() > 0 or c.con_puma.len() > 0 or c.con_jam.len() > 0 or c.con_sid2.len() > 0 or c.con_sonix.len() > 0 or c.con_sjs.len() > 0 or c.con_zound.len() > 0 or c.con_escultura.len() > 0 or c.con_verswyvelen.len() > 0 or c.con_shields.len() > 0 or c.con_fashion.len() > 0 or c.con_ems.len() > 0 or c.con_speedy.len() > 0 or c.con_gluemon.len() > 0 or c.con_dream.len() > 0 or c.con_robotham.len() > 0 or c.con_aprosys.len() > 0 or c.con_page.len() > 0 or c.con_digisonix.len() > 0 or c.con_silmarils.len() > 0 or c.con_enlight.len() > 0 or c.con_synthpack.len() > 0 or c.con_maximo.len() > 0 or c.con_lowe.len() > 0 or c.con_pap.len() > 0 or c.con_lori.len() > 0 or c.con_fpl.len() > 0 or c.con_med.len() > 0 or c.con_amc.len() > 0 or c.con_quadra.len() > 0 or c.con_dss.len() > 0 { return 4; }
+    if c.con_ahx.len() > 0 { return c.con_ahx[0].voces.len(); }
+    if c.con_juego.len() > 0 or c.con_fc.len() > 0 or c.con_bp.len() > 0 or c.con_puma.len() > 0 or c.con_jam.len() > 0 or c.con_sid2.len() > 0 or c.con_sonix.len() > 0 or c.con_sjs.len() > 0 or c.con_zound.len() > 0 or c.con_escultura.len() > 0 or c.con_verswyvelen.len() > 0 or c.con_shields.len() > 0 or c.con_fashion.len() > 0 or c.con_ems.len() > 0 or c.con_speedy.len() > 0 or c.con_gluemon.len() > 0 or c.con_dream.len() > 0 or c.con_robotham.len() > 0 or c.con_aprosys.len() > 0 or c.con_page.len() > 0 or c.con_digisonix.len() > 0 or c.con_enlight.len() > 0 or c.con_synthpack.len() > 0 or c.con_maximo.len() > 0 or c.con_lowe.len() > 0 or c.con_pap.len() > 0 or c.con_info.len() > 0 or c.con_quadra.len() > 0 or c.con_dss.len() > 0 { return 4; }
+    if c.con_juego.len() > 0 or c.con_fc.len() > 0 or c.con_bp.len() > 0 or c.con_puma.len() > 0 or c.con_jam.len() > 0 or c.con_sid2.len() > 0 or c.con_sonix.len() > 0 or c.con_sjs.len() > 0 or c.con_zound.len() > 0 or c.con_escultura.len() > 0 or c.con_verswyvelen.len() > 0 or c.con_shields.len() > 0 or c.con_fashion.len() > 0 or c.con_ems.len() > 0 or c.con_speedy.len() > 0 or c.con_gluemon.len() > 0 or c.con_dream.len() > 0 or c.con_robotham.len() > 0 or c.con_aprosys.len() > 0 or c.con_page.len() > 0 or c.con_digisonix.len() > 0 or c.con_silmarils.len() > 0 or c.con_enlight.len() > 0 or c.con_synthpack.len() > 0 or c.con_maximo.len() > 0 or c.con_lowe.len() > 0 or c.con_pap.len() > 0 or c.con_lori.len() > 0 or c.con_fpl.len() > 0 or c.con_med.len() > 0 or c.con_amc.len() > 0 or c.con_quadra.len() > 0 or c.con_dss.len() > 0 { return 4; }
     if c.con_beep.len() > 0 { return 2; }
     if c.con_ftm.len() > 0 { return 8; }
     if c.con_mug.len() > 0 { return c.con_mug[0].voces.len(); }
@@ -2865,7 +2866,7 @@ pub fn asoma(c: ref Cancion, sale: mut List[F32], donde: U64) effects { extern }
     for a in c.con_dss { for i in 0..4 { sale[donde + i] = a.voces[i].chip.ve; } }
     for a in c.con_fc { for i in 0..4 { sale[donde + i] = a.voces[i].chip.ve; } }
     for a in c.con_bp { for i in 0..4 { sale[donde + i] = a.voces[i].chip.ve; } }
-    for a in c.con_ahx { for i in 0..4 { sale[donde + i] = a.voces[i].ve; } }
+    for a in c.con_ahx { for i in 0..a.voces.len() { sale[donde + i] = a.voces[i].ve; } }
     for a in c.con_adlib { for i in 0..cuantos { let v = if a.con_a2m.len() > 0 { a2m.voz(ref a.con_a2m[0], i) } else { i }; if v < 18 { sale[donde + i] = a.chip.ve[v]; } } }
     for m in c.con_c64 { for i in 0..3 { sale[donde + i] = m.bus.sid.ve[i]; } }
     for p in c.con_midi { for i in 0..cuantos { sale[donde + i] = sinte.asoma(ref p.s, p.canales[i]) * 4.0; } }
@@ -3410,6 +3411,7 @@ pub fn escucha(c: ref Cancion, i: U64, salida: F64) -> Oida requires i < canales
     for m in c.con_zx { return if i < 3 { ay.escucha(ref m.ay, i, salida) } else { oida.nada() }; }
     for m in c.con_juego { for a in m.bus.amiga { return if i < 4 { paula.escucha(ref a.voces[i], salida) } else { oida.nada() }; } }
     for a in c.con_ahx {
+        if i >= a.voces.len() { return oida.nada(); }
         // Su nota más grave, el do de la primera octava, es el periodo 3424.
         let v = ref a.voces[i];
         let vol: I32 = if v.volumen > 0 { v.volumen } else { 0 };

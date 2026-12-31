@@ -48,7 +48,10 @@ fn color_de(formato: ref Text) -> U32 effects { alloc } {
     if "|PSID|RSID|Sidplayer|GoatTracker|CyberTracker|".contains(entre) { return 4286351103; }
     if formato == "MIDI" { return 4294955345; }
     if formato == "SAP" { return 4290809599; }
-    if "|MOD|AHX|FC|TFMX|SoundMon|JamCracker|Sonic Arranger|Digital Sound Studio|Delta Music 1|InStereo!|InStereo! 2.0|Art of Noise|SidMon II|Quadra Composer|Face The Music|Symphonie|Sound Control|Future Player|Infogrames|Dave Lowe|Jason Page|Richard Joseph|Pumatracker|Musicline Editor|Synthesis|SunTronic|Aegis Sonix|MaxTrax|".contains(entre) { return 4294937690; }
+    if "|MOD|AHX|HivelyTracker|FC|TFMX|SoundMon|JamCracker|Sonic Arranger|Digital Sound Studio|Delta Music 1|InStereo!|InStereo! 2.0|Art of Noise|SidMon II|Quadra Composer|Face The Music|Symphonie|Sound Control|Future Player|Infogrames|Dave Lowe|Jason Page|Richard Joseph|Pumatracker|Musicline Editor|Synthesis|SunTronic|Aegis Sonix|MaxTrax|Activision Pro|Anders Oland|Art and Magic|Ashley Hogg|Beathoven Synthesizer|Ben Daglish|Core Design|Darius Zendeh|David Whittaker|Delta Music 2|DeliTracker|Digital Sonix & Chrome|EMS|EMS 6|Fashion Tracker|Fred|Fred Gray|GlueMon|Graftgold|Janko Mrsic-Flogel|Jason Brooke|Jeroen Tel|Jochen Hippel|Jonathan Dunn|Kris Hatlelid|Loriciel|Magic Synth|Maniacs of Noise|Mark Cooksey|Martin Walker|Maximum Effect|Medley|Mike Davies|Music Assembler|Paul Robotham|Paul Shields|Peter Verswyvelen|Pierre Adane|Riff Raff|Rob Hubbard|Ron Klaren|SCUMM|Sean Connolly|Sean Conran|SidMon|Silmarils|Sound Images|Sound Master|SoundPlayer|Special FX|Speedy System|Steve Barrett|Synth Dream|Synth Pack|The Mark II|The Musical Enlightenment|Voodoo Supreme Synthesizer|Wally Beben|ZoundMonitor|".contains(entre) { return 4294937690; }
+    // El Atari ST va en verde y las consolas en rosa.
+    if "|SNDH|SC68|YMST|DoSound|MusicMon 2|Quartet|Jochen Hippel ST|Special FX ST|TFMX Atari|Synth Dream ST|STOS|".contains(entre) { return 4284470138; }
+    if "|NSF|FamiTracker|GBS|SPC|SNSF|GSF|2SF|USF|SGC|SSF|DSF|PSF|PSF2|HES|WSR|".contains(entre) { return 4294937269; }
     if formato == "XM" or formato == "IT" or formato == "S3M" { return 4284007582; }
     if "|AY|PT3|PT2|STP|SQT|FXM|GTR|FTC|Beepola|PSG-Tracker|Arkos Tracker|Starkos|".contains(entre) { return 4294929270; }
     4284927487
