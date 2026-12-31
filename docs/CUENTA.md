@@ -39,6 +39,11 @@ Todo es texto en UTF-8: una cosa por línea, y los datos separados por tabulador
 | `POST /api/escritorio/favorita/ID?pon=1` | La marca como favorita; con `pon=0`, la desmarca |
 | `POST /api/escritorio/lista`, con `titulo=…&cancion=ID` | Crea una lista con esa canción dentro. Contesta su código |
 | `POST /api/escritorio/lista/CÓDIGO/pon/ID` | La mete en esa lista. También `quita`, `sube` y `baja` |
+| `POST /api/escritorio/lista`, con `unica=1` además | Si ya tiene una con ese título, da su código y le añade la canción, en vez de crear otra |
+| `POST /api/escritorio/lista/CÓDIGO/nombre`, con `titulo=…` | Le cambia el nombre. Sin título, 422 |
+| `POST /api/escritorio/lista/CÓDIGO/orden`, con `orden=ID,ID,…` | Pone esas en ese orden, en los sitios que ya ocupaban; las que no se nombran no se mueven |
+| `POST /api/escritorio/lista/CÓDIGO/borra` | La borra |
+| `GET /api/escritorio/i/ID`, sin llave | La ficha de una canción: líneas `+`, nombre y valor, y al final `=pagina` y su dirección |
 | `POST /api/escritorio/sal` | Desconecta este programa |
 
 `mias` admite además `q` (buscar), `orden` (`titulo`, `autor`, `maquina`) y `formatos`, como `canciones`: con `formatos` solo salen las
@@ -46,5 +51,8 @@ que ese programa sabe tocar, y no salen los vídeos. El `ID` de una demo lleva u
 
 Las canciones se dan en siete columnas: número, título, autor, formato, máquina, juego y un `1` si es favorita. La séptima llega
 también en `canciones` y `demos` si se manda la llave.
+
+Para trabajar sin red, los cambios se apuntan y se mandan luego. Todos se pueden repetir sin que cambie nada, menos `sube` y `baja`:
+para eso está `orden`. Un 404 en una lista es que ya no existe.
 
 Un 401 quiere decir que la llave ya no vale, porque la han quitado desde el perfil: se borra, se dice y se vuelve al principio.
