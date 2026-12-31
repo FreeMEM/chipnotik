@@ -1,0 +1,30 @@
+module pruebas.huella level 1
+
+use musica.fichero
+use musica.tocador
+
+// Lee rutas de "lista" y dice la huella de los primeros quince segundos de cada una: si una pieza que comparten varios formatos
+// cambia, comparar las huellas de antes y de después dice si alguno suena distinto. De paso toca por el camino completo, con las ondas
+// y las notas, y ahí se ve si alguna se cae.
+fn main(c: Key[Console], leer: Key[FsRead]) -> Result[(), Text] effects { console.print, alloc, fs.read, extern, par } {
+    let lista = match leer.read_bytes("lista") { Ok(t) => t.utf8().unwrap_or(""), Err(e) => { return Err(e.to_text()); }, };
+    for ruta in lista.split("\n") {
+        if ruta == "" { continue; }
+        let d = match fichero.lee(ref leer, ref ruta) { Ok(b) => b, Err(_) => [], };
+        match tocador.nuevo(d.copy(), 0, 60, 48000) {
+            None => c.print("no\t" + ruta),
+            Some(y) => {
+                let mut t = y;
+                let mut h: U64 = 1469598103934665603;
+                let mut fuera: List[I16] = [];
+                for _i in 0..15 {
+                    fuera = [];
+                    tocador.toca(mut t, mut fuera, 48000);
+                    for x in fuera { let m: I64 = x; h = (h ^ (m & 65535)) *% 1099511628211; }
+                }
+                c.print(h.to_text() + "\t" + ruta);
+            },
+        }
+    }
+    Ok(())
+}

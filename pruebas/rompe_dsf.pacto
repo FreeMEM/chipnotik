@@ -1,0 +1,50 @@
+module pruebas.rompe_dsf level 1
+
+use musica.fichero
+use musica.psf
+use musica.dsf
+
+// Estropea la memoria de las canciones de Sega Dreamcast y comprueba que ninguna hace caer al reproductor: el programa se pierde, el chip
+// recibe números al azar y el procesador de efectos ejecuta cualquier cosa. Lee nombres de fichero (dentro de --root) hasta una línea vacía.
+fn main(c: Key[Console], disco: Key[FsRead]) -> Result[(), Text] effects { alloc, fs.read, console.print, console.read } {
+    let mut sale: List[F32] = [];
+    for _i in 0..8000 { sale.push(0.0); }
+    let mut azar: U64 = 20261231;
+    let mut nombre = c.read_line().unwrap_or("");
+    while not nombre.is_empty() {
+        match fichero.lee(ref disco, ref nombre) {
+            Err(e) => { c.print("no se lee " + nombre + ": " + e); },
+            Ok(d) => {
+                let mut suenan = 0;
+                for vuelta in 0..40 {
+                    // Una de cada cuatro veces se rompe el fichero; las demás, la memoria ya puesta.
+                    let mut roto = d.copy();
+                    if vuelta % 4 == 3 {
+                        for _i in 0..vuelta { azar = ((azar & 2147483647) * 1103515245 + 12345) % 1152921504606846976; let q = (azar >> 8) % roto.len(); roto[q] = azar >> 30 & 255; }
+                        if vuelta % 8 == 7 { let deja = (azar >> 9) % roto.len(); let mut corto: List[U8] = []; for i in 0..deja { let b = roto[i]; corto.push(b); } roto = corto; }
+                    }
+                    if psf.clase(ref roto) == 0 { continue; }
+                    match dsf.monta(ref roto, 32000) {
+                        None => {},
+                        Some(y) => {
+                            let mut m = y;
+                            dsf.rellena(mut m, mut sale, 4000);
+                            for _i in 0..vuelta * 40 {
+                                azar = ((azar & 2147483647) * 1103515245 + 12345) % 1152921504606846976;
+                                let tope: U64 = if vuelta % 3 == 0 { 65536 } else { 2097152 };
+                                m.g.dc[0].ram[(azar >> 8) % tope] = azar >> 30 & 255;
+                            }
+                            if vuelta % 2 == 1 { for i in 0..3840 { azar = ((azar & 2147483647) * 1103515245 + 12345) % 1152921504606846976; dsf.escribe(mut m, i * 4, azar >> 12 & 65535); } }
+                            for _i in 0..5 { dsf.rellena(mut m, mut sale, 4000); }
+                            for k in 0..65 { let _a = dsf.traza(ref m, k); let _b = dsf.escucha(ref m, k); }
+                            suenan += 1;
+                        },
+                    }
+                }
+                c.print("aguanta " + suenan.to_text() + " " + nombre);
+            },
+        }
+        nombre = c.read_line().unwrap_or("");
+    }
+    Ok(())
+}

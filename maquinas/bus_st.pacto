@@ -4,6 +4,8 @@ use maquinas.amiga
 use maquinas.amiga.{Amiga}
 use maquinas.ay
 use maquinas.ay.{Ay}
+use maquinas.scsp
+use maquinas.scsp.{Scsp}
 use maquinas.paula
 
 // Lo que rodea al procesador en un Atari ST: memoria, el chip de sonido YM2149, los cuatro relojes del MFP y el sonido por
@@ -40,6 +42,8 @@ pub type St {
     sordo: Bool,
     /// Si no está vacía, la máquina es un Amiga y no un ST: la misma memoria y el mismo procesador, con otros chips.
     amiga: List[Amiga],
+    /// Si no está vacía, es el lado del sonido de una Sega Saturn.
+    saturn: List[Scsp],
 }
 
 /// Los ciclos por segundo del procesador.
@@ -61,7 +65,7 @@ pub fn nuevo(salida: U32) -> St effects { alloc } {
     let dura = reloj() / (salida.to_f64() * 4.0);
     St {
         ram: ram, t: 0, ay: ay.nuevo(2005312.0, salida * 4, true, 0), elegido: 0, sale: sale, n: 0, corte: dura, dura: dura, mfp: mfp, es: es,
-        fin: [0.0, 0.0, 0.0, 0.0], cada: [0.0, 0.0, 0.0, 0.0], suceso: 1.0e18, dma: false, quedan: 0, dma_va: 0.0, dma_fin: 0.0, sordo: false, amiga: [],
+        fin: [0.0, 0.0, 0.0, 0.0], cada: [0.0, 0.0, 0.0, 0.0], suceso: 1.0e18, dma: false, quedan: 0, dma_va: 0.0, dma_fin: 0.0, sordo: false, amiga: [], saturn: [],
     }
 }
 
@@ -72,6 +76,31 @@ pub fn nuevo_amiga(salida: U32) -> St effects { alloc } {
     b.corte = b.dura;
     b.amiga.push(amiga.nuevo());
     b
+}
+
+/// El 68000 de la Saturn con su medio mega y su chip, en silencio.
+pub fn nueva_saturn() -> St effects { alloc } {
+    let mut b = nuevo(44100);
+    let mut ram: List[U8] = [];
+    for _i in 0..524288 { ram.push(0); }
+    b.ram = ram;
+    b.saturn.push(scsp.nuevo());
+    b
+}
+
+/// Dos bytes para el chip de la Saturn, o uno si `suelto`.
+pub fn pon_saturn(b: mut St, dir: U32, v: U32, suelto: Bool) requires b.saturn.len() > 0 "es una Saturn" {
+    let q = dir & 16777215;
+    if q >> 12 != 256 { return (); }
+    let r: U64 = q & 4094;
+    let mut x = v & 65535;
+    if suelto {
+        let ya = scsp.lee(ref b.saturn[0], r);
+        x = if q & 1 == 0 { (v & 255) << 8 | ya & 255 } else { ya & 65280 | v & 255 };
+        // En los que se borran o se disparan al escribir, lo que no se escribe no cuenta.
+        if r == 1056 or r == 1058 { x = if q & 1 == 0 { (v & 255) << 8 } else { v & 255 }; }
+    }
+    if scsp.pon(mut b.saturn[0], r, x) { scsp.hace_copia(mut b.saturn[0], mut b.ram); }
 }
 
 /// Hace sonar los chips hasta el ciclo de ahora.
@@ -280,6 +309,11 @@ pub fn lee(b: ref St, dir: U32) -> U32 {
     let q: U64 = dir & 16777215;
     if q < b.ram.len() { return b.ram[q]; }
     if b.amiga.len() > 0 { return lee_amiga(ref b, dir & 16777215); }
+    if b.saturn.len() > 0 {
+        if q >> 12 != 256 { return 0; }
+        let x = scsp.lee(ref b.saturn[0], q & 4094);
+        return if q & 1 == 0 { x >> 8 } else { x & 255 };
+    }
     if q >= 16746496 and q < 16746752 { return if q & 3 == 0 { b.ay.r[b.elegido & 15] } else { 255 }; }
     if q >= 16775680 and q < 16775744 { return lee_mfp(ref b, q - 16775680); }
     if q >= 16744448 and q < 16748544 {
@@ -298,7 +332,7 @@ pub fn lee(b: ref St, dir: U32) -> U32 {
 pub fn pon(b: mut St, dir: U32, v: U32) {
     let q: U64 = dir & 16777215;
     if q < b.ram.len() { b.ram[q] = v & 255; return (); }
-    if b.amiga.len() > 0 { return (); }
+    if b.amiga.len() > 0 or b.saturn.len() > 0 { return (); }
     if q >= 16746496 and q < 16746752 {
         if q & 3 == 0 { b.elegido = v & 255; }
         if q & 3 == 2 and b.elegido < 14 {

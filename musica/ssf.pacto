@@ -1,0 +1,106 @@
+module musica.ssf level 1
+
+use comun.bytes
+use maquinas.bus_st
+use maquinas.bus_st.{St}
+use maquinas.m68000
+use maquinas.m68000.{Cpu}
+use maquinas.oida
+use maquinas.oida.{Oida}
+use maquinas.scsp
+use musica.psf
+
+// SSF: la música de los juegos de Sega Saturn. Trae la memoria del sonido tal como la dejaba el juego, con su programa para el 68000,
+// que es el que toca: aquí se enciende ese procesador y se oye lo que manda al chip.
+
+pub type Ssf {
+    cpu: Cpu,
+    bus: St,
+    /// El ciclo hasta el que ha llegado el programa.
+    meta: U64,
+    fase: F64,
+    paso: F64,
+    izq: Array[F32, 4],
+    der: Array[F32, 4],
+}
+
+/// ¿Es un SSF?
+pub fn es(d: ref List[U8]) -> Bool { psf.clase(ref d) == 17 }
+
+/// Enciende el 68000 con la memoria puesta.
+pub fn monta(d: ref List[U8], salida: U32) -> Option[Ssf] effects { alloc } requires salida > 0 "instantes por segundo" {
+    let mut b = bus_st.nueva_saturn();
+    let mut hay = false;
+    for p in psf.partes(ref d) {
+        let x = psf.programa(ref d, ref p, 1048576);
+        // Los cuatro primeros bytes dicen dónde va lo demás.
+        if x.len() > 4 {
+            let donde: U64 = bytes.u32(ref x, 0) & 524287;
+            for i in 4..x.len() { if donde + i - 4 < b.ram.len() { b.ram[donde + i - 4] = x[i]; } }
+            hay = true;
+        }
+    }
+    let mut c = m68000.nuevo();
+    c.sistema = false;
+    c.tapa = 7;
+    c.r[15] = m68000.mira4(ref b, 0);
+    c.pc = m68000.mira4(ref b, 4);
+    if not hay or c.pc & 1 == 1 or c.pc & 16777215 >= 524288 { return None; }
+    Some(Ssf { cpu: c, bus: b, meta: 0, fase: 0.0, paso: scsp.por_segundo() / salida.to_f64(), izq: Array.fill(0.0), der: Array.fill(0.0) })
+}
+
+/// Una muestra del chip, después de los 256 ciclos que le tocan al programa.
+fn una(m: mut Ssf) -> Array[F32, 2] {
+    if m.bus.saturn.len() == 0 { let n: Array[F32, 2] = [0.0, 0.0]; return n; }
+    let x = scsp.da(mut m.bus.saturn[0], mut m.bus.ram);
+    m.meta += 256;
+    while m.bus.t < m.meta {
+        let nivel = m.bus.saturn[0].nivel;
+        if nivel > m.cpu.tapa { let _h = m68000.interrumpe(mut m.cpu, mut m.bus, nivel, 24 + nivel); }
+        if m.cpu.quieto { m.bus.t = m.meta; } else { m68000.paso(mut m.cpu, mut m.bus); }
+    }
+    x
+}
+
+/// La curva que pasa por las cuatro muestras, entre la segunda y la tercera.
+fn entre(h: ref Array[F32, 4], x: F32) -> F32 {
+    let a = (h[3] - h[0]) * 0.5 + (h[1] - h[2]) * 1.5;
+    let b = h[0] - h[1] * 2.5 + h[2] * 2.0 - h[3] * 0.5;
+    let c = (h[2] - h[0]) * 0.5;
+    ((a * x + b) * x + c) * x + h[1]
+}
+
+/// Suma `n` instantes de sonido a `sale`.
+pub fn rellena(m: mut Ssf, sale: mut List[F32], n: U64) requires sale.len() >= n * 2 "cada instante lleva dos números" {
+    for i in 0..n {
+        m.fase += m.paso;
+        while m.fase >= 1.0 {
+            m.fase -= 1.0;
+            let x = una(mut m);
+            for k in 0..3 { m.izq[k] = m.izq[k + 1]; m.der[k] = m.der[k + 1]; }
+            m.izq[3] = x[0];
+            m.der[3] = x[1];
+        }
+        let x = m.fase.to_f32();
+        sale[i * 2] += entre(ref m.izq, x) * 18000.0;
+        sale[i * 2 + 1] += entre(ref m.der, x) * 18000.0;
+    }
+}
+
+/// Avanza `n` instantes sin hacer el sonido.
+pub fn salta(m: mut Ssf, n: U64) {
+    if m.bus.saturn.len() == 0 { return (); }
+    m.bus.saturn[0].sordo = true;
+    m.fase += m.paso * n.to_f64();
+    while m.fase >= 1.0 { m.fase -= 1.0; let _x = una(mut m); }
+    m.bus.saturn[0].sordo = false;
+}
+
+/// Lo que da una voz, para dibujarla.
+pub fn traza(m: ref Ssf, k: U64) -> F32 { if m.bus.saturn.len() > 0 and k < m.bus.saturn[0].ve.len() { m.bus.saturn[0].ve[k] } else { 0.0 } }
+
+/// Lo que se oye de una voz.
+pub fn escucha(m: ref Ssf, k: U64) -> Oida { if m.bus.saturn.len() > 0 and k < 32 { scsp.escucha(ref m.bus.saturn[0], k) } else { oida.nada() } }
+
+/// Escribe en un registro del chip, como lo haría el programa.
+pub fn escribe(m: mut Ssf, dir: U32, v: U32) { if m.bus.saturn.len() > 0 { bus_st.pon_saturn(mut m.bus, 1048576 + (dir & 4095), v, false); } }
