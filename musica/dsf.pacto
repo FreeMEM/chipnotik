@@ -1,0 +1,96 @@
+module musica.dsf level 1
+
+use comun.bytes
+use maquinas.aica
+use maquinas.gba
+use maquinas.gba.{Gba}
+use maquinas.oida
+use maquinas.oida.{Oida}
+use musica.psf
+
+// DSF: la música de los juegos de Sega Dreamcast. Trae la memoria del sonido tal como la dejaba el juego, con su programa para el ARM, que
+// es el que toca: aquí se enciende ese procesador y se oye lo que manda al chip.
+
+pub type Dsf {
+    g: Gba,
+    /// El ciclo hasta el que ha llegado el programa.
+    meta: U64,
+    fase: F64,
+    paso: F64,
+    izq: Array[F32, 4],
+    der: Array[F32, 4],
+}
+
+/// ¿Es un DSF?
+pub fn es(d: ref List[U8]) -> Bool { psf.clase(ref d) == 18 }
+
+/// Enciende el ARM con la memoria puesta.
+pub fn monta(d: ref List[U8], salida: U32) -> Option[Dsf] effects { alloc } requires salida > 0 "instantes por segundo" {
+    let mut g = gba.nueva_dreamcast();
+    let mut hay = false;
+    if g.dc.len() == 0 { return None; }
+    for p in psf.partes(ref d) {
+        let x = psf.programa(ref d, ref p, 4194304);
+        // Los cuatro primeros bytes dicen dónde va lo demás.
+        if x.len() > 4 {
+            let donde: U64 = bytes.u32(ref x, 0) & 2097151;
+            for i in 4..x.len() { if donde + i - 4 < g.dc[0].ram.len() { g.dc[0].ram[donde + i - 4] = x[i]; } }
+            hay = true;
+        }
+    }
+    if not hay { return None; }
+    Some(Dsf { g: g, meta: 0, fase: 0.0, paso: aica.por_segundo() / salida.to_f64(), izq: Array.fill(0.0), der: Array.fill(0.0) })
+}
+
+/// Una muestra del chip, después de lo que le toca hacer al programa.
+fn una(m: mut Dsf) -> Array[F32, 2] {
+    if m.g.dc.len() == 0 { let n: Array[F32, 2] = [0.0, 0.0]; return n; }
+    let x = aica.da(mut m.g.dc[0]);
+    m.meta += 64;
+    let hasta = m.meta;
+    gba.corre_dreamcast(mut m.g, hasta);
+    x
+}
+
+/// La curva que pasa por las cuatro muestras, entre la segunda y la tercera.
+fn entre(h: ref Array[F32, 4], x: F32) -> F32 {
+    let a = (h[3] - h[0]) * 0.5 + (h[1] - h[2]) * 1.5;
+    let b = h[0] - h[1] * 2.5 + h[2] * 2.0 - h[3] * 0.5;
+    let c = (h[2] - h[0]) * 0.5;
+    ((a * x + b) * x + c) * x + h[1]
+}
+
+/// Suma `n` instantes de sonido a `sale`.
+pub fn rellena(m: mut Dsf, sale: mut List[F32], n: U64) requires sale.len() >= n * 2 "cada instante lleva dos números" {
+    for i in 0..n {
+        m.fase += m.paso;
+        while m.fase >= 1.0 {
+            m.fase -= 1.0;
+            let x = una(mut m);
+            for k in 0..3 { m.izq[k] = m.izq[k + 1]; m.der[k] = m.der[k + 1]; }
+            m.izq[3] = x[0];
+            m.der[3] = x[1];
+        }
+        let x = m.fase.to_f32();
+        sale[i * 2] += entre(ref m.izq, x) * 18000.0;
+        sale[i * 2 + 1] += entre(ref m.der, x) * 18000.0;
+    }
+}
+
+/// Avanza `n` instantes sin hacer el sonido.
+pub fn salta(m: mut Dsf, n: U64) {
+    if m.g.dc.len() == 0 { return (); }
+    m.g.dc[0].sordo = true;
+    m.fase += m.paso * n.to_f64();
+    while m.fase >= 1.0 { m.fase -= 1.0; let _x = una(mut m); }
+    m.g.dc[0].sordo = false;
+}
+
+/// Lo que da una voz, para dibujarla.
+pub fn traza(m: ref Dsf, k: U64) -> F32 { if m.g.dc.len() > 0 and k < m.g.dc[0].ve.len() { m.g.dc[0].ve[k] } else { 0.0 } }
+
+/// Lo que se oye de una voz.
+pub fn escucha(m: ref Dsf, k: U64) -> Oida { if m.g.dc.len() > 0 and k < 64 { aica.escucha(ref m.g.dc[0], k) } else { oida.nada() } }
+
+/// Escribe en un registro del chip, como lo haría el programa.
+pub fn escribe(m: mut Dsf, dir: U32, v: U32) { gba.pon(mut m.g, 8388608 + (dir & 32764), v & 65535, 4); }

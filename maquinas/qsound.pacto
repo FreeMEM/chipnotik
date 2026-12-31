@@ -125,5 +125,5 @@ pub fn escucha(q: ref Qsound, k: U64) -> Oida requires k < 16 "hay 16 voces" {
     if v <= 0 or q.ritmo[k] == 0 or q.va[k] >= q.fin[k] { return oida.nada(); }
     let fuerza: U32 = v >> 7;
     let fin: U32 = q.fin[k] & 65535;
-    oida.muestra(q.ritmo[k].to_f64() / 4096.0 * por_segundo(), if fuerza > 63 { 63 } else { fuerza }, oida.junta(q.banco[k], fin), q.golpes[k])
+    oida.muestra(q.ritmo[k].to_f64() / 4096.0 * por_segundo(), if fuerza > 63 { 63 } else { fuerza }, oida.junta(q.banco[k], fin), 18446744073709551615 -% q.golpes[k])
 }

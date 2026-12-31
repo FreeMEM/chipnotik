@@ -3,6 +3,7 @@ module pruebas.partitura level 1
 use musica.cancion
 use musica.oido
 use musica.partitura
+use musica.fichero
 use musica.tocador
 
 // Lee rutas por la entrada y, en cada canción que tenga partitura, la sigue dos minutos sin sonido y lee todas las casillas de
@@ -15,7 +16,7 @@ fn main(c: Key[Console], leer: Key[FsRead]) effects { par, extern, console.print
     while sigue {
         let ruta = c.read_line().unwrap_or("");
         if ruta == "" { sigue = false; } else {
-            let d = match leer.read_bytes(ruta) { Ok(b) => b, Err(_) => [], };
+            let d = match fichero.lee(ref leer, ref ruta) { Ok(b) => b, Err(_) => [], };
             c.print("va " + ruta);
             match cancion.abre(ref d, 0, 48000) {
                 None => c.print("  no se abre"),

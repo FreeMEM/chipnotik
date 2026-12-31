@@ -1,6 +1,8 @@
 module maquinas.gba level 1
 
 use comun.mates
+use maquinas.aica
+use maquinas.aica.{Aica}
 use maquinas.gameboy
 use maquinas.gameboy.{Gameboy}
 
@@ -46,6 +48,11 @@ pub type Gba {
     suma: Array[F32, 2],
     izq: List[F32], der: List[F32], n: U64,
     ve: Array[F32, 2],
+    /// Si no está vacía, es el lado del sonido de una Dreamcast: el mismo procesador, con otra memoria y otro chip.
+    dc: List[Aica],
+    /// La interrupción rápida: si está tapada, y los registros que tiene para ella sola.
+    tapa_rapida: Bool,
+    rapidos: Array[U32, 5],
 }
 
 fn ceros(n: U64) -> List[U32] effects { alloc } { let mut l: List[U32] = []; for _i in 0..n { l.push(0); } l }
@@ -71,7 +78,7 @@ pub fn nueva(salida: U32) -> Gba effects { alloc } requires salida > 0 "instante
         bancos: [50364160, 0, 50364320, 0, 50364384, 0, 50364160, 0], guardados: [0, 0, 0, 0], sale_c: 0, t: 0, duerme: false, aguarda: false, colgado: false,
         rom: [], grande: ceros(65536), chica: ceros(8192), sistema: sistema, io: io, recarga: [0, 0, 0, 0], mando: [0, 0, 0, 0], fin: [0, 0, 0, 0], va: [0, 0, 0, 0],
         de: [0, 0, 0, 0], a: [0, 0, 0, 0], veces: [0, 0, 0, 0], linea: 0, linea_fin: 1232, suceso: 1232, cola: ceros(64), lee: [0, 0], hay: [0, 0], nivel: [0, 0],
-        psg: gameboy.nueva(salida), ondas: ceros(32), sonado: 0, desde: 0, corte: por, por: por, suma: [0.0, 0.0], izq: izq, der: der, n: 0, ve: [0.0, 0.0],
+        psg: gameboy.nueva(salida), ondas: ceros(32), sonado: 0, desde: 0, corte: por, por: por, suma: [0.0, 0.0], izq: izq, der: der, n: 0, ve: [0.0, 0.0], dc: [], tapa_rapida: false, rapidos: Array.fill(0),
     };
     // El sonido viene encendido de fábrica, y el centro de la salida, a la mitad.
     gameboy.pon(mut g.psg, 22, 128);
@@ -80,10 +87,60 @@ pub fn nueva(salida: U32) -> Gba effects { alloc } requires salida > 0 "instante
     g
 }
 
+/// El ARM de la Dreamcast con sus dos megas y su chip, recién encendido.
+pub fn nueva_dreamcast() -> Gba effects { alloc } {
+    let mut g = nueva(44100);
+    g.grande = [];
+    g.chica = [];
+    g.grande.push(0);
+    g.chica.push(0);
+    g.dc.push(aica.nuevo());
+    g.modo = 19;
+    g.pc = 0;
+    g.tapada = true;
+    g.tapa_rapida = true;
+    g.r[13] = 0;
+    g.bancos = Array.fill(0);
+    g
+}
+
 // ---- La memoria ----
+
+fn lee_dc(g: mut Gba, a: U32) -> U32 requires g.dc.len() > 0 "es una Dreamcast" {
+    let q: U64 = a & 16777212;
+    if q + 3 < g.dc[0].ram.len() {
+        let x: U32 = g.dc[0].ram[q];
+        let y: U32 = g.dc[0].ram[q + 1];
+        let z: U32 = g.dc[0].ram[q + 2];
+        let w: U32 = g.dc[0].ram[q + 3];
+        return w << 24 | z << 16 | y << 8 | x;
+    }
+    if q >> 15 == 256 { return aica.lee(mut g.dc[0], q & 32767); }
+    0
+}
+
+fn pon_dc(g: mut Gba, a: U32, v: U32, ancho: U32) requires g.dc.len() > 0 "es una Dreamcast" {
+    let q: U64 = a & (16777216 - ancho);
+    if q + 3 < g.dc[0].ram.len() {
+        g.dc[0].ram[q] = v & 255;
+        if ancho > 1 { g.dc[0].ram[q + 1] = v >> 8 & 255; }
+        if ancho > 2 { g.dc[0].ram[q + 2] = v >> 16 & 255; g.dc[0].ram[q + 3] = v >> 24; }
+        return ();
+    }
+    if q >> 15 != 256 or q & 2 != 0 { return (); }
+    let r = q & 32764;
+    let mut x = v & 65535;
+    if ancho == 1 {
+        // Un byte suelto deja el otro como estaba, salvo en los que se disparan al escribir.
+        let ya = if r == 10400 or r == 10404 { 0 } else { aica.lee(mut g.dc[0], r) };
+        x = if q & 1 == 0 { ya & 65280 | v & 255 } else { ya & 255 | (v & 255) << 8 };
+    }
+    aica.pon(mut g.dc[0], r, x);
+}
 
 /// Lee una palabra. La dirección se redondea.
 pub fn lee32(g: mut Gba, a: U32) -> U32 {
+    if g.dc.len() > 0 { return lee_dc(mut g, a); }
     let z = a >> 24;
     if z == 3 { return g.chica[(a & 32767) >> 2]; }
     if z >= 8 and z < 14 { let k: U64 = (a & 33554431) >> 2; return if k < g.rom.len() { g.rom[k] } else { 0 }; }
@@ -93,16 +150,17 @@ pub fn lee32(g: mut Gba, a: U32) -> U32 {
     0
 }
 fn lee16(g: mut Gba, a: U32) -> U32 {
-    if a >> 24 == 4 { return if a & 16777215 >= 1024 { 0 } else { lee_io(mut g, a & 1022) }; }
+    if a >> 24 == 4 and g.dc.len() == 0 { return if a & 16777215 >= 1024 { 0 } else { lee_io(mut g, a & 1022) }; }
     (lee32(mut g, a) >> ((a & 2) * 8)) & 65535
 }
 fn lee8(g: mut Gba, a: U32) -> U32 {
-    if a >> 24 == 4 { return if a & 16777215 >= 1024 { 0 } else { (lee_io(mut g, a & 1022) >> ((a & 1) * 8)) & 255 }; }
+    if a >> 24 == 4 and g.dc.len() == 0 { return if a & 16777215 >= 1024 { 0 } else { (lee_io(mut g, a & 1022) >> ((a & 1) * 8)) & 255 }; }
     (lee32(mut g, a) >> ((a & 3) * 8)) & 255
 }
 
 /// Escribe `ancho` bytes (1, 2 o 4).
 pub fn pon(g: mut Gba, a: U32, v: U32, ancho: U32) {
+    if g.dc.len() > 0 { if ancho == 1 or ancho == 2 or ancho == 4 { pon_dc(mut g, a, v, ancho); } return (); }
     let z = a >> 24;
     if z == 4 { if a & 16777215 < 1024 { pon_io(mut g, a & (1024 - ancho), v, ancho); } return (); }
     if z != 2 and z != 3 { return (); }
@@ -355,11 +413,13 @@ fn cambia_modo(g: mut Gba, modo: U32) {
         g.r[13] = g.bancos[a * 2];
         g.r[14] = g.bancos[a * 2 + 1];
     }
+    // La interrupción rápida tiene además cinco registros suyos.
+    if (g.modo == 17) != (modo == 17) { for i in 0..5 { let x = g.r[8 + i]; g.r[8 + i] = g.rapidos[i]; g.rapidos[i] = x; } }
     g.modo = modo;
 }
 
 fn estado(g: ref Gba) -> U32 {
-    (if g.fn_ { 2147483648 } else { 0 }) | (if g.fz { 1073741824 } else { 0 }) | g.fc << 29 | (if g.fv { 268435456 } else { 0 }) | (if g.tapada { 128 } else { 0 }) | (if g.thumb { 32 } else { 0 }) | g.modo
+    (if g.fn_ { 2147483648 } else { 0 }) | (if g.fz { 1073741824 } else { 0 }) | g.fc << 29 | (if g.fv { 268435456 } else { 0 }) | (if g.tapada { 128 } else { 0 }) | (if g.tapa_rapida { 64 } else { 0 }) | (if g.thumb { 32 } else { 0 }) | g.modo
 }
 fn pon_estado(g: mut Gba, v: U32) {
     cambia_modo(mut g, v & 31);
@@ -368,6 +428,7 @@ fn pon_estado(g: mut Gba, v: U32) {
     g.fc = v >> 29 & 1;
     g.fv = v & 268435456 != 0;
     g.tapada = v & 128 != 0;
+    g.tapa_rapida = v & 64 != 0;
     g.thumb = v & 32 != 0;
 }
 
@@ -614,6 +675,17 @@ fn de_arm(g: mut Gba, o: U32) {
         g.t += gasta;
         return ();
     }
+    if k == 7 and o & 16777216 != 0 and g.dc.len() > 0 {
+        // En la Dreamcast no hay programa de fábrica: la llamada va a su sitio, al principio de la memoria.
+        let antes = estado(ref g);
+        let vuelve = g.pc;
+        cambia_modo(mut g, 19);
+        g.guardados[2] = antes;
+        g.r[14] = vuelve;
+        g.tapada = true;
+        g.pc = 8;
+        return ();
+    }
     if k == 7 and o & 16777216 != 0 { llamada(mut g, o >> 16 & 255); return (); }
     g.colgado = true;
 }
@@ -854,5 +926,30 @@ pub fn corre(g: mut Gba, hasta: U64) {
                 if not sigue and g.tapada and g.t < tope and not g.duerme and not g.colgado { sigue = true; }
             }
         }
+    }
+}
+
+/// Sigue el programa de la Dreamcast hasta el ciclo `hasta`.
+pub fn corre_dreamcast(g: mut Gba, hasta: U64) {
+    if g.dc.len() == 0 { return (); }
+    while g.t < hasta {
+        if g.colgado { g.t = hasta; return (); }
+        if g.dc[0].nivel > 0 and not g.tapa_rapida {
+            let antes = estado(ref g);
+            let vuelve = g.pc +% 4;
+            cambia_modo(mut g, 17);
+            g.guardados[3] = antes;
+            g.r[14] = vuelve;
+            g.thumb = false;
+            g.tapada = true;
+            g.tapa_rapida = true;
+            g.pc = 28;
+        }
+        let a = g.pc;
+        let w = lee_dc(mut g, a);
+        g.pc = a +% 4;
+        g.r[15] = a +% 8;
+        g.t += 1;
+        if g.thumb { g.colgado = true; } else { de_arm(mut g, w); }
     }
 }

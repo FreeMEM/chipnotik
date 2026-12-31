@@ -1,0 +1,529 @@
+module maquinas.aica level 1
+
+use comun.mates
+use maquinas.efectos
+use maquinas.efectos.{Efectos}
+use maquinas.oida
+use maquinas.oida.{Oida}
+
+// El AICA, el chip de sonido de la Sega Dreamcast: sesenta y cuatro voces que tocan muestras, enteras o apretadas a medio byte, cada una con
+// su envolvente, su temblor y un filtro que también se mueve, y un procesador de efectos con programa propio. Las muestras están en los dos
+// megas que comparte con su ARM.
+
+/// Una voz. La posición y el paso llevan 18 bits detrás de la coma.
+pub type Voz {
+    /// Sus dieciocho registros, tal como se escribieron.
+    r: Array[U32, 18],
+    va: I64,
+    paso: I64,
+    /// 0 sube, 1 baja deprisa, 2 baja despacio, 3 se apaga y 4 está callada. 5 es que se le ha acabado la muestra sin que la suelten: no
+    /// vuelve a empezar hasta entonces.
+    fase: U32,
+    /// Lo que le falta para sonar a tope, de 0 a 1023, en pasos de 3/32 de decibelio.
+    falta: I32,
+    resto: U32,
+    ritmo: Array[U32, 4],
+    lfo: U32,
+    lfo_va: U32,
+    lfo_cada: U32,
+    /// Las muestras apretadas salen de una en una: por cuál va, las dos últimas, el salto, y cómo estaba al llegar a la parte que se repite.
+    leida: I64,
+    valor: I32,
+    antes: I32,
+    salto: I32,
+    valor_vuelta: I32,
+    salto_vuelta: I32,
+    /// El filtro: por dónde va, en qué parte está, y las dos últimas muestras que ha dado.
+    corte: I32,
+    corte_fase: U32,
+    corte_resto: U32,
+    corte_ritmo: Array[U32, 4],
+    y1: I32,
+    y2: I32,
+    /// Ha llegado al final desde la última vez que se preguntó.
+    vuelta: Bool,
+    izq: F32,
+    der: F32,
+    /// Baja uno cada vez que empieza una nota.
+    golpes: U64,
+}
+
+/// El chip entero, con su memoria.
+pub type Aica {
+    v: List[Voz],
+    ram: List[U8],
+    /// Todo lo que se puede escribir, un registro cada cuatro bytes.
+    reg: List[U32],
+    reloj: Array[U32, 3],
+    cuenta: U64,
+    /// El nivel de la interrupción que pide al ARM, o 0.
+    nivel: U32,
+    azar: U32,
+    /// Cuánto queda del sonido según lo que falte, de 0 a 1023.
+    baja: List[I32],
+    /// Lo mismo, para los volúmenes de cuatro bits, a tres decibelios el paso. Sobre 256.
+    pesos: Array[I32, 16],
+    fx: Efectos,
+    cambiado: Bool,
+    /// Lo que da cada voz, para dibujarla.
+    ve: List[F32],
+    /// Deja pasar el tiempo sin hacer el sonido.
+    sordo: Bool,
+}
+
+/// Las muestras que da por segundo.
+pub fn por_segundo() -> F64 { 44100.0 }
+
+fn voz() -> Voz {
+    Voz {
+        r: Array.fill(0), va: 0, paso: 262144, fase: 4, falta: 1023, resto: 0, ritmo: Array.fill(0), lfo: 0, lfo_va: 0, lfo_cada: 1, leida: 0, valor: 0, antes: 0, salto: 127,
+        valor_vuelta: 0, salto_vuelta: 127, corte: 0, corte_fase: 0, corte_resto: 0, corte_ritmo: Array.fill(0), y1: 0, y2: 0, vuelta: false, izq: 0.0, der: 0.0, golpes: 1099511627776,
+    }
+}
+
+/// El chip en silencio, con la memoria vacía.
+pub fn nuevo() -> Aica effects { alloc } {
+    let mut v: List[Voz] = [];
+    let mut ve: List[F32] = [];
+    for _i in 0..64 { v.push(voz()); ve.push(0.0); }
+    let mut ram: List[U8] = [];
+    for _i in 0..2097152 { ram.push(0); }
+    let mut reg: List[U32] = [];
+    for _i in 0..8192 { reg.push(0); }
+    let mut baja: List[I32] = [];
+    for i in 0..1024 { let x = mates.dos_a(0.0 - i.to_f64() / 64.0) * 32768.0; baja.push((x + 0.5).to_i64()); }
+    Aica {
+        v: v, ram: ram, reg: reg, reloj: Array.fill(0), cuenta: 0, nivel: 0, azar: 1, baja: baja, pesos: [0, 2, 3, 4, 6, 8, 11, 16, 23, 32, 45, 64, 91, 128, 181, 256],
+        fx: efectos.nuevo(false), cambiado: false, ve: ve, sordo: false,
+    }
+}
+
+/// Lo fuerte que sale por cada lado: `nivel` de 0 (nada) a 15, y `lado` de 0 a 31.
+fn reparte(nivel: U32, lado: U32) -> Array[F32, 2] {
+    let n = nivel & 15;
+    if n == 0 { let x: Array[F32, 2] = [0.0, 0.0]; return x; }
+    let fuerza = tres_menos(15 - n);
+    let cuanto = lado & 15;
+    let menos = if cuanto == 15 { 0.0 } else { fuerza * tres_menos(cuanto) };
+    let izquierda = lado & 16 == 0;
+    let sale: Array[F32, 2] = [if izquierda { menos } else { fuerza }, if izquierda { fuerza } else { menos }];
+    sale
+}
+
+/// Lo que queda tras bajar tres decibelios `n` veces.
+fn tres_menos(n: U32) -> F32 { let x: F32 = 1.0 / (1 << ((n & 31) >> 1)).to_f32(); if n & 1 == 1 { x * 0.70794576 } else { x } }
+
+/// Lo deprisa que va una fase de la envolvente: lo escrito, más lo que añade la altura de la nota.
+fn deprisa(v: ref Voz, cual: U32) -> U32 {
+    if cual == 0 { return 0; }
+    let sube = (v.r[5] >> 10) & 15;
+    if sube == 15 { return cual * 2; }
+    let octava: I32 = (v.r[6] >> 11) & 15;
+    let quiere: I32 = sube;
+    let mut base = quiere + (octava ^ 8) - 8;
+    if base < 0 { base = 0; }
+    if base > 15 { base = 15; }
+    let b: U32 = base;
+    let x = (b + cual) * 2 + ((v.r[6] >> 9) & 1);
+    if x > 63 { 63 } else { x }
+}
+
+/// Vuelve a sacar los números de una voz de sus registros.
+fn prepara(v: mut Voz, cual: U64) {
+    if cual == 6 {
+        let nota: I64 = 1024 + (v.r[6] & 1023);
+        v.paso = nota << (((v.r[6] >> 11) & 15) ^ 8);
+    }
+    if cual == 4 or cual == 5 or cual == 6 {
+        let sube = deprisa(ref v, v.r[4] & 31);
+        let uno = deprisa(ref v, (v.r[4] >> 6) & 31);
+        let dos = deprisa(ref v, (v.r[4] >> 11) & 31);
+        let fin = deprisa(ref v, v.r[5] & 31);
+        v.ritmo = [sube, uno, dos, fin];
+    }
+    if cual >= 16 or cual == 5 or cual == 6 {
+        let sube = deprisa(ref v, (v.r[16] >> 8) & 31);
+        let uno = deprisa(ref v, v.r[16] & 31);
+        let dos = deprisa(ref v, (v.r[17] >> 8) & 31);
+        let fin = deprisa(ref v, v.r[17] & 31);
+        v.corte_ritmo = [sube, uno, dos, fin];
+    }
+    if cual == 7 {
+        let x = (v.r[7] >> 10) & 31;
+        v.lfo_cada = ((5 + (x & 3)) << (x >> 2)) - 4;
+        if v.r[7] & 32768 != 0 { v.lfo = 0; v.lfo_va = 0; }
+    }
+    if cual == 9 { let d = reparte(v.r[9] >> 8 & 15, v.r[9] & 31); v.izq = d[0]; v.der = d[1]; }
+}
+
+/// Las voces que lo hayan pedido empiezan, y las que lo hayan dejado de pedir se apagan.
+fn toca(s: mut Aica) {
+    for k in 0..64 {
+        let pide = s.v[k].r[0] & 16384 != 0;
+        if pide and (s.v[k].fase == 3 or s.v[k].fase == 4) {
+            s.v[k].va = 0;
+            s.v[k].leida = 0 - 1;
+            s.v[k].valor = 0;
+            s.v[k].antes = 0;
+            s.v[k].salto = 127;
+            s.v[k].valor_vuelta = 0;
+            s.v[k].salto_vuelta = 127;
+            s.v[k].fase = 0;
+            s.v[k].resto = 0;
+            s.v[k].falta = 640;
+            s.v[k].corte = s.v[k].r[11] & 8191;
+            s.v[k].corte_fase = 0;
+            s.v[k].corte_resto = 0;
+            s.v[k].y1 = 0;
+            s.v[k].y2 = 0;
+            s.v[k].vuelta = false;
+            s.v[k].golpes -= 1;
+            if s.v[k].ritmo[0] >= 62 { s.v[k].falta = 0; }
+        }
+        if not pide and s.v[k].fase < 3 { s.v[k].fase = 3; }
+        if not pide and s.v[k].fase == 5 { s.v[k].fase = 4; }
+    }
+}
+
+/// Mira qué interrupción hay que pedir: la de más nivel de las que han saltado y están permitidas.
+fn avisa(s: mut Aica) {
+    let hay = s.reg[2600] & s.reg[2599] & 2047;
+    let mut n: U32 = 0;
+    if hay != 0 {
+        for i in 0..11 {
+            if hay >> i & 1 == 1 {
+                let k = if i > 7 { 7 } else { i };
+                let este = (s.reg[2602] >> k & 1) | (s.reg[2603] >> k & 1) << 1 | (s.reg[2604] >> k & 1) << 2;
+                if este > n { n = este; }
+            }
+        }
+    }
+    s.nivel = n;
+}
+
+/// Lee un registro. `dir` cuenta en bytes desde el primero.
+pub fn lee(s: mut Aica, dir: U64) -> U32 {
+    let q = (dir & 32767) / 4;
+    if q == 2562 { return 2304; }
+    let k: U64 = s.reg[2563] >> 8 & 63;
+    if q == 2564 {
+        // Cómo va la voz por la que se pregunta.
+        let f = if s.v[k].fase > 3 { 3 } else { s.v[k].fase };
+        let v: U32 = if s.reg[2563] & 16384 != 0 { s.v[k].corte } else { s.v[k].falta };
+        let ya: U32 = if s.v[k].vuelta { 32768 } else { 0 };
+        s.v[k].vuelta = false;
+        return ya | f << 13 | v & 8191;
+    }
+    if q == 2565 { return s.v[k].va >> 18 & 65535; }
+    if q == 2880 { return s.nivel; }
+    if q >= 4096 and q < 4352 { let x = s.fx.temp[(q - 4096) / 2]; return if q & 1 == 0 { x & 255 } else { x >> 8 & 65535 }; }
+    if q >= 4352 and q < 4416 { let x = s.fx.mems[(q - 4352) / 2]; return if q & 1 == 0 { x & 255 } else { x >> 8 & 65535 }; }
+    if q >= 4448 and q < 4464 { return s.fx.sale[q - 4448] & 65535; }
+    s.reg[q]
+}
+
+/// Escribe un registro.
+pub fn pon(s: mut Aica, dir: U64, valor: U32) {
+    let q = (dir & 32767) / 4;
+    let v = valor & 65535;
+    if q < 2048 {
+        let k = q / 32;
+        let r = q & 31;
+        if r > 17 { return (); }
+        if r == 0 {
+            s.v[k].r[0] = v & 32767;
+            s.reg[q] = v & 32767;
+            if v & 32768 != 0 { toca(mut s); }
+            return ();
+        }
+        s.v[k].r[r] = v;
+        s.reg[q] = v;
+        prepara(mut s.v[k], r);
+        return ();
+    }
+    if q == 2600 { if v & 32 != 0 { s.reg[2600] = s.reg[2600] | 32; avisa(mut s); } return (); }
+    if q == 2601 { s.reg[2600] = s.reg[2600] & (2047 ^ (v & 2047)); avisa(mut s); return (); }
+    s.reg[q] = v;
+    if q >= 2596 and q < 2599 { s.reloj[q - 2596] = v & 255; }
+    if q == 2599 or q >= 2602 and q < 2605 { avisa(mut s); }
+    if q == 2561 { efectos.anillo(mut s.fx, v >> 13 & 3, (v & 4095) * 1024); }
+    if q >= 3072 and q < 3840 { s.cambiado = true; }
+    if q >= 4096 and q < 4352 { let i = (q - 4096) / 2; let x = s.fx.temp[i] & 16777215; s.fx.temp[i] = efectos.largo(if q & 1 == 0 { x & 16776960 | v & 255 } else { x & 255 | v << 8 }); }
+    if q >= 4352 and q < 4416 { let i = (q - 4352) / 2; let x = s.fx.mems[i] & 16777215; s.fx.mems[i] = efectos.largo(if q & 1 == 0 { x & 16776960 | v & 255 } else { x & 255 | v << 8 }); }
+}
+
+/// Un número de 16 bits con signo.
+fn corto(x: U32) -> I32 { let y: I32 = x & 65535; if y > 32767 { y - 65536 } else { y } }
+
+fn recorta(x: I64) -> I32 { if x > 32767 { return 32767; } if x < -32768 { -32768 } else { x } }
+
+/// La envolvente da `veces` pasos.
+fn envuelve(v: mut Voz, veces: U32) {
+    if v.fase == 0 and v.falta == 0 {
+        // Puede esperar a llegar a la parte que se repite.
+        if v.r[5] & 16384 == 0 or v.va >> 18 >= v.r[2] { v.fase = 1; }
+    }
+    if v.fase == 1 {
+        let hasta: I32 = (v.r[5] >> 5) & 31;
+        if v.falta >> 5 >= hasta { v.fase = 2; }
+    }
+    if v.fase > 3 { return (); }
+    let r = v.ritmo[v.fase];
+    if r < 2 { return (); }
+    v.resto += (4 + (r & 3)) * veces << (r >> 2);
+    let n: I32 = v.resto >> 15;
+    v.resto = v.resto & 32767;
+    if n == 0 { return (); }
+    if v.fase == 0 {
+        v.falta = if r >= 62 { 0 } else { v.falta - ((v.falta * n) >> 4) - 1 };
+        if v.falta < 0 { v.falta = 0; }
+        return ();
+    }
+    v.falta += n;
+    if v.falta >= 1023 { v.falta = 1023; if v.fase == 3 { v.fase = 4; } }
+}
+
+/// El filtro se mueve hacia el corte que toca.
+fn mueve_filtro(v: mut Voz, veces: U32) {
+    if v.fase >= 3 { v.corte_fase = 3; }
+    let f = v.corte_fase;
+    if f > 3 { return (); }
+    let meta: I32 = v.r[12 + f] & 8191;
+    if v.corte == meta { if f < 2 { v.corte_fase = f + 1; } return (); }
+    let r = v.corte_ritmo[f];
+    if r < 2 { return (); }
+    v.corte_resto += (4 + (r & 3)) * veces << (r >> 2);
+    let n: I32 = v.corte_resto >> 15;
+    v.corte_resto = v.corte_resto & 32767;
+    if v.corte < meta { v.corte = if v.corte + n > meta { meta } else { v.corte + n }; } else { v.corte = if v.corte - n < meta { meta } else { v.corte - n }; }
+}
+
+/// Lo que vale ahora el temblor, de 0 a 255, con la forma que diga.
+fn temblor(v: ref Voz, forma: U32, azar: U32) -> U32 {
+    if forma == 0 { return v.lfo; }
+    if forma == 1 { return if v.lfo < 128 { 0 } else { 255 }; }
+    if forma == 2 { return if v.lfo < 128 { v.lfo * 2 } else { 511 - v.lfo * 2 }; }
+    azar & 255
+}
+
+/// Dónde empiezan las muestras de una voz.
+fn base(v: ref Voz) -> I64 { (v.r[0] & 127) << 16 | v.r[1] }
+
+/// Saca la siguiente muestra apretada.
+fn desaprieta(v: mut Voz, ram: ref List[U8], i: I64) {
+    let q: U64 = (base(ref v) + (i >> 1)) & 2097151;
+    let b: U32 = if q < ram.len() { ram[q] } else { 0 };
+    let x = if i & 1 == 0 { b & 15 } else { b >> 4 };
+    let medio: I32 = (x & 7) * 2 + 1;
+    let mut va = (v.salto * medio) >> 3;
+    if va > 32767 { va = 32767; }
+    v.antes = v.valor;
+    v.valor = recorta(if x & 8 != 0 { v.valor - va } else { v.valor + va });
+    let crece: Array[I32, 8] = [230, 230, 230, 230, 307, 409, 512, 614];
+    v.salto = (v.salto * crece[x & 7]) >> 8;
+    if v.salto < 127 { v.salto = 127; }
+    if v.salto > 24576 { v.salto = 24576; }
+}
+
+/// Avanza la posición, y da la vuelta donde toque.
+fn avanza(v: mut Voz, ram: ref List[U8], paso: I64) {
+    let vuelve: I64 = v.r[2];
+    let fin: I64 = v.r[3];
+    let largo = fin - vuelve;
+    let repite = v.r[0] & 512 != 0;
+    let modo = v.r[0] >> 7 & 3;
+    v.va += paso;
+    if modo < 2 {
+        if v.va >> 18 < fin { return (); }
+        v.vuelta = true;
+        if not repite { v.fase = 5; v.falta = 1023; return (); }
+        if largo <= 0 { v.va = vuelve << 18; } else { v.va = (vuelve << 18) + (v.va - (fin << 18)) % (largo << 18); }
+        return ();
+    }
+    // Las apretadas hay que sacarlas todas, aunque se salte por encima.
+    let mut quedan: U64 = 2048;
+    while v.va >> 18 > v.leida and quedan > 0 {
+        quedan -= 1;
+        let sigue = v.leida + 1;
+        if sigue >= fin {
+            v.vuelta = true;
+            if not repite { v.fase = 5; v.falta = 1023; return (); }
+            if largo <= 0 { v.va = vuelve << 18; v.leida = vuelve; return (); }
+            v.va -= largo << 18;
+            v.leida = vuelve - 1;
+            // Al volver recuerda cómo estaba, salvo si es un sonido largo que se va rellenando.
+            if modo == 2 { v.valor = v.valor_vuelta; v.salto = v.salto_vuelta; }
+        } else {
+            if sigue == vuelve { v.valor_vuelta = v.valor; v.salto_vuelta = v.salto; }
+            desaprieta(mut v, ref ram, sigue);
+            v.leida = sigue;
+        }
+    }
+}
+
+/// Una muestra de la memoria, sin apretar. `i` cuenta desde el principio de la voz.
+fn coge(v: ref Voz, ram: ref List[U8], i: I64) -> I32 {
+    if v.r[0] & 128 != 0 {
+        let q: U64 = (base(ref v) + i) & 2097151;
+        let x: U32 = if q < ram.len() { ram[q] } else { 0 };
+        return corto(x << 8);
+    }
+    let q: U64 = (base(ref v) + i * 2) & 2097150;
+    if q + 1 >= ram.len() { return 0; }
+    let bajo: U32 = ram[q];
+    let alto: U32 = ram[q + 1];
+    corto(alto << 8 | bajo)
+}
+
+/// El filtro: deja pasar lo grave y realza lo que está junto al corte.
+fn filtra(v: mut Voz, x: I32) -> I32 {
+    let c: U32 = v.corte;
+    let f: I64 = ((c & 255 | 256) << 4) >> ((c >> 8 & 31) ^ 31);
+    let q: I64 = 3584 + (v.r[10] & 31) * 128;
+    let y = recorta((f * x + (8192 - f + q) * v.y1 - q * v.y2) >> 13);
+    v.y2 = v.y1;
+    v.y1 = y;
+    y
+}
+
+/// La voz `k` da una muestra.
+fn suena(s: mut Aica, k: U64) -> I32 requires k < 64 "hay 64 voces" {
+    let r7 = s.v[k].r[7];
+    let mut paso = s.v[k].paso;
+    let mut falta = s.v[k].falta;
+    if r7 & 231 != 0 {
+        // El temblor: en el tono y en el volumen.
+        s.v[k].lfo_va += 1;
+        if s.v[k].lfo_va >= s.v[k].lfo_cada { s.v[k].lfo_va = 0; s.v[k].lfo = (s.v[k].lfo + 1) & 255; }
+        if r7 & 32768 != 0 { s.v[k].lfo = 0; }
+        let hondo = (r7 >> 5) & 7;
+        if hondo > 0 {
+            let forma = (r7 >> 8) & 3;
+            let x: I64 = temblor(ref s.v[k], forma, s.azar);
+            let y = if forma == 0 { (x ^ 128) - 128 } else { if forma == 1 { 127 - x } else { x - 128 } };
+            paso += (paso * y << hondo) >> 16;
+        }
+        if r7 & 7 != 0 { let x: I32 = temblor(ref s.v[k], (r7 >> 3) & 3, s.azar); falta += x >> (7 - (r7 & 7)); }
+    }
+    let modo = s.v[k].r[0] >> 7 & 3;
+    let mut x: I32 = 0;
+    let parte: I32 = (s.v[k].va >> 10) & 255;
+    if s.v[k].r[0] & 1024 != 0 { x = corto(s.azar << 8); } else {
+        if modo < 2 {
+            let i = s.v[k].va >> 18;
+            let a = coge(ref s.v[k], ref s.ram, i);
+            x = if parte == 0 { a } else { a + (((coge(ref s.v[k], ref s.ram, i + 1) - a) * parte) >> 8) };
+        } else {
+            // La primera hay que sacarla antes de oírla.
+            if s.v[k].leida < 0 { avanza(mut s.v[k], ref s.ram, 0); }
+            x = s.v[k].antes + (((s.v[k].valor - s.v[k].antes) * parte) >> 8);
+        }
+    }
+    let r10 = s.v[k].r[10];
+    if r10 & 32 == 0 { x = filtra(mut s.v[k], x); mueve_filtro(mut s.v[k], 1); }
+    if r10 & 64 == 0 {
+        let menos: I32 = (r10 >> 8 & 255) * 4;
+        falta += menos;
+        let i: U64 = if falta > 1023 { 1023 } else { falta };
+        x = if i >= 1023 { 0 } else { (x * s.baja[i]) >> 15 };
+    }
+    envuelve(mut s.v[k], 1);
+    avanza(mut s.v[k], ref s.ram, paso);
+    x
+}
+
+/// Los tres relojes y la interrupción de cada muestra.
+fn relojes(s: mut Aica) {
+    s.cuenta += 1;
+    let mut nuevas: U32 = 1024;
+    for i in 0..3 {
+        let cada: U64 = 1 << (s.reg[2596 + i] >> 8 & 7);
+        if s.cuenta & (cada - 1) == 0 {
+            s.reloj[i] = (s.reloj[i] + 1) & 255;
+            if s.reloj[i] == 0 { nuevas = nuevas | 64 << i; }
+        }
+    }
+    let antes = s.reg[2600];
+    s.reg[2600] = antes | nuevas;
+    if s.reg[2600] != antes { avisa(mut s); }
+}
+
+/// Una muestra de todo el chip: lo de la izquierda y lo de la derecha, de -1 a 1 cada voz.
+pub fn da(s: mut Aica) -> Array[F32, 2] {
+    relojes(mut s);
+    if s.sordo {
+        // Sin sonido, las voces solo avanzan, de ocho en ocho muestras.
+        if s.cuenta & 7 == 0 {
+            for k in 0..64 {
+                if s.v[k].fase < 4 {
+                    envuelve(mut s.v[k], 8);
+                    if s.v[k].r[10] & 32 == 0 { mueve_filtro(mut s.v[k], 8); }
+                    let p = s.v[k].paso * 8;
+                    avanza(mut s.v[k], ref s.ram, p);
+                }
+            }
+        }
+        let nada: Array[F32, 2] = [0.0, 0.0];
+        return nada;
+    }
+    let mut izq: F32 = 0.0;
+    let mut der: F32 = 0.0;
+    for k in 0..64 {
+        s.azar = s.azar >> 1 | ((s.azar >> 5 ^ s.azar) & 1) << 16;
+        if s.v[k].fase > 3 { s.ve[k] = 0.0; continue; }
+        let x = suena(mut s, k);
+        let y = x.to_f32() / 32768.0;
+        s.ve[k] = y;
+        if x != 0 {
+            izq += y * s.v[k].izq;
+            der += y * s.v[k].der;
+            let entra: U64 = s.v[k].r[8] >> 4 & 15;
+            if entra > 0 { let i: U64 = s.v[k].r[8] & 15; s.fx.mixs[i] = s.fx.mixs[i] + ((x * s.pesos[entra]) >> 4); }
+        }
+    }
+    if s.cambiado { mira_programa(mut s); }
+    if s.fx.pasos > 0 {
+        efectos.corre(mut s.fx, mut s.ram);
+        for i in 0..16 {
+            if s.fx.sale[i] != 0 {
+                let y = s.fx.sale[i].to_f32() / 32768.0;
+                let g = reparte(s.reg[2048 + i] >> 8 & 15, s.reg[2048 + i] & 31);
+                izq += y * g[0];
+                der += y * g[1];
+            }
+        }
+    }
+    for i in 0..16 { s.fx.mixs[i] = 0; }
+    let total = s.reg[2560] & 15;
+    let fuerza: F32 = if total == 0 { 0.0 } else { tres_menos(15 - total) };
+    let sale: Array[F32, 2] = [izq * fuerza, der * fuerza];
+    sale
+}
+
+/// Reparte el programa de efectos en números sueltos y ve dónde acaba.
+fn mira_programa(s: mut Aica) {
+    s.cambiado = false;
+    s.fx.pasos = 0;
+    for i in 0..128 {
+        let q = 3328 + i * 4;
+        let a = s.reg[q];
+        let b = s.reg[q + 1];
+        let c = s.reg[q + 2];
+        let d = s.reg[q + 3];
+        efectos.pon_paso(mut s.fx, i, a >> 9 & 127, a >> 8 & 1, a >> 1 & 127, b, b >> 7 & 63, b >> 6 & 1, b >> 1 & 31, c, d >> 15 & 1, s.reg[3072 + i], s.reg[3200 + (d >> 9 & 63)], (d >> 8 & 1) << 1 | d >> 7 & 1, a | b | c | d != 0);
+    }
+}
+
+/// Lo que se oye de una voz, para escribir sus notas.
+pub fn escucha(s: ref Aica, k: U64) -> Oida requires k < 64 "hay 64 voces" {
+    if s.v[k].fase > 3 { return oida.nada(); }
+    if s.v[k].r[9] >> 8 & 15 == 0 and s.v[k].r[8] >> 4 & 15 == 0 { return oida.nada(); }
+    let menos: I32 = if s.v[k].r[10] & 64 != 0 { 0 } else { s.v[k].falta + (s.v[k].r[10] >> 8 & 255) * 4 };
+    // A la mitad de decibelios, para que lo flojo también se vea.
+    let i: U64 = if menos > 1023 { 1023 } else { menos / 2 };
+    let fuerza: U32 = s.baja[i] >> 9;
+    if fuerza == 0 { return oida.nada(); }
+    let vol = if fuerza > 63 { 63 } else { fuerza };
+    if s.v[k].r[0] & 1024 != 0 { return oida.ruido(vol, 1, s.v[k].golpes); }
+    oida.muestra(s.v[k].paso.to_f64() / 262144.0 * por_segundo(), vol, oida.junta((s.v[k].r[0] & 127) << 16 | s.v[k].r[1], s.v[k].r[3]), s.v[k].golpes)
+}
