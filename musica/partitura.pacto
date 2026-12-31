@@ -2,6 +2,7 @@ module musica.partitura level 1
 
 use comun.bytes
 use musica.cancion
+use musica.famitracker
 use musica.cancion.{Cancion}
 
 // La partitura de lo que suena, para enseñarla como en un tracker: filas que bajan, y en cada canal la nota, el sonido, el volumen
@@ -23,12 +24,13 @@ pub fn abre(n: U64) -> Sitio { Sitio { orden: n >> 40, compas: n >> 16 & 1048575
 pub fn hay(c: ref Cancion) -> Bool {
     if c.modulo.len() > 0 { return c.con_xm.len() + c.con_it.len() > 0 and c.modulo[0].patrones.len() > 0; }
     for a in c.con_adlib { return a.con_hsc.len() + a.con_a2m.len() + a.con_pistas.len() > 0; }
-    false
+    c.con_fami.len() > 0
 }
 
 /// La fila que suena ahora mismo.
 pub fn ahora(c: ref Cancion) -> U64 {
     for e in c.con_xm { return e.oye; }
+    for e in c.con_fami { return e.oye; }
     for e in c.con_it { return e.oye; }
     for a in c.con_adlib {
         for h in a.con_hsc { return h.oye; }
@@ -48,6 +50,7 @@ pub fn filas(c: ref Cancion, compas: U64) -> U64 {
         for h in a.con_a2m { return h.a.filas; }
         for h in a.con_pistas { return h.filas; }
     }
+    for f in c.con_fami { return famitracker.filas(ref f); }
     64
 }
 
@@ -98,6 +101,21 @@ pub fn casilla(c: ref Cancion, compas: U64, fila: U64, canal: U64) -> Casilla ef
         return Casilla {
             nota: if nota > 120 { if nota == 255 and not m.es_s3m { 255 } else { if nota > 252 { 254 } else { 0 } } } else { nota }, sonido: m.celdas[i + 1],
             volumen: if v == 0 { "" } else { dos(v - 1) }, efecto: if e == 0 { "" } else { letra(e) + dos(n) },
+        };
+    }
+    for f in c.con_fami {
+        let p = famitracker.celda(ref f, compas, fila, canal);
+        if p == 0 { return vacia(); }
+        let nota: U32 = f.celdas[p];
+        let octava: U32 = f.celdas[p + 1];
+        let ins: U32 = f.celdas[p + 2];
+        let v: U32 = f.celdas[p + 3];
+        let e: U32 = f.celdas[p + 4];
+        // Las letras de sus órdenes, tal como las enseña el programa.
+        let l = ["", "F", "B", "D", "C", "E", "3", "", "H", "I", "0", "4", "7", "P", "G", "Z", "1", "2", "V", "Y", "Q", "R", "A", "S", "X", "M", "H", "I", "J", "W", "H", "I", "J"];
+        return Casilla {
+            nota: if nota == 14 { 254 } else { if nota == 13 { 255 } else { if nota == 0 or nota > 12 { 0 } else { octava * 12 + nota } } },
+            sonido: if ins > 63 { 0 } else { ins + 1 }, volumen: if v > 15 { "" } else { cifra(v) }, efecto: if e == 0 { "" } else { (if e < 33 { l[e] } else { "*" }) + dos(f.celdas[p + 5]) },
         };
     }
     for a in c.con_adlib {

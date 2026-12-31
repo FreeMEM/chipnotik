@@ -39,7 +39,7 @@ pub fn ficha(d: ref List[U8]) -> Ficha effects { alloc } {
 }
 
 /// Los chips que añade el cartucho. Hay ficheros con todos marcados que no llevan ninguno.
-fn chips(d: ref List[U8]) -> U32 { let c: U32 = bytes.u8(ref d, 123) & 63; if c & 2 != 0 and c != 2 { 0 } else { c } }
+fn chips(d: ref List[U8]) -> U32 { let c: U32 = bytes.u8(ref d, 123) & 63; if c == 63 { 0 } else { c } }
 
 fn llama(m: mut Maquina, donde: U32) {
     m.cpu.sp = 255;
@@ -49,10 +49,9 @@ fn llama(m: mut Maquina, donde: U32) {
     m.ocioso = false;
 }
 
-/// Prepara una canción. Las que llevan el chip VRC7 (dos juegos) no se saben tocar.
+/// Prepara una canción.
 pub fn monta(d: ref List[U8], cual: U64, salida: U32) -> Option[Maquina] effects { alloc } {
     let f = ficha(ref d);
-    if f.chips & 2 != 0 { return None; }
     let carga: U64 = bytes.u16(ref d, 8);
     let mut bancos = false;
     for i in 0..8 { if d[112 + i] != 0 { bancos = true; } }

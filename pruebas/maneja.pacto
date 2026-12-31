@@ -1,0 +1,92 @@
+module pruebas.maneja level 1
+
+use bibliotecas.sdl
+use bibliotecas.sdl.{Evento, Tecla}
+use ventana.lienzo
+use ventana.retro
+use ventana.estilo
+
+// Maneja el reproductor con órdenes escritas, una por línea, como lo haría una persona:
+//
+//   escribe TEXTO   borra   intro   tab   escape   abajo N   control LETRA   clic X Y   doble X Y   derecho X Y
+//   suprime   baja (Ctrl+Mayús+Abajo)
+//   espera MILÉSIMAS   foto NOMBRE   dice
+//
+// "dice" cuenta qué hay en la lista y qué suena. Con SDL_VIDEODRIVER=dummy y SDL_AUDIODRIVER=dummy ni se ve ni se oye.
+
+fn numero(t: ref Text, i: U64) -> I64 effects { alloc } {
+    let p = t.split(" ");
+    if i < p.len() { p[i].parse_int().unwrap_or(0) } else { 0 }
+}
+
+fn main(c: Key[Console], leer: Key[FsRead], escribir: Key[FsWrite], tiempo: Key[Clock]) -> Result[(), Text] effects { par, extern, console.print, console.read, alloc, clock.read, fs.read, fs.write } {
+    let db = retro.abre_coleccion(ref leer, ref escribir)?;
+    let v = sdl.abrir_ventana(ref "Prueba", 1120, 720)?;
+    let s = sdl.abrir_sonido(48000, 2)?;
+    let mut t = estilo.abre_letras()?;
+    let mut a = retro.nueva(ref leer, ref db, 1);
+    let mut l = lienzo.nuevo(1120, 720);
+    while a.faltan.len() > 0 { retro.mira(mut a, ref leer, ref s, ref db); }
+    let mut hay = true;
+    while hay {
+        let o = match c.read_line() { Some(x) => x, None => "" };
+        let que = o.split(" ")[0].copy();
+        let mut eventos: List[Evento] = [];
+        let mut espera: I64 = 0;
+        if que == "" { hay = false; }
+        if que == "escribe" {
+            let mut primera = true;
+            let mut otras = false;
+            for p in o.split(" ") {
+                if not primera {
+                    if otras { eventos.push(Evento.Pulsa(Tecla.Espacio, false, false)); }
+                    otras = true;
+                    eventos.push(Evento.Pulsa(Tecla.Letra(p.copy()), false, false));
+                }
+                primera = false;
+            }
+        }
+        if que == "borra" { eventos.push(Evento.Pulsa(Tecla.Borrar, false, false)); }
+        if que == "intro" { eventos.push(Evento.Pulsa(Tecla.Intro, false, false)); }
+        if que == "tab" { eventos.push(Evento.Pulsa(Tecla.Tabulador, false, false)); }
+        if que == "escape" { eventos.push(Evento.Pulsa(Tecla.Escape, false, false)); }
+        if que == "espacio" { eventos.push(Evento.Pulsa(Tecla.Espacio, false, false)); }
+        if que == "derecha" { eventos.push(Evento.Pulsa(Tecla.Derecha, false, false)); }
+        if que == "siguiente" { eventos.push(Evento.Pulsa(Tecla.Derecha, false, true)); }
+        if que == "abajo" { for i in 0..numero(ref o, 1) { let _i = i; eventos.push(Evento.Pulsa(Tecla.Abajo, false, false)); } }
+        if que == "control" { eventos.push(Evento.Pulsa(Tecla.Letra(o.split(" ")[1].copy()), false, true)); }
+        if que == "suprime" { eventos.push(Evento.Pulsa(Tecla.Suprimir, false, false)); }
+        if que == "baja" { eventos.push(Evento.Pulsa(Tecla.Abajo, true, true)); }
+        if que == "derecho" { eventos.push(Evento.Boton(numero(ref o, 1), numero(ref o, 2), 3, true, 1)); }
+        if que == "clic" or que == "doble" {
+            eventos.push(Evento.Raton(numero(ref o, 1), numero(ref o, 2)));
+            eventos.push(Evento.Boton(numero(ref o, 1), numero(ref o, 2), 1, true, if que == "doble" { 2 } else { 1 }));
+            eventos.push(Evento.Boton(numero(ref o, 1), numero(ref o, 2), 1, false, 1));
+        }
+        if que == "espera" { espera = numero(ref o, 1); }
+        for e in eventos { retro.atiende(mut a, e.copy(), mut t, ref leer, ref escribir, ref s, ref db, ref v, 1120, 720); }
+        let t0 = sdl.ahora();
+        let mut otra = true;
+        while otra {
+            retro.alimenta(mut a, ref leer, ref s, ref db);
+            retro.mira(mut a, ref leer, ref s, ref db);
+            let _n = retro.mira_web(mut a, ref leer, ref escribir, ref s, ref db);
+            sdl.esperar(4);
+            let van: I64 = sdl.ahora() - t0;
+            otra = van < espera;
+        }
+        if que == "dice" {
+            c.print("lista de " + a.fichas.len().to_text() + ", web " + a.web.total.to_text() + ", pestañas " + a.nombres.len().to_text() + ", aviso [" + a.aviso + "]");
+            for i in 0..a.nombres.len() { if i < 7 { c.print("  pestaña " + a.nombres[i]); } }
+            for i in 0..a.fichas.len() { if i < 3 { c.print("  " + a.fichas[i].ruta + " | " + a.fichas[i].titulo + " | " + a.fichas[i].autor + " | " + a.fichas[i].formato + " | " + a.fichas[i].maquina); } }
+            for x in a.actual { c.print("  actual " + x.ruta + " | " + x.titulo + " | " + x.autor); }
+            for x in a.sonando { c.print("  suena, va por " + (x.pos / 48).to_text() + " y dura " + (x.dura / 48).to_text()); }
+            if a.en_video { c.print("  vídeo, va por " + a.video_va.to_text() + " de " + a.video_dura.to_text() + (if a.en_marcha { "" } else { ", en pausa" })); }
+        }
+        if que == "foto" {
+            retro.pinta(mut l, mut t, ref a, sdl.pendientes(ref s));
+            match escribir.write_bytes(o.split(" ")[1] + ".bmp", lienzo.foto(ref l)) { Ok(_) => {}, Err(e) => { return Err(e.to_text()); }, }
+        }
+    }
+    Ok(())
+}

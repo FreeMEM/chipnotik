@@ -5,6 +5,7 @@ cd "$(dirname "$0")/.."
 [ -x chipnotik ] || { echo "falta construirlo: ./construir.sh" >&2; exit 1; }
 u="${1:+$1/usr}"; u="${u:-/usr/local}"
 install -Dm755 chipnotik "$u/lib/chipnotik/chipnotik"
+[ ! -x chipnotik-video ] || install -Dm755 chipnotik-video "$u/lib/chipnotik/chipnotik-video"
 install -Dm755 empaquetar/chipnotik "$u/bin/chipnotik"
 install -Dm644 empaquetar/chipnotik.desktop "$u/share/applications/chipnotik.desktop"
 install -Dm644 empaquetar/chipnotik.svg "$u/share/icons/hicolor/scalable/apps/chipnotik.svg"

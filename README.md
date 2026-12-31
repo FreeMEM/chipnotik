@@ -47,10 +47,30 @@ is in Spanish.
 | Control + arrows | another file; volume |
 | Control + F | favorite |
 | Control + L | your lists |
+| Control + K | the queue, what plays next; Enter jumps to one, Delete removes it and Control + Shift + arrows move it |
+| Control + N, right button | add to the queue |
 | Control + O | choose another music folder |
+| Control + E | go to the web, or back to your music |
+| Tab | next folder; on the web, tunes or demos |
 | Control + S, R, G | shuffle, repeat, same loudness for all |
 | Control + P | show or hide the patterns, like in a tracker; if the song has none, the notes each voice is playing |
 | F11, Control + Q | full screen, quit |
+
+### Videos
+
+Videos in your folder (MP4, WebM, MKV, AVI, MOV, OGV and MPEG) show up in the list like any other piece and have their own filter,
+"vídeos". They play inside the window, full screen with F11, and the queue goes on when one ends. This needs `webkit2gtk-4.1`, plus
+`gst-libav` for MP4; without the former, they open in your video player. The program that plays them can only read your folder.
+
+### On the web
+
+"En la web" shows the Chipnotik index with its filters: machine, party placings, year, sort order. A tune is downloaded when you
+pick it, with the files it needs, and stays in `de la web` inside your folder, so next time it plays offline. Demo videos play
+inside Chipnotik if `webkit2gtk-4.1` is installed; otherwise, in your browser.
+
+It only talks to the [Chipnotik site](https://chipnotik.freemem.space), to Modland, where the tunes come from, and to YouTube when
+you watch a video. When you have listened to a tune or a demo from the web for half a minute it tells the site which one, to count its
+plays. It says nothing about the music in your folder, and needs no account.
 
 It also answers to the media keys of your desktop.
 
@@ -61,7 +81,7 @@ It also answers to the media keys of your desktop.
 - **Commodore 64 and VIC-20:** SID, GoatTracker (1 and 2), Sidplayer (the thousands of `.mus` songs of COMPUTE!, also in stereo for two chips), CyberTracker, VIC-Tracker.
 - **Spectrum, CPC and SAM Coupé:** AY, VTX, PT1 to PT3, STC, ASC, SQT, Beepola, TurboFM, Starkos, Arkos Tracker 2 and 3.
 - **Atari:** SNDH, SC68, YMST (Atari ST tunes prepared for MYST on the Amiga), YM, MusicMon 2, SidSound Designer, Magic Synth, SAP.
-- **Consoles:** NES (NSF, also with the VRC6, MMC5, Namco 163, Sunsoft 5B and disk system chips), Super Nintendo (SPC), Game Boy (GBS), Game Boy Advance (GSF), Nintendo DS (2SF, those that use Nintendo's own music driver), PC Engine (HES), PlayStation (PSF), Mega Drive (VGM, VGZ and GYM), Master System, Game Gear and ColecoVision (SGC, VGM and VGZ).
+- **Consoles:** NES (NSF and FamiTracker modules, also with the VRC6, VRC7, MMC5, Namco 163, Sunsoft 5B and disk system chips), Super Nintendo (SPC), Game Boy (GBS), Game Boy Advance (GSF), Nintendo DS (2SF, those that use Nintendo's own music driver), PC Engine (HES), PlayStation (PSF), Mega Drive (VGM, VGZ and GYM), Master System, Game Gear and ColecoVision (SGC, VGM and VGZ).
 - **Arcade:** Capcom boards with the QSound chip (QSF).
 - **MSX and Japanese computers:** KSS, MGSDRV, MPK, MoonBlaster, MuSICA, FAC SoundTracker, MDX, S98, PMD, FMP, EUP.
 - **PC:** S3M, XM, IT, STM, MTM, 669, FAR, ULT, D00, RAD, Loudness ("Tyrian"), RIX (the Softstar games), ROL (AdLib Visual Composer), LucasArts AdLib (Monkey Island, Indiana Jones, Day of the Tentacle), AdLib Tracker 2 (OPL3), Sierra's SCI adventures (King's Quest, Laura Bow; the songs need the game's `patch.003`), KSM ("Ken's Labyrinth"), BAM, MK-Jamz, AMusic, Surprise! AdLib Tracker, Mlat, Digital FM and Master Tracker, IMF (the Id Software and Apogee games), DRO captures from DOSBox, HSC, CMF and more, and MIDI with FluidSynth.
@@ -75,8 +95,8 @@ sound exactly like the original.
 You need the [Pacto](https://github.com/FreeMEM/pacto) compiler, `clang` and these libraries:
 
 ```
-sudo apt install clang pkg-config libsdl3-dev libfluidsynth-dev libsqlite3-dev libfreetype-dev libfontconfig-dev libsystemd-dev   # Debian 13
-sudo pacman -S clang pkgconf sdl3 fluidsynth sqlite freetype2 fontconfig   # Arch
+sudo apt install clang pkg-config libsdl3-dev libfluidsynth-dev libsqlite3-dev libfreetype-dev libfontconfig-dev libsystemd-dev libcurl4-openssl-dev libwebkit2gtk-4.1-dev   # Debian 13
+sudo pacman -S clang pkgconf sdl3 fluidsynth sqlite freetype2 fontconfig curl webkit2gtk-4.1   # Arch
 PACTO=/path/to/pacto ./construir.sh
 ```
 

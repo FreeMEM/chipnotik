@@ -1,0 +1,16 @@
+module pruebas.letras level 1
+
+use bibliotecas.sdl
+
+// Lo que se escribe en el buscador: cada tecla da su letra, también la eñe y las tildes, y una que no es de escribir no da nada.
+
+fn main(c: Key[Console]) -> Result[(), Text] effects { alloc, console.print } {
+    let codigos: List[I32] = [97, 241, 225, 252, 231, 1078];
+    let letras: List[Text] = ["a", "ñ", "á", "ü", "ç", "ж"];
+    for i in 0..codigos.len() {
+        if sdl.letra(codigos[i]).unwrap_or("nada") != letras[i] { return Err("la tecla " + letras[i] + " no da su letra"); }
+    }
+    for codigo in [0, 32, 2048, 1073741912] { if sdl.letra(codigo).is_some() { return Err("una tecla que no es una letra da algo"); } }
+    c.print("letras: bien");
+    Ok(())
+}

@@ -21,7 +21,7 @@ jobs:
       - name: Lo que hace falta
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends build-essential clang curl ca-certificates git pkg-config libsdl3-dev libfluidsynth-dev libsqlite3-dev libfreetype-dev libfontconfig-dev libsystemd-dev
+          apt-get install -y --no-install-recommends build-essential clang curl ca-certificates git pkg-config libsdl3-dev libfluidsynth-dev libsqlite3-dev libfreetype-dev libfontconfig-dev libsystemd-dev libcurl4-openssl-dev libwebkit2gtk-4.1-dev
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
         with:

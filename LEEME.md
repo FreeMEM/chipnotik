@@ -46,10 +46,31 @@ Lee los ficheros de esa carpeta y escribe en ella `coleccion.db`, con tus favori
 | Control + flechas | otro fichero; volumen |
 | Control + F | favorita |
 | Control + L | tus listas |
+| Control + K | la cola, lo que va a sonar; Intro salta a una, Supr la quita y Control + Mayús + flechas la mueve |
+| Control + N, botón derecho | añadir a la cola |
 | Control + O | elegir otra carpeta de música |
+| Control + E | pasar a la web, o volver a tu música |
+| Tabulador | la carpeta siguiente; en la web, canciones o demos |
 | Control + S, R, G | al azar, repetir, todas igual de fuerte |
 | Control + P | enseñar o quitar los patrones, como en un tracker; si la canción no los tiene, las notas que toca cada voz |
 | F11, Control + Q | pantalla completa, salir |
+
+### Vídeos
+
+Los vídeos que haya en la carpeta (MP4, WebM, MKV, AVI, MOV, OGV y MPEG) salen en la lista como una pieza más y tienen su propio
+filtro, "vídeos". Se ven dentro de la ventana, a pantalla completa con F11, y al acabar uno sigue lo siguiente de la cola. Hace
+falta `webkit2gtk-4.1`, y `gst-libav` para los MP4; si no está el primero, se abren en tu reproductor de vídeo. El programa que los
+pone solo puede leer esa carpeta.
+
+### En la web
+
+"En la web" enseña el índice de Chipnotik con sus filtros: máquina, puesto en las parties, año, orden. Una canción se baja al
+pulsarla, con los ficheros que necesite, y se queda en `de la web`, dentro de tu carpeta: la próxima vez suena sin conexión. Los
+vídeos de las demos se ven dentro de Chipnotik si está instalado `webkit2gtk-4.1`; si no, en el navegador.
+
+Solo habla con la [web de Chipnotik](https://chipnotik.freemem.space), con Modland, de donde se bajan las canciones, y con YouTube al
+ver un vídeo. Cuando llevas medio minuto escuchando una canción o una demo de la web, le dice cuál es, para contar sus escuchas. De la
+música de tu carpeta no cuenta nada, y no hace falta cuenta.
 
 También obedece a las teclas multimedia del escritorio.
 
@@ -60,7 +81,7 @@ También obedece a las teclas multimedia del escritorio.
 - **Commodore 64 y VIC-20:** SID, GoatTracker (1 y 2), Sidplayer (las miles de canciones `.mus` de la revista COMPUTE!, también en estéreo para dos chips), CyberTracker, VIC-Tracker.
 - **Spectrum, CPC y SAM Coupé:** AY, VTX, de PT1 a PT3, STC, ASC, SQT, Beepola, TurboFM, Starkos, Arkos Tracker 2 y 3.
 - **Atari:** SNDH, SC68, YMST (las de Atari ST preparadas para MYST, del Amiga), YM, MusicMon 2, SidSound Designer, Magic Synth, SAP.
-- **Consolas:** NES (NSF, también con los chips VRC6, MMC5, Namco 163, Sunsoft 5B y el de discos), Super Nintendo (SPC), Game Boy (GBS), Game Boy Advance (GSF), Nintendo DS (2SF, los que usan el programa de música de Nintendo), PC Engine (HES), PlayStation (PSF), Mega Drive (VGM, VGZ y GYM), Master System, Game Gear y ColecoVision (SGC, VGM y VGZ).
+- **Consolas:** NES (NSF y módulos de FamiTracker, también con los chips VRC6, VRC7, MMC5, Namco 163, Sunsoft 5B y el de discos), Super Nintendo (SPC), Game Boy (GBS), Game Boy Advance (GSF), Nintendo DS (2SF, los que usan el programa de música de Nintendo), PC Engine (HES), PlayStation (PSF), Mega Drive (VGM, VGZ y GYM), Master System, Game Gear y ColecoVision (SGC, VGM y VGZ).
 - **Recreativas:** las de Capcom con chip QSound (QSF).
 - **MSX y ordenadores japoneses:** KSS, MGSDRV, MPK, MoonBlaster, MuSICA, FAC SoundTracker, MDX, S98, PMD, FMP, EUP.
 - **PC:** S3M, XM, IT, STM, MTM, 669, FAR, ULT, D00, RAD, Loudness ("Tyrian"), RIX (los juegos de Softstar), ROL (Visual Composer de AdLib), los de LucasArts (Monkey Island, Indiana Jones, Day of the Tentacle), AdLib Tracker 2 (OPL3), las aventuras SCI de Sierra (King's Quest, Laura Bow; hace falta el `patch.003` del juego), KSM ("Ken's Labyrinth"), BAM, MK-Jamz, AMusic, Surprise! AdLib Tracker, Mlat, Digital FM y Master Tracker, IMF (los juegos de Id Software y Apogee), capturas DRO de DOSBox, HSC, CMF y más, y MIDI con FluidSynth.
@@ -74,8 +95,8 @@ que no suenen exactamente como el original.
 Hacen falta el compilador de [Pacto](https://github.com/FreeMEM/pacto), `clang` y estas bibliotecas:
 
 ```
-sudo apt install clang pkg-config libsdl3-dev libfluidsynth-dev libsqlite3-dev libfreetype-dev libfontconfig-dev libsystemd-dev   # Debian 13
-sudo pacman -S clang pkgconf sdl3 fluidsynth sqlite freetype2 fontconfig   # Arch
+sudo apt install clang pkg-config libsdl3-dev libfluidsynth-dev libsqlite3-dev libfreetype-dev libfontconfig-dev libsystemd-dev libcurl4-openssl-dev libwebkit2gtk-4.1-dev   # Debian 13
+sudo pacman -S clang pkgconf sdl3 fluidsynth sqlite freetype2 fontconfig curl webkit2gtk-4.1   # Arch
 PACTO=/ruta/de/pacto ./construir.sh
 ```
 
