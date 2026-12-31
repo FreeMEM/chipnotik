@@ -1,0 +1,81 @@
+module pruebas.rompe_usf level 1
+
+use musica.fichero
+use musica.psf
+use musica.usf
+
+// Estropea las canciones USF de la Nintendo 64 y comprueba que ninguna hace caer al reproductor: el fichero, la memoria con el juego, los
+// registros de los dos procesadores, los mandos de los aparatos y las traducciones de direcciones. Lee nombres de fichero (dentro de --root)
+// hasta una línea vacía.
+fn main(c: Key[Console], disco: Key[FsRead]) -> Result[(), Text] effects { alloc, fs.read, console.print, console.read } {
+    let mut sale: List[F32] = [];
+    for _i in 0..4000 { sale.push(0.0); }
+    let mut azar: U64 = 20261231;
+    let mut nombre = c.read_line().unwrap_or("");
+    while not nombre.is_empty() {
+        match fichero.lee(ref disco, ref nombre) {
+            Err(e) => { c.print("no se lee " + nombre + ": " + e); },
+            Ok(d) => {
+                let mut suenan = 0;
+                for vuelta in 0..20 {
+                    // Una de cada cuatro veces se rompe el fichero; las demás, la consola ya encendida.
+                    let mut roto = d.copy();
+                    if vuelta % 4 == 3 {
+                        for i in 0..vuelta * 3 {
+                            azar = ((azar & 2147483647) * 1103515245 + 12345) % 1152921504606846976;
+                            // La mitad de las veces, cerca del principio, donde están los largos de los trozos.
+                            let q = if i % 2 == 0 { (azar >> 8) % 1200 } else { (azar >> 8) % roto.len() };
+                            if q < roto.len() { roto[q] = azar >> 30 & 255; }
+                        }
+                        if vuelta % 8 == 7 { let deja = (azar >> 9) % roto.len(); let mut corto: List[U8] = []; for i in 0..deja { let b = roto[i]; corto.push(b); } roto = corto; }
+                    }
+                    if psf.clase(ref roto) == 0 { continue; }
+                    match usf.monta(ref roto, 32000) {
+                        None => {},
+                        Some(y) => {
+                            let mut q = y;
+                            for _i in 0..vuelta % 3 + 1 { usf.rellena(mut q, mut sale, 2000); }
+                            for ronda in 0..4 {
+                                let cabe: U64 = q.m.ram.len();
+                                for _i in 0..vuelta * 40 {
+                                    azar = ((azar & 2147483647) * 1103515245 + 12345) % 1152921504606846976;
+                                    let b: U32 = azar >> 25 & 4294967295;
+                                    let g = (azar >> 9) % cabe;
+                                    if vuelta % 3 != 1 { q.m.ram[g] = b; }
+                                    if vuelta % 3 != 2 { let h = (azar >> 7) % (cabe / 4); q.m.ram[h] = q.m.ram[h] ^ 1 << (b & 31); }
+                                    if vuelta % 5 == 1 { q.m.chip.codigo[(azar >> 11) % 1024] = b; q.m.chip.datos[(azar >> 13) % 4096] = b & 255; }
+                                }
+                                if vuelta % 2 == 1 {
+                                    for i in 0..32 {
+                                        azar = ((azar & 2147483647) * 1103515245 + 12345) % 1152921504606846976;
+                                        let b: U32 = azar >> 12 & 4294967295;
+                                        if i % 3 == 0 and i > 0 { q.m.r[i] = azar *% 40503; }
+                                        if i % 4 == 1 { q.m.f[i] = azar *% 9176543; }
+                                        if i % 7 == 2 and vuelta % 4 == 1 { q.m.c0[i] = b; }
+                                        q.m.tlb[(azar >> 8) % 128] = b;
+                                    }
+                                    for i in 0..13 { q.m.pi[i] = azar >> i & 4294967295; }
+                                    for i in 0..8 { q.m.si[i] = azar >> (i + 3) & 4294967295; }
+                                    q.m.ai_de = azar >> 6 & 16777208;
+                                    q.m.chip.aqui = azar >> 5 & 8184;
+                                    q.m.chip.alli = azar >> 9 & 16777208;
+                                }
+                                if vuelta % 5 == 2 { q.m.pc = azar >> 5 & 8388604 | 2147483648; q.m.sig = q.m.pc + 4; }
+                                if vuelta % 5 == 4 { q.m.pc = azar >> 5 & 4294967292; q.m.sig = q.m.pc +% 4; q.m.chip.estado = 0; }
+                                for i in 0..sale.len() { sale[i] = 0.0; }
+                                usf.rellena(mut q, mut sale, 1500);
+                                if ronda == 3 { usf.salta(mut q, 3000); }
+                            }
+                            let mut e = 0.0;
+                            for x in sale { e += (x * x).to_f64(); }
+                            if e > 0.0 { suenan += 1; }
+                        },
+                    }
+                }
+                c.print("bien " + nombre + ", siguen sonando " + suenan.to_text() + " de 20");
+            },
+        }
+        nombre = c.read_line().unwrap_or("");
+    }
+    Ok(())
+}
