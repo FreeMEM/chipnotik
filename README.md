@@ -47,11 +47,12 @@ is in Spanish.
 | Control + arrows | another file; volume |
 | Control + F | favorite |
 | Control + L | your lists |
+| Delete | take it out of the list on screen |
 | Control + K | the queue, what plays next; Enter jumps to one, Delete removes it and Control + Shift + arrows move it |
 | Control + N, right button | add to the queue |
 | Control + O | choose another music folder |
 | Control + E | go to the web, or back to your music |
-| Tab | next folder; on the web, tunes or demos |
+| Tab | next folder; on the web, tunes, demos or your account |
 | Control + S, R, G | shuffle, repeat, same loudness for all |
 | Control + P | show or hide the patterns, like in a tracker; if the song has none, the notes each voice is playing |
 | F11, Control + Q | full screen, quit |
@@ -71,6 +72,11 @@ inside Chipnotik if `webkit2gtk-4.1` is installed; otherwise, in your browser.
 It only talks to the [Chipnotik site](https://chipnotik.freemem.space), to Modland, where the tunes come from, and to YouTube when
 you watch a video. When you have listened to a tune or a demo from the web for half a minute it tells the site which one, to count its
 plays. It says nothing about the music in your folder, and needs no account.
+
+If you have one, "mi cuenta" shows your favorites and playlists from the site, and what you change here changes there too. To connect
+it, Chipnotik shows a code and opens your browser, where you say yes: the password is never typed here. What stays on your computer is a
+key that only works for favorites and playlists, in `~/.config/chipnotik/cuenta`. Remove it from the program itself or from your profile
+on the site. [How it works](docs/CUENTA.md), in Spanish.
 
 It also answers to the media keys of your desktop.
 

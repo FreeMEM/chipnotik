@@ -46,11 +46,12 @@ Lee los ficheros de esa carpeta y escribe en ella `coleccion.db`, con tus favori
 | Control + flechas | otro fichero; volumen |
 | Control + F | favorita |
 | Control + L | tus listas |
+| Supr | quitarla de la lista que se ve |
 | Control + K | la cola, lo que va a sonar; Intro salta a una, Supr la quita y Control + Mayús + flechas la mueve |
 | Control + N, botón derecho | añadir a la cola |
 | Control + O | elegir otra carpeta de música |
 | Control + E | pasar a la web, o volver a tu música |
-| Tabulador | la carpeta siguiente; en la web, canciones o demos |
+| Tabulador | la carpeta siguiente; en la web, canciones, demos o tu cuenta |
 | Control + S, R, G | al azar, repetir, todas igual de fuerte |
 | Control + P | enseñar o quitar los patrones, como en un tracker; si la canción no los tiene, las notas que toca cada voz |
 | F11, Control + Q | pantalla completa, salir |
@@ -71,6 +72,11 @@ vídeos de las demos se ven dentro de Chipnotik si está instalado `webkit2gtk-4
 Solo habla con la [web de Chipnotik](https://chipnotik.freemem.space), con Modland, de donde se bajan las canciones, y con YouTube al
 ver un vídeo. Cuando llevas medio minuto escuchando una canción o una demo de la web, le dice cuál es, para contar sus escuchas. De la
 música de tu carpeta no cuenta nada, y no hace falta cuenta.
+
+Si tienes una, "mi cuenta" enseña tus favoritas y tus listas de la web, y lo que cambies aquí cambia también allí. Para conectarla,
+Chipnotik enseña un código y abre el navegador, donde dices que sí: aquí no se escribe la contraseña. Lo que se guarda en tu ordenador
+es una llave que solo sirve para las favoritas y las listas, en `~/.config/chipnotik/cuenta`. Se quita desde el propio programa o desde tu
+perfil en la web. [Cómo funciona](docs/CUENTA.md).
 
 También obedece a las teclas multimedia del escritorio.
 
