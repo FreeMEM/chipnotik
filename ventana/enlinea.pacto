@@ -482,6 +482,19 @@ fn es_lista(t: ref Text) -> Bool effects { alloc } {
     true
 }
 
+/// Las listas de la cuenta, sin las favoritas: su código y su nombre.
+pub fn mis_listas(w: ref Web) -> List[Valor] effects { alloc } {
+    let mut l: List[Valor] = [];
+    for f in w.partes[2].filtros { if f.clave == "lista" { for v in f.valores { if es_lista(ref v.clave) { l.push(v.copy()); } } } }
+    l
+}
+
+/// Mete una canción o un vídeo en una de esas listas.
+pub fn mete(w: mut Web, codigo: ref Text, nombre: ref Text, id: ref Text) effects { alloc } {
+    if not w.cuenta.hay or not es_id(ref id) or not es_lista(ref codigo) or w.cuenta.cambios.len() > 50 { return (); }
+    w.cuenta.cambios.push(Cambio { ruta: "/api/escritorio/lista/" + codigo + "/pon/" + id, cuerpo: "", bien: "Guardada en " + nombre, mal: "No he podido guardarla en " + nombre, id: "", era: false, de_listas: true });
+}
+
 /// Mete una canción o un vídeo en una lista de la cuenta, por su nombre. Si no hay ninguna que se llame así, la crea.
 pub fn a_lista(w: mut Web, nombre: ref Text, id: ref Text) -> Text effects { alloc } {
     if not w.cuenta.hay or not es_id(ref id) { return "Conéctate antes a tu cuenta, en \"mi cuenta\""; }
@@ -494,7 +507,7 @@ pub fn a_lista(w: mut Web, nombre: ref Text, id: ref Text) -> Text effects { all
     }
     if esa.len() > 0 {
         if esa[0] == "" { favorita(mut w, ref id, true); return bien; }
-        if es_lista(ref esa[0]) { w.cuenta.cambios.push(Cambio { ruta: "/api/escritorio/lista/" + esa[0] + "/pon/" + id, cuerpo: "", bien: bien, mal: mal, id: "", era: false, de_listas: true }); }
+        mete(mut w, ref esa[0], ref nombre, ref id);
         return "";
     }
     w.cuenta.cambios.push(Cambio { ruta: "/api/escritorio/lista", cuerpo: "titulo=" + red.escapa(ref nombre, false) + "&cancion=" + id, bien: "Guardada en " + nombre + ", que es nueva", mal: mal, id: "", era: false, de_listas: true });

@@ -35,6 +35,9 @@ keep their samples in separate files (TFMX, for example) need all of them: drag 
 Above the list there is a filter for each folder inside yours: `amiga`, `c64`, `msx`… If everything is inside a single one, you get the
 folders inside it.
 
+To put what is playing in a list, press "+ lista", next to the heart: you get your lists and "Lista nueva…" (new list). For any other
+song, use the right button. Songs from the web go to the lists in your account, and the ones in your folder, to lists kept in the folder.
+
 It reads the files of that folder and writes in it `coleccion.db`, with your favorites and lists, and whatever you drag. The window
 is in Spanish.
 
@@ -46,10 +49,11 @@ is in Spanish.
 | Shift + Left, Right | another song inside the same file |
 | Control + arrows | another file; volume |
 | Control + F | favorite |
-| Control + L | your lists |
+| right button | what you can do with a song: play it, queue it, favorite it, put it in a list |
+| Control + L | put it in a list by typing its name |
 | Delete | take it out of the list on screen |
 | Control + K | the queue, what plays next; Enter jumps to one, Delete removes it and Control + Shift + arrows move it |
-| Control + N, right button | add to the queue |
+| Control + N | add to the queue |
 | Control + O | choose another music folder |
 | Control + E | go to the web, or back to your music |
 | Tab | next folder; on the web, tunes, demos or your account |

@@ -35,6 +35,9 @@ guardan sus muestras aparte (TFMX, por ejemplo) necesitan todos sus ficheros: ar
 Encima de la lista hay un filtro por cada carpeta que haya dentro de la tuya: `amiga`, `c64`, `msx`… Si todo está dentro de una sola,
 salen las de dentro de esa.
 
+Para meter en una lista la que suena, pulsa "+ lista", al lado del corazón: salen tus listas y "Lista nueva…". Con cualquier otra, el
+botón derecho. Las de la web van a las listas de tu cuenta, y las de tu carpeta, a las de la carpeta.
+
 Lee los ficheros de esa carpeta y escribe en ella `coleccion.db`, con tus favoritas y tus listas, y lo que arrastres.
 
 | Tecla | Qué hace |
@@ -45,10 +48,11 @@ Lee los ficheros de esa carpeta y escribe en ella `coleccion.db`, con tus favori
 | Mayús + Izquierda, Derecha | otra canción del mismo fichero |
 | Control + flechas | otro fichero; volumen |
 | Control + F | favorita |
-| Control + L | tus listas |
+| botón derecho | lo que se puede hacer con una canción: tocarla, a la cola, favorita, a una lista |
+| Control + L | meterla en una lista escribiendo su nombre |
 | Supr | quitarla de la lista que se ve |
 | Control + K | la cola, lo que va a sonar; Intro salta a una, Supr la quita y Control + Mayús + flechas la mueve |
-| Control + N, botón derecho | añadir a la cola |
+| Control + N | añadir a la cola |
 | Control + O | elegir otra carpeta de música |
 | Control + E | pasar a la web, o volver a tu música |
 | Tabulador | la carpeta siguiente; en la web, canciones, demos o tu cuenta |

@@ -1,0 +1,119 @@
+module ventana.menu level 1
+
+use musica.coleccion.{Ficha}
+use ventana.lienzo
+use ventana.lienzo.{Lienzo}
+use ventana.estilo
+use ventana.estilo.{Letras, claro, medio, tenue, realce, blanco, mayor, menor}
+
+// Un menú que sale encima de la ventana, con el ratón o con las flechas. Aquí está cómo es y dónde cae; lo que hace cada línea lo
+// sabe quien lo abre.
+
+/// Una línea: lo que dice, qué hace y con qué. Si no hace nada (0), es un letrero que separa lo de arriba de lo de abajo.
+pub type Linea { dice: Text, que: U32, dato: Text }
+
+/// Un menú abierto. `de` es la canción para la que se abrió, si es para una. `va` es la línea elegida, o cuántas hay si ninguna.
+/// Sale en `x`, `y`, hacia abajo o hacia arriba, sin pasar de `tope` por la derecha. Si no cabe entero, `primera` es la primera que se ve.
+pub type Menu { de: List[Ficha], lineas: List[Linea], va: U64, primera: U64, x: I32, y: I32, an: I32, sube: Bool, tope: I32 }
+
+fn alto() -> I32 { 28 }
+fn borde() -> I32 { 6 }
+
+/// Un menú nuevo, del ancho de lo más largo que dice.
+pub fn abre(t: mut Letras, de: List[Ficha], lineas: List[Linea], x: I32, y: I32, sube: Bool, tope: I32) -> Menu effects { extern, alloc } {
+    let mut an: I32 = 170;
+    for l in lineas { an = mayor(an, lienzo.mide(mut t.normal, ref l.dice) + 36); }
+    let ninguna = lineas.len();
+    Menu { de: de, lineas: lineas, va: ninguna, primera: 0, x: x, y: y, an: menor(an, 320), sube: sube, tope: tope }
+}
+
+/// Cuántas líneas se ven en una ventana de alto `al`.
+fn caben(m: ref Menu, al: I32) -> U64 {
+    let sitio: U64 = mayor(1, (al - 16 - 2 * borde()) / alto());
+    if m.lineas.len() < sitio { m.lineas.len() } else { sitio }
+}
+
+/// Su esquina de arriba.
+fn esquina_x(m: ref Menu) -> I32 { mayor(8, menor(m.x, m.tope - m.an - 8)) }
+fn esquina_y(m: ref Menu, al: I32) -> I32 {
+    let n: I32 = caben(ref m, al);
+    let todo = n * alto() + 2 * borde();
+    mayor(8, menor(if m.sube { m.y - todo } else { m.y }, al - todo - 8))
+}
+
+/// ¿Está ese punto encima del menú?
+pub fn dentro(m: ref Menu, x: I32, y: I32, al: I32) -> Bool {
+    let n: I32 = caben(ref m, al);
+    let ex = esquina_x(ref m);
+    let ey = esquina_y(ref m, al);
+    x >= ex and x < ex + m.an and y >= ey and y < ey + n * alto() + 2 * borde()
+}
+
+/// Elige la línea que hay debajo del ratón, o ninguna.
+pub fn apunta(m: mut Menu, x: I32, y: I32, al: I32) {
+    let ninguna = m.lineas.len();
+    let k = y - esquina_y(ref m, al) - borde();
+    m.va = ninguna;
+    if not dentro(ref m, x, y, al) or k < 0 { return (); }
+    let fila: U64 = k / alto();
+    if fila < caben(ref m, al) { m.va = m.primera + fila; }
+    if m.va < ninguna and m.lineas[m.va].que == 0 { m.va = ninguna; }
+}
+
+/// La siguiente línea que hace algo, o la anterior, dando la vuelta al llegar al final.
+pub fn mueve(m: mut Menu, abajo: Bool, al: I32) {
+    let n = m.lineas.len();
+    if n == 0 { return (); }
+    for _i in 0..n {
+        m.va = if abajo { if m.va + 1 < n { m.va + 1 } else { 0 } } else { if m.va == 0 or m.va > n { n - 1 } else { m.va - 1 } };
+        if m.lineas[m.va].que > 0 {
+            let c = caben(ref m, al);
+            if m.va < m.primera { m.primera = m.va; }
+            if m.va >= m.primera + c { m.primera = m.va + 1 - c; }
+            return ();
+        }
+    }
+    m.va = n;
+}
+
+/// Mueve lo que se ve, con la rueda del ratón.
+pub fn rueda(m: mut Menu, pasos: I32, al: I32) {
+    let p: I64 = m.primera;
+    let sobran: I64 = m.lineas.len() - caben(ref m, al);
+    let q = p - pasos;
+    m.primera = if q < 0 { 0 } else { if q > sobran { sobran } else { q } };
+}
+
+/// La línea elegida: ninguna o una.
+pub fn elegida(m: ref Menu) -> List[Linea] effects { alloc } { if m.va < m.lineas.len() and m.lineas[m.va].que > 0 { [m.lineas[m.va].copy()] } else { [] } }
+
+/// Lo pinta encima de lo que haya.
+pub fn pinta(l: mut Lienzo, t: mut Letras, m: ref Menu) effects { extern, alloc } {
+    let n = caben(ref m, l.al);
+    let filas: I32 = n;
+    let x = esquina_x(ref m);
+    let y = esquina_y(ref m, l.al);
+    let todo = filas * alto() + 2 * borde();
+    lienzo.redonda(mut l, x - 3, y - 1, m.an + 6, todo + 6, 11, 4278190080, 110);
+    lienzo.redonda(mut l, x - 1, y - 1, m.an + 2, todo + 2, 9, tenue(), 255);
+    lienzo.redonda(mut l, x, y, m.an, todo, 8, realce(), 255);
+    for k in 0..n {
+        let i = m.primera + k;
+        let fila: I32 = k;
+        let ly = y + borde() + fila * alto();
+        if i < m.lineas.len() {
+            let letrero = m.lineas[i].que == 0;
+            if letrero and k > 0 { lienzo.caja(mut l, x + 1, ly, m.an - 2, 1, tenue()); }
+            if i == m.va { lienzo.redonda(mut l, x + 4, ly, m.an - 8, alto(), 5, tenue(), 255); }
+            let _d = lienzo.escribe(mut l, mut t.normal, x + 16, ly + 19, m.an - 28, ref m.lineas[i].dice, if letrero { medio() } else { if i == m.va { blanco() } else { claro() } });
+        }
+    }
+    // Hay más de las que se ven.
+    if m.lineas.len() > n {
+        let total: I32 = m.lineas.len();
+        let desde: I32 = m.primera;
+        let hueco = todo - 2 * borde();
+        let largo = mayor(20, hueco * filas / total);
+        lienzo.redonda(mut l, x + m.an - 7, y + borde() + (hueco - largo) * desde / mayor(1, total - filas), 4, largo, 2, medio(), 255);
+    }
+}
