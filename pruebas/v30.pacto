@@ -1,0 +1,67 @@
+module pruebas.v30 level 1
+
+use maquinas.v30
+use maquinas.wonder
+
+// Hace muchas órdenes del V30 al azar, de las que solo tocan registros, y escribe cada una con lo que había antes y lo que queda. Sirve
+// para compararlas con las de un procesador de verdad, que son las mismas: bytes de la orden, registros, señales, y qué señales no
+// están definidas en ella.
+fn main(c: Key[Console]) -> Result[(), Text] effects { console.print, alloc } {
+    let mut rom: List[U8] = [];
+    for _i in 0..65536 { rom.push(255); }
+    let mut m = wonder.nueva(ref rom, 48000);
+    let mut z: U64 = 88172645463325252;
+    for _n in 0..300000 {
+        z = (z *% 6364136223846793005) +% 1442695040888963407;
+        let q: U32 = (z >> 33) & 1048575;
+        z = (z *% 6364136223846793005) +% 1442695040888963407;
+        let y: U32 = (z >> 33) & 1048575;
+        let w = q & 1;
+        // Un byte se saca de los ocho medios registros; dos, de los cuatro primeros enteros.
+        let a = if w == 1 { (y & 3) } else { y & 7 };
+        let b = if w == 1 { ((y >> 3) & 3) } else { (y >> 3) & 7 };
+        let par = 192 | b << 3 | a;
+        let mut o: List[U32] = [];
+        let mut quita: U32 = 0;
+        let cual = (q >> 4) % 12;
+        if cual < 4 { let k = (q >> 9) & 7; o = [k << 3 | (q >> 13) & 2 | w, par]; if k == 1 or k == 4 or k == 6 { quita = 16; } }
+        if cual == 4 { o = [132 | w, par]; quita = 16; }
+        if cual == 5 { o = [134 | w, par]; }
+        if cual == 6 {
+            let k = (q >> 9) & 7;
+            let n = (y >> 8) & 31;
+            let g = if k == 6 { 4 } else { k };
+            o = [192 | w, 192 | g << 3 | a, n];
+            quita = if n == 1 { if g < 4 { 0 } else { 16 } } else { if g < 4 { 2048 } else { 2064 } };
+            // Con un byte, y más de ocho veces, el acarreo de los desplazamientos no está definido.
+            if w == 0 and n > 7 { quita = quita | 1; }
+        }
+        if cual == 7 { let k = 2 + ((q >> 9) & 1); o = [246 | w, 192 | k << 3 | a]; }
+        if cual == 8 { let k = 4 + ((q >> 9) & 1); o = [246 | w, 192 | k << 3 | a]; quita = 212; }
+        if cual == 9 { o = [254 | w, 192 | ((q >> 9) & 1) << 3 | a]; }
+        if cual == 10 { o = if q & 512 == 0 { [152 | w] } else { if q & 1024 == 0 { [158 | w] } else { [107, 192 | ((y >> 3) & 3) << 3 | (y & 3), (y >> 6) & 255] } }; if o[0] == 107 { quita = 212; } }
+        if cual == 11 { let k = 6 + ((q >> 9) & 1); o = [246 | w, 192 | k << 3 | a]; quita = 2261; }
+        for i in 0..4 { z = (z *% 6364136223846793005) +% 1442695040888963407; let v: U32 = (z >> 40) & 65535; m.r[i] = if (z >> 34) & 7 == 0 { v & 32769 } else { v }; }
+        if cual == 11 {
+            // Que quepa el cociente: el alto, más pequeño que el divisor.
+            if w == 1 { m.r[2] = 0; m.r[0] = m.r[0] & 32767; } else { m.r[0] = m.r[0] & 127; }
+            let e = if w == 1 { m.r[a & 3] } else { if a < 4 { m.r[a & 3] & 255 } else { m.r[a & 3] >> 8 } };
+            if e == 0 { continue; }
+        }
+        let f: U32 = ((z >> 20) & 2261) | 2;
+        v30.pon_estado(mut m, f);
+        let mut dice = o.len().to_text();
+        for i in 0..4 { let x: U32 = if i < o.len() { o[i] } else { 0 }; dice = dice + " " + x.to_text(); }
+        for i in 0..4 { dice = dice + " " + m.r[i].to_text(); }
+        dice = dice + " " + f.to_text();
+        for i in 0..o.len() { m.ram[1024 + i] = o[i] & 255; }
+        m.ram[1024 + o.len()] = 144;
+        m.s[1] = 0;
+        m.ip = 1024;
+        let t = m.t;
+        v30.anda(mut m, t + 1);
+        for i in 0..4 { dice = dice + " " + m.r[i].to_text(); }
+        c.print(dice + " " + v30.estado(ref m).to_text() + " " + quita.to_text());
+    }
+    Ok(())
+}

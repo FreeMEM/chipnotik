@@ -1,0 +1,98 @@
+module musica.wsr level 1
+
+use comun.bytes
+use maquinas.v30
+use maquinas.wonder
+use maquinas.wonder.{Wonder}
+use musica.resumen
+
+// Los ficheros WSR de la WonderSwan: el trozo del cartucho que toca la música, con un arranque que lee en un registro el número de la
+// canción. Acaban en una marca y la ficha normal de un cartucho. Como en los HES, no dicen cuántas canciones llevan: se le pide un
+// número de 0 a 255, y muchos son efectos o no son nada.
+
+pub type Wsr { m: Wonder, meta: F64, paso: F64 }
+
+/// ¿Es un WSR?
+pub fn es(d: ref List[U8]) -> Bool effects { alloc } { d.len() >= 65536 and d.len() <= 16777216 and bytes.pone(ref d, d.len() - 32, ref "WSRF") }
+
+/// El número por el que quiere empezar.
+pub fn primera(d: ref List[U8]) -> U64 { if d.len() < 32 { 0 } else { d[d.len() - 27] } }
+
+/// Prepara un número.
+pub fn monta(d: ref List[U8], cual: U64, salida: U32) -> Wsr effects { alloc } requires salida > 0 "instantes por segundo" {
+    let mut m = wonder.nueva(ref d, salida);
+    m.r[0] = cual & 255;
+    // El reloj de las líneas, ya en marcha: alguno ("With You") le pone el plazo y cuenta con que lo encendió otra parte del juego.
+    m.puerta[162] = 3;
+    Wsr { m: m, meta: 0.0, paso: wonder.reloj() / salida.to_f64() }
+}
+
+/// Sigue el programa una pantalla, sin sonido, y da una huella de lo que suena.
+pub fn sigue(s: mut Wsr) -> U64 {
+    s.meta += 40704.0;
+    v30.anda(mut s.m, s.meta.to_i64());
+    let mut h = resumen.vacia();
+    for k in 0..4 { h = resumen.suma(h, wonder.huella(ref s.m, k, false)); }
+    h
+}
+
+/// La huella más basta: solo las notas, sin sus temblores.
+pub fn gruesas(s: ref Wsr) -> U64 {
+    let mut h = resumen.vacia();
+    for k in 0..4 { h = resumen.suma(h, resumen.gruesa(wonder.huella(ref s.m, k, true))); }
+    h
+}
+
+/// Los segundos que lleva.
+pub fn va_por(s: ref Wsr) -> F64 { s.m.t.to_f64() / wonder.reloj() }
+
+/// Los números que son música: los que en seis segundos siguen cambiando de nota y no repiten a otro.
+pub fn canciones(d: ref List[U8]) -> List[U64] effects { alloc, par } {
+    let mut huellas: List[U64] = [];
+    for _i in 0..256 { huellas.push(0); }
+    let unica = prueba(ref d, primera(ref d));
+    if unica > 1 and prueba(ref d, 1) == unica and prueba(ref d, 77) == unica and prueba(ref d, 200) == unica { return [primera(ref d)]; }
+    par for i in 0..256 with mut huellas { huellas[i] = prueba(ref d, i); }
+    let mut salen: List[U64] = [];
+    for i in 0..256 {
+        let mut nueva = huellas[i] > 1;
+        for k in salen { if huellas[k] == huellas[i] { nueva = false; } }
+        if nueva { salen.push(i); }
+    }
+    if salen.len() == 0 { for i in 0..256 { if salen.len() == 0 and huellas[i] == 1 { salen.push(i); } } }
+    if salen.len() == 0 { salen.push(primera(ref d)); }
+    salen
+}
+
+/// Da 0 si un número no suena, 1 si es un efecto, y si es música, su huella.
+fn prueba(d: ref List[U8], cual: U64) -> U64 effects { alloc } {
+    let mut s = monta(ref d, cual, 8000);
+    let mut huella = resumen.vacia();
+    let callado = gruesas(ref s);
+    let mut antes = callado;
+    let mut algo = false;
+    let mut cambios: U64 = 0;
+    let mut tarde: U64 = 0;
+    for i in 0..450 {
+        // Los que no han dicho nada en segundo y medio no lo van a decir.
+        if i == 110 and not algo { return 0; }
+        // Y los efectos ya se han acabado a los tres.
+        if i == 226 and cambios < 3 { return 1; }
+        let _h = sigue(mut s);
+        let h = gruesas(ref s);
+        if h != callado { algo = true; }
+        if h != antes { cambios += 1; if i > 250 { tarde += 1; } huella = resumen.suma(huella, h); }
+        antes = h;
+    }
+    if not algo { return 0; }
+    if cambios < 6 or tarde < 2 { 1 } else { huella | 2 }
+}
+
+/// Suma `n` instantes de sonido a `sale`.
+pub fn rellena(s: mut Wsr, sale: mut List[F32], n: U64) requires sale.len() >= n * 2 "cada instante lleva dos números" {
+    for i in 0..n {
+        s.meta += s.paso;
+        v30.anda(mut s.m, s.meta.to_i64());
+        wonder.suena(mut s.m, mut sale, i, 28.0);
+    }
+}

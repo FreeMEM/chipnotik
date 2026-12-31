@@ -1,0 +1,637 @@
+module maquinas.v30 level 1
+
+use maquinas.wonder
+use maquinas.wonder.{Wonder}
+
+// El V30MZ de NEC, el procesador de la WonderSwan: las órdenes del 80186, y casi todas en un solo pulso.
+// Hecho a partir de lo publicado: el manual de NEC del V30MZ, con lo que tarda cada orden, y el de Intel del 80186.
+
+fn mascara(w: Bool) -> U32 { if w { 65535 } else { 255 } }
+fn signo(w: Bool) -> U32 { if w { 32768 } else { 128 } }
+/// Un byte con signo, en 16 bits.
+fn ancho(v: U32) -> U32 { if v & 128 != 0 { v & 255 | 65280 } else { v & 255 } }
+
+// ---- La memoria, por segmentos ----
+
+fn lee(m: ref Wonder, seg: U32, d: U32, w: Bool) -> U32 {
+    let b = wonder.lee(ref m, ((seg << 4) + (d & 65535)) & 1048575);
+    if not w { return b; }
+    b | wonder.lee(ref m, ((seg << 4) + ((d + 1) & 65535)) & 1048575) << 8
+}
+
+fn pon(m: mut Wonder, seg: U32, d: U32, w: Bool, v: U32) {
+    wonder.pon(mut m, ((seg << 4) + (d & 65535)) & 1048575, v & 255);
+    if w { wonder.pon(mut m, ((seg << 4) + ((d + 1) & 65535)) & 1048575, (v >> 8) & 255); }
+}
+
+fn coge(m: mut Wonder) -> U32 { let p = m.ip; m.ip = (p + 1) & 65535; lee(ref m, m.s[1], p, false) }
+fn coge16(m: mut Wonder) -> U32 { let b = coge(mut m); let h = coge(mut m); b | h << 8 }
+fn dato(m: mut Wonder, w: Bool) -> U32 { if w { coge16(mut m) } else { coge(mut m) } }
+/// Un salto corto, con signo.
+fn corto(m: mut Wonder) -> U32 { let v = coge(mut m); ancho(v) }
+
+fn mete(m: mut Wonder, v: U32) { m.r[4] = (m.r[4] + 65534) & 65535; let d = m.r[4]; let s = m.s[2]; pon(mut m, s, d, true, v); }
+fn saca(m: mut Wonder) -> U32 { let d = m.r[4]; m.r[4] = (d + 2) & 65535; lee(ref m, m.s[2], d, true) }
+
+// ---- Los registros ----
+
+fn reg(m: ref Wonder, k: U32, w: Bool) -> U32 {
+    if w { return m.r[k & 7]; }
+    if k & 4 == 0 { m.r[k & 3] & 255 } else { m.r[k & 3] >> 8 }
+}
+
+fn pon_reg(m: mut Wonder, k: U32, w: Bool, v: U32) {
+    if w { m.r[k & 7] = v & 65535; return (); }
+    let antes = m.r[k & 3];
+    m.r[k & 3] = if k & 4 == 0 { antes & 65280 | v & 255 } else { antes & 255 | (v & 255) << 8 };
+}
+
+/// El segmento de los datos, si no se ha impuesto otro.
+fn datos(m: ref Wonder) -> U32 { if m.impuesto > 0 { m.s[(m.impuesto - 1) & 3] } else { m.s[3] } }
+
+/// Lee qué registro y qué sitio usa la orden.
+fn modo(m: mut Wonder) {
+    let b = coge(mut m);
+    m.mod = b;
+    let cual = b & 7;
+    let como = b >> 6;
+    if como == 3 { return (); }
+    let mut d: U32 = 0;
+    let mut pila = false;
+    if cual == 0 { d = m.r[3] + m.r[6]; }
+    if cual == 1 { d = m.r[3] + m.r[7]; }
+    if cual == 2 { d = m.r[5] + m.r[6]; pila = true; }
+    if cual == 3 { d = m.r[5] + m.r[7]; pila = true; }
+    if cual == 4 { d = m.r[6]; }
+    if cual == 5 { d = m.r[7]; }
+    if cual == 6 { if como == 0 { d = coge16(mut m); } else { d = m.r[5]; pila = true; } }
+    if cual == 7 { d = m.r[3]; }
+    if como == 1 { d += corto(mut m); }
+    if como == 2 { d += coge16(mut m); }
+    m.des = d & 65535;
+    m.seg = if pila and m.impuesto == 0 { m.s[2] } else { datos(ref m) };
+}
+
+fn en_memoria(m: ref Wonder) -> Bool { m.mod < 192 }
+fn quien(m: ref Wonder) -> U32 { (m.mod >> 3) & 7 }
+fn lee_e(m: mut Wonder, w: Bool) -> U32 { if en_memoria(ref m) { m.t += 1; lee(ref m, m.seg, m.des, w) } else { reg(ref m, m.mod, w) } }
+fn pon_e(m: mut Wonder, w: Bool, v: U32) {
+    if en_memoria(ref m) { m.t += 1; let s = m.seg; let d = m.des; pon(mut m, s, d, w, v); } else { let k = m.mod; pon_reg(mut m, k, w, v); }
+}
+
+// ---- Las señales ----
+
+/// Lo que se recuerda de un resultado: si es cero, si es negativo y su paridad.
+fn mira(m: mut Wonder, v: U32, w: Bool) { m.z = v; m.n = v & signo(w); m.p = v & 255; }
+
+fn par(v: U32) -> Bool { let a = v ^ (v >> 4); let b = a ^ (a >> 2); (b ^ (b >> 1)) & 1 == 0 }
+
+/// Las señales, como se guardan en la pila.
+pub fn estado(m: ref Wonder) -> U32 {
+    61442 | m.c | (if par(m.p) { 4 } else { 0 }) | (if m.a != 0 { 16 } else { 0 }) | (if m.z == 0 { 64 } else { 0 }) | (if m.n != 0 { 128 } else { 0 })
+        | (if m.traza { 256 } else { 0 }) | (if m.deja { 512 } else { 0 }) | (if m.baja { 1024 } else { 0 }) | (if m.o != 0 { 2048 } else { 0 })
+}
+
+fn pon_bajo(m: mut Wonder, v: U32) {
+    m.c = v & 1;
+    m.p = if v & 4 != 0 { 0 } else { 1 };
+    m.a = v & 16;
+    m.z = if v & 64 != 0 { 0 } else { 1 };
+    m.n = v & 128;
+}
+
+/// Pone las señales.
+pub fn pon_estado(m: mut Wonder, v: U32) {
+    pon_bajo(mut m, v);
+    m.traza = v & 256 != 0;
+    if v & 512 != 0 and not m.deja { m.abre = true; }
+    m.deja = v & 512 != 0;
+    m.baja = v & 1024 != 0;
+    m.o = v & 2048;
+}
+
+/// ¿Se cumple la condición de un salto?
+fn cumple(m: ref Wonder, k: U32) -> Bool {
+    let si = match (k >> 1) & 7 {
+        0 => m.o != 0,
+        1 => m.c != 0,
+        2 => m.z == 0,
+        3 => m.c != 0 or m.z == 0,
+        4 => m.n != 0,
+        5 => par(m.p),
+        6 => (m.n != 0) != (m.o != 0),
+        _ => m.z == 0 or (m.n != 0) != (m.o != 0),
+    };
+    if k & 1 == 0 { si } else { not si }
+}
+
+// ---- Las cuentas ----
+
+fn suma(m: mut Wonder, a: U32, b: U32, lleva: U32, w: Bool) -> U32 {
+    let r = a + b + lleva;
+    let x = r & mascara(w);
+    m.c = if r > mascara(w) { 1 } else { 0 };
+    m.o = (r ^ a) & (r ^ b) & signo(w);
+    m.a = (a ^ b ^ r) & 16;
+    mira(mut m, x, w);
+    x
+}
+
+fn resta(m: mut Wonder, a: U32, b: U32, lleva: U32, w: Bool) -> U32 {
+    let r = a + mascara(w) + 1 - b - lleva;
+    let x = r & mascara(w);
+    m.c = if r <= mascara(w) { 1 } else { 0 };
+    m.o = (a ^ b) & (a ^ x) & signo(w);
+    m.a = (a ^ b ^ x) & 16;
+    mira(mut m, x, w);
+    x
+}
+
+fn logica(m: mut Wonder, x: U32, w: Bool) -> U32 { m.c = 0; m.o = 0; m.a = 0; mira(mut m, x, w); x }
+
+/// Una de las ocho cuentas. Comparar es restar sin guardarlo: quien llama no guarda la séptima.
+fn cuenta(m: mut Wonder, q: U32, a: U32, b: U32, w: Bool) -> U32 {
+    let lleva = m.c;
+    match q & 7 {
+        0 => suma(mut m, a, b, 0, w),
+        1 => logica(mut m, a | b, w),
+        2 => suma(mut m, a, b, lleva, w),
+        3 => resta(mut m, a, b, lleva, w),
+        4 => logica(mut m, a & b, w),
+        6 => logica(mut m, a ^ b, w),
+        _ => resta(mut m, a, b, 0, w),
+    }
+}
+
+fn mas_uno(m: mut Wonder, a: U32, w: Bool) -> U32 { let c = m.c; let x = suma(mut m, a, 1, 0, w); m.c = c; x }
+fn menos_uno(m: mut Wonder, a: U32, w: Bool) -> U32 { let c = m.c; let x = resta(mut m, a, 1, 0, w); m.c = c; x }
+
+/// Desplazar o girar.
+fn gira(m: mut Wonder, q: U32, a: U32, veces: U32, w: Bool) -> U32 {
+    let n = veces & 31;
+    if n == 0 { return a; }
+    let alto = signo(w);
+    let todo = mascara(w);
+    let mut x = a;
+    for _i in 0..n {
+        let antes = x;
+        match q & 7 {
+            0 => { m.c = if x & alto != 0 { 1 } else { 0 }; x = (x << 1 | m.c) & todo; },
+            1 => { m.c = x & 1; x = x >> 1 | (if m.c != 0 { alto } else { 0 }); },
+            2 => { let c = m.c; m.c = if x & alto != 0 { 1 } else { 0 }; x = (x << 1 | c) & todo; },
+            3 => { let c = m.c; m.c = x & 1; x = x >> 1 | (if c != 0 { alto } else { 0 }); },
+            5 => { m.c = x & 1; x = x >> 1; },
+            7 => { m.c = x & 1; x = x >> 1 | x & alto; },
+            _ => { m.c = if x & alto != 0 { 1 } else { 0 }; x = (x << 1) & todo; },
+        }
+        m.o = (x ^ antes) & alto;
+    }
+    if q & 4 != 0 { m.a = 0; mira(mut m, x, w); }
+    x
+}
+
+/// Un número con signo de 8 o 16 bits, como entero.
+fn entero(v: U32, w: Bool) -> I64 { let x: I64 = v & mascara(w); let s: I64 = signo(w); if x >= s { x - s * 2 } else { x } }
+fn recorta(v: I64) -> U32 { let x: U32 = v & 4294967295; x }
+
+/// Multiplica por ax o al, o divide entre ellos.
+fn grande(m: mut Wonder, q: U32, w: Bool) {
+    let b = lee_e(mut m, w);
+    if q == 4 or q == 5 {
+        m.t += 2;
+        let a = reg(ref m, 0, w);
+        let r: U32 = if q == 4 { a *% b } else { recorta(entero(a, w) * entero(b, w)) };
+        if w { m.r[0] = r & 65535; m.r[2] = r >> 16; } else { m.r[0] = r & 65535; }
+        let cabe = if q == 4 { if w { r >> 16 == 0 } else { r >> 8 == 0 } } else { entero(r, w) == entero(a, w) * entero(b, w) };
+        m.c = if cabe { 0 } else { 1 };
+        m.o = m.c;
+        return ();
+    }
+    m.t += if w { 22 } else { 14 };
+    if b == 0 { aviso(mut m, 0); return (); }
+    let a: U32 = if w { m.r[2] << 16 | m.r[0] } else { m.r[0] };
+    if q == 6 {
+        let c = a / b;
+        if c > mascara(w) { aviso(mut m, 0); return (); }
+        guarda_division(mut m, c, a % b, w);
+        return ();
+    }
+    let mut x: I64 = a;
+    if w { if x >= 2147483648 { x -= 4294967296; } } else { if x >= 32768 { x -= 65536; } }
+    let y = entero(b, w);
+    // El cociente se corta hacia cero y el resto lleva el signo de lo dividido.
+    let xa = if x < 0 { 0 - x } else { x };
+    let ya = if y < 0 { 0 - y } else { y };
+    let c = if (x < 0) != (y < 0) { 0 - xa / ya } else { xa / ya };
+    let resto = if x < 0 { 0 - xa % ya } else { xa % ya };
+    let tope: I64 = signo(w);
+    if c >= tope or c < 0 - tope { aviso(mut m, 0); return (); }
+    guarda_division(mut m, recorta(c), recorta(resto), w);
+}
+
+fn guarda_division(m: mut Wonder, c: U32, resto: U32, w: Bool) {
+    if w { m.r[0] = c & 65535; m.r[2] = resto & 65535; } else { m.r[0] = c & 255 | (resto & 255) << 8; }
+}
+
+// ---- Los avisos ----
+
+/// Salta a donde se atiende un aviso. Si nadie ha dicho dónde, no se hace nada.
+fn aviso(m: mut Wonder, cual: U32) {
+    let ip = lee(ref m, 0, cual * 4, true);
+    let cs = lee(ref m, 0, cual * 4 + 2, true);
+    if ip == 0 and cs == 0 { return (); }
+    let f = estado(ref m);
+    mete(mut m, f);
+    let c = m.s[1];
+    mete(mut m, c);
+    let i = m.ip;
+    mete(mut m, i);
+    m.deja = false;
+    m.traza = false;
+    m.s[1] = cs;
+    m.ip = ip;
+    m.t += 10;
+}
+
+fn atiende(m: mut Wonder) {
+    if m.pide == 0 { return (); }
+    m.parado = false;
+    if m.abre { m.abre = false; return (); }
+    if not m.deja { return (); }
+    let mut cual: U32 = 7;
+    while cual > 0 and (m.pide >> cual) & 1 == 0 { cual -= 1; }
+    let base: U32 = m.puerta[176];
+    aviso(mut m, base & 248 | cual);
+}
+
+// ---- Las tiras de memoria ----
+
+/// Copiar, comparar, guardar, leer o buscar un dato, y seguir con el siguiente.
+fn tira(m: mut Wonder, op: U32, vuelve: U32) {
+    let w = op & 1 == 1;
+    if m.repite != 0 and m.r[1] == 0 { return (); }
+    let paso: U32 = if m.baja { if w { 65534 } else { 65535 } } else { if w { 2 } else { 1 } };
+    let de = m.r[6];
+    let a = m.r[7];
+    let s = datos(ref m);
+    let e = m.s[0];
+    let mut compara = false;
+    if op & 254 == 164 { let v = lee(ref m, s, de, w); pon(mut m, e, a, w, v); m.t += 4; }
+    if op & 254 == 166 { let x = lee(ref m, s, de, w); let y = lee(ref m, e, a, w); let _r = resta(mut m, x, y, 0, w); compara = true; m.t += 5; }
+    if op & 254 == 170 { let v = m.r[0]; pon(mut m, e, a, w, v); m.t += 2; }
+    if op & 254 == 172 { let v = lee(ref m, s, de, w); pon_reg(mut m, 0, w, v); m.t += 2; }
+    if op & 254 == 174 { let x = reg(ref m, 0, w); let y = lee(ref m, e, a, w); let _r = resta(mut m, x, y, 0, w); compara = true; m.t += 3; }
+    if op & 254 == 108 { let k = m.r[2]; let v = entra(mut m, k, w); pon(mut m, e, a, w, v); m.t += 5; }
+    if op & 254 == 110 { let v = lee(ref m, s, de, w); let k = m.r[2]; saca_a(mut m, k, w, v); m.t += 6; }
+    // Las que leen avanzan por un lado; las que escriben, por el otro.
+    if op != 170 and op != 171 and op != 174 and op != 175 and op & 254 != 108 { m.r[6] = (de + paso) & 65535; }
+    if op & 254 != 172 and op & 254 != 110 { m.r[7] = (a + paso) & 65535; }
+    if m.repite == 0 { return (); }
+    m.r[1] = (m.r[1] + 65535) & 65535;
+    if compara and (m.z == 0) != (m.repite == 2) { return (); }
+    // Se vuelve a hacer la orden entera: así un aviso la puede cortar por la mitad.
+    if m.r[1] != 0 { m.ip = vuelve; }
+}
+
+fn entra(m: mut Wonder, k: U32, w: Bool) -> U32 {
+    let b = wonder.entra(mut m, k);
+    if not w { return b; }
+    let h = wonder.entra(mut m, k + 1);
+    b | h << 8
+}
+
+fn saca_a(m: mut Wonder, k: U32, w: Bool, v: U32) { wonder.sale(mut m, k, v & 255); if w { wonder.sale(mut m, k + 1, (v >> 8) & 255); } }
+
+// ---- El ajuste de los decimales ----
+
+fn decimal(m: mut Wonder, op: U32) {
+    let al = m.r[0] & 255;
+    let ah = m.r[0] >> 8;
+    let ajusta = al & 15 > 9 or m.a != 0;
+    if op == 39 or op == 47 {
+        let mut mas: U32 = if ajusta { 6 } else { 0 };
+        if al > 153 or m.c != 0 { mas += 96; m.c = 1; }
+        let x = if op == 39 { (al + mas) & 255 } else { (al + 256 - mas) & 255 };
+        m.a = if ajusta { 16 } else { 0 };
+        m.r[0] = ah << 8 | x;
+        mira(mut m, x, false);
+        m.t += 9;
+        return ();
+    }
+    if ajusta { m.r[0] = if op == 55 { ((ah + 1) & 255) << 8 | (al + 6) & 15 } else { ((ah + 255) & 255) << 8 | (al + 250) & 15 }; } else { m.r[0] = ah << 8 | al & 15; }
+    m.a = if ajusta { 16 } else { 0 };
+    m.c = if ajusta { 1 } else { 0 };
+    m.t += 8;
+}
+
+// ---- Una orden ----
+
+/// Salta a otro sitio del mismo segmento.
+fn salta(m: mut Wonder, d: U32) { m.ip = (m.ip + d) & 65535; m.t += 3; }
+
+/// Hace una orden y suma lo que tarda.
+fn paso(m: mut Wonder) {
+    let vuelve = m.ip;
+    m.impuesto = 0;
+    m.repite = 0;
+    m.t += 1;
+    let mut op = coge(mut m);
+    // Lo que va delante de una orden: el segmento, si se repite y si no se deja interrumpir.
+    let mut quedan: U32 = 8;
+    while quedan > 0 and (op & 231 == 38 or op >= 240 and op < 244) {
+        if op & 231 == 38 { m.impuesto = ((op >> 3) & 3) + 1; }
+        if op == 242 { m.repite = 1; }
+        if op == 243 { m.repite = 2; }
+        m.t += 1;
+        quedan -= 1;
+        op = coge(mut m);
+    }
+    if op < 64 { primeras(mut m, op); return (); }
+    if op < 96 {
+        let k = op & 7;
+        if op < 72 { let v = m.r[k]; let x = mas_uno(mut m, v, true); m.r[k] = x; return (); }
+        if op < 80 { let v = m.r[k]; let x = menos_uno(mut m, v, true); m.r[k] = x; return (); }
+        if op < 88 { let v = m.r[k]; mete(mut m, v); return (); }
+        let v = saca(mut m);
+        m.r[k] = v;
+        return ();
+    }
+    if op < 112 { nuevas(mut m, op, vuelve); return (); }
+    if op < 128 { let d = corto(mut m); if cumple(ref m, op) { salta(mut m, d); } return (); }
+    if op < 144 { mueve(mut m, op); return (); }
+    if op < 192 { medias(mut m, op, vuelve); return (); }
+    ultimas(mut m, op);
+}
+
+/// Las ocho cuentas, con la pila de los segmentos y los decimales en los huecos.
+fn primeras(m: mut Wonder, op: U32) {
+    let q = op >> 3;
+    let z = op & 7;
+    if z < 4 {
+        modo(mut m);
+        let w = z & 1 == 1;
+        let e = lee_e(mut m, w);
+        let k = quien(ref m);
+        let g = reg(ref m, k, w);
+        if z & 2 == 0 {
+            let x = cuenta(mut m, q, e, g, w);
+            if q != 7 { pon_e(mut m, w, x); }
+        } else {
+            let x = cuenta(mut m, q, g, e, w);
+            if q != 7 { pon_reg(mut m, k, w, x); }
+        }
+        return ();
+    }
+    if z < 6 {
+        let w = z == 5;
+        let v = dato(mut m, w);
+        let a = reg(ref m, 0, w);
+        let x = cuenta(mut m, q, a, v, w);
+        if q != 7 { pon_reg(mut m, 0, w, x); }
+        return ();
+    }
+    if op == 15 { return (); }
+    if op >= 32 { decimal(mut m, op); return (); }
+    if z == 6 { let v = m.s[q & 3]; mete(mut m, v); m.t += 1; } else { let v = saca(mut m); m.s[q & 3] = v; m.t += 2; if q == 2 { m.abre = true; } }
+}
+
+/// Las que añadió el 80186.
+fn nuevas(m: mut Wonder, op: U32, vuelve: U32) {
+    if op == 96 { let sp = m.r[4]; for i in 0..8 { let v = if i == 4 { sp } else { m.r[i] }; mete(mut m, v); } m.t += 8; }
+    if op == 97 { for i in 0..8 { let v = saca(mut m); if i != 3 { m.r[7 - i] = v; } } m.t += 7; }
+    if op == 98 { modo(mut m); m.t += 12; }
+    if op == 104 { let v = coge16(mut m); mete(mut m, v); }
+    if op == 106 { let v = corto(mut m); mete(mut m, v); }
+    if op == 105 or op == 107 {
+        modo(mut m);
+        let e = lee_e(mut m, true);
+        let v = if op == 105 { coge16(mut m) } else { corto(mut m) };
+        let r = entero(e, true) * entero(v, true);
+        let x = recorta(r) & 65535;
+        let k = quien(ref m);
+        m.r[k] = x;
+        m.c = if entero(x, true) == r { 0 } else { 1 };
+        m.o = m.c;
+        m.t += 2;
+    }
+    if op >= 108 { tira(mut m, op, vuelve); }
+}
+
+/// De 128 a 143: cuentas con un número, comparar, cambiar y mover.
+fn mueve(m: mut Wonder, op: U32) {
+    modo(mut m);
+    let w = op & 1 == 1;
+    let k = quien(ref m);
+    if op < 132 {
+        let e = lee_e(mut m, w);
+        let v = if op == 129 { coge16(mut m) } else { if op == 131 { corto(mut m) } else { coge(mut m) } };
+        let x = cuenta(mut m, k, e, v, w);
+        if k != 7 { pon_e(mut m, w, x); }
+        return ();
+    }
+    if op < 134 { let e = lee_e(mut m, w); let x = e & reg(ref m, k, w); let _r = logica(mut m, x, w); return (); }
+    if op < 136 { let e = lee_e(mut m, w); let g = reg(ref m, k, w); pon_e(mut m, w, g); pon_reg(mut m, k, w, e); m.t += 2; return (); }
+    if op < 138 { let g = reg(ref m, k, w); pon_e(mut m, w, g); return (); }
+    if op < 140 { let e = lee_e(mut m, w); pon_reg(mut m, k, w, e); return (); }
+    if op == 140 { let v = m.s[k & 3]; pon_e(mut m, true, v); }
+    if op == 141 { m.r[k] = m.des; }
+    if op == 142 { let e = lee_e(mut m, true); m.s[k & 3] = e; m.t += 1; if k & 3 == 2 { m.abre = true; } }
+    if op == 143 { let v = saca(mut m); pon_e(mut m, true, v); }
+}
+
+/// De 144 a 191.
+fn medias(m: mut Wonder, op: U32, vuelve: U32) {
+    if op < 152 { let k = op & 7; if k > 0 { let a = m.r[0]; m.r[0] = m.r[k]; m.r[k] = a; m.t += 2; } return (); }
+    if op >= 184 { let v = coge16(mut m); m.r[op & 7] = v; return (); }
+    if op >= 176 { let v = coge(mut m); pon_reg(mut m, op & 7, false, v); return (); }
+    if op == 152 { m.r[0] = ancho(m.r[0]); }
+    if op == 153 { m.r[2] = if m.r[0] & 32768 != 0 { 65535 } else { 0 }; }
+    if op == 154 { let d = coge16(mut m); let s = coge16(mut m); lejos(mut m, s, d); }
+    if op == 156 { let f = estado(ref m); mete(mut m, f); m.t += 1; }
+    if op == 157 { let f = saca(mut m); pon_estado(mut m, f); m.t += 2; }
+    if op == 158 { pon_bajo(mut m, m.r[0] >> 8); m.t += 3; }
+    if op == 159 { m.r[0] = m.r[0] & 255 | (estado(ref m) & 255) << 8; m.t += 1; }
+    if op >= 160 and op < 164 {
+        let w = op & 1 == 1;
+        let d = coge16(mut m);
+        let s = datos(ref m);
+        if op < 162 { let v = lee(ref m, s, d, w); pon_reg(mut m, 0, w, v); } else { let v = m.r[0]; pon(mut m, s, d, w, v); }
+    }
+    if op == 168 or op == 169 { let w = op == 169; let v = dato(mut m, w); let x = v & reg(ref m, 0, w); let _r = logica(mut m, x, w); }
+    if op >= 164 and op < 168 or op >= 170 { tira(mut m, op, vuelve); }
+}
+
+/// Llama a otro segmento.
+fn lejos(m: mut Wonder, s: U32, d: U32) {
+    let cs = m.s[1];
+    mete(mut m, cs);
+    let ip = m.ip;
+    mete(mut m, ip);
+    m.s[1] = s;
+    m.ip = d;
+    m.t += 9;
+}
+
+/// De 192 a 255.
+fn ultimas(m: mut Wonder, op: U32) {
+    let w = op & 1 == 1;
+    if op == 192 or op == 193 or op >= 208 and op < 212 {
+        modo(mut m);
+        let e = lee_e(mut m, w);
+        let n = if op < 194 { coge(mut m) } else { if op < 210 { 1 } else { m.r[1] & 255 } };
+        if op < 208 or op >= 210 { m.t += 2; }
+        let q = quien(ref m);
+        let x = gira(mut m, q, e, n, w);
+        pon_e(mut m, w, x);
+        return ();
+    }
+    if op >= 216 and op < 224 { modo(mut m); return (); }
+    match op {
+        194 => { let n = coge16(mut m); m.ip = saca(mut m); m.r[4] = (m.r[4] + n) & 65535; m.t += 5; },
+        195 => { m.ip = saca(mut m); m.t += 5; },
+        196 => { doble(mut m, 0); },
+        197 => { doble(mut m, 3); },
+        198 => { modo(mut m); let v = coge(mut m); pon_e(mut m, false, v); },
+        199 => { modo(mut m); let v = coge16(mut m); pon_e(mut m, true, v); },
+        200 => { marco(mut m); },
+        201 => { m.r[4] = m.r[5]; let v = saca(mut m); m.r[5] = v; m.t += 1; },
+        202 => { let n = coge16(mut m); m.ip = saca(mut m); let s = saca(mut m); m.s[1] = s; m.r[4] = (m.r[4] + n) & 65535; m.t += 8; },
+        203 => { m.ip = saca(mut m); let s = saca(mut m); m.s[1] = s; m.t += 7; },
+        204 => { aviso(mut m, 3); },
+        205 => { let n = coge(mut m); aviso(mut m, n); },
+        206 => { if m.o != 0 { aviso(mut m, 4); } m.t += 5; },
+        207 => { m.ip = saca(mut m); let s = saca(mut m); m.s[1] = s; let f = saca(mut m); pon_estado(mut m, f); m.abre = false; m.t += 9; },
+        212 => {
+            let b = coge(mut m);
+            m.t += 16;
+            if b == 0 { aviso(mut m, 0); return (); }
+            let al = m.r[0] & 255;
+            m.r[0] = (al / b) << 8 | al % b;
+            mira(mut m, al % b, false);
+        },
+        213 => { let b = coge(mut m); let x = ((m.r[0] >> 8) * b + m.r[0]) & 255; m.r[0] = x; mira(mut m, x, false); m.t += 5; },
+        214 => { let v = lee(ref m, datos(ref m), m.r[3] + (m.r[0] & 255), false); pon_reg(mut m, 0, false, v); m.t += 4; },
+        215 => { let v = lee(ref m, datos(ref m), m.r[3] + (m.r[0] & 255), false); pon_reg(mut m, 0, false, v); m.t += 4; },
+        224 => { bucle(mut m, m.z != 0); },
+        225 => { bucle(mut m, m.z == 0); },
+        226 => { bucle(mut m, true); },
+        227 => { let d = corto(mut m); if m.r[1] == 0 { salta(mut m, d); } },
+        228 => { let k = coge(mut m); let v = entra(mut m, k, false); pon_reg(mut m, 0, false, v); m.t += 5; },
+        229 => { let k = coge(mut m); let v = entra(mut m, k, true); m.r[0] = v; m.t += 5; },
+        230 => { let k = coge(mut m); let v = m.r[0]; saca_a(mut m, k, false, v); m.t += 5; },
+        231 => { let k = coge(mut m); let v = m.r[0]; saca_a(mut m, k, true, v); m.t += 5; },
+        232 => { let d = coge16(mut m); let ip = m.ip; mete(mut m, ip); m.ip = (ip + d) & 65535; m.t += 4; },
+        233 => { let d = coge16(mut m); salta(mut m, d); },
+        234 => { let d = coge16(mut m); let s = coge16(mut m); m.s[1] = s; m.ip = d; m.t += 6; },
+        235 => { let d = corto(mut m); salta(mut m, d); },
+        236 => { let k = m.r[2]; let v = entra(mut m, k, false); pon_reg(mut m, 0, false, v); m.t += 5; },
+        237 => { let k = m.r[2]; let v = entra(mut m, k, true); m.r[0] = v; m.t += 5; },
+        238 => { let v = m.r[0]; let k = m.r[2]; saca_a(mut m, k, false, v); m.t += 5; },
+        239 => { let v = m.r[0]; let k = m.r[2]; saca_a(mut m, k, true, v); m.t += 5; },
+        244 => { m.parado = true; m.t += 8; },
+        245 => { m.c = 1 - m.c; m.t += 3; },
+        248 => { m.c = 0; m.t += 3; },
+        249 => { m.c = 1; m.t += 3; },
+        250 => { m.deja = false; m.t += 3; },
+        251 => { if not m.deja { m.abre = true; } m.deja = true; m.t += 3; },
+        252 => { m.baja = false; m.t += 3; },
+        253 => { m.baja = true; m.t += 3; },
+        246 => { grupo_tres(mut m, false); },
+        247 => { grupo_tres(mut m, true); },
+        254 => { grupo_cuatro(mut m, false); },
+        255 => { grupo_cuatro(mut m, true); },
+        _ => {},
+    }
+}
+
+fn bucle(m: mut Wonder, si: Bool) {
+    let d = corto(mut m);
+    m.r[1] = (m.r[1] + 65535) & 65535;
+    m.t += 1;
+    if si and m.r[1] != 0 { salta(mut m, d); }
+}
+
+/// Lee un sitio con su segmento.
+fn doble(m: mut Wonder, cual: U64) requires cual < 4 "hay cuatro segmentos" {
+    modo(mut m);
+    let k = quien(ref m);
+    let d = lee(ref m, m.seg, m.des, true);
+    let s = lee(ref m, m.seg, m.des + 2, true);
+    m.r[k] = d;
+    m.s[cual] = s;
+    m.t += 5;
+}
+
+/// Prepara en la pila el hueco de una función.
+fn marco(m: mut Wonder) {
+    let hueco = coge16(mut m);
+    let hondo = coge(mut m) & 31;
+    let bp = m.r[5];
+    mete(mut m, bp);
+    let nuevo = m.r[4];
+    if hondo > 0 {
+        for i in 1..hondo { let v = lee(ref m, m.s[2], m.r[5] + 65536 - i * 2, true); mete(mut m, v); }
+        mete(mut m, nuevo);
+    }
+    m.r[5] = nuevo;
+    m.r[4] = (m.r[4] + 65536 - hueco) & 65535;
+    m.t += 7;
+}
+
+fn grupo_tres(m: mut Wonder, w: Bool) {
+    modo(mut m);
+    let q = quien(ref m);
+    if q < 2 { let e = lee_e(mut m, w); let v = dato(mut m, w); let _r = logica(mut m, e & v, w); return (); }
+    if q == 2 { let e = lee_e(mut m, w); pon_e(mut m, w, e ^ mascara(w)); return (); }
+    if q == 3 { let e = lee_e(mut m, w); let x = resta(mut m, 0, e, 0, w); pon_e(mut m, w, x); return (); }
+    grande(mut m, q, w);
+}
+
+fn grupo_cuatro(m: mut Wonder, w: Bool) {
+    modo(mut m);
+    let q = quien(ref m);
+    if q == 0 { let e = lee_e(mut m, w); let x = mas_uno(mut m, e, w); pon_e(mut m, w, x); return (); }
+    if q == 1 { let e = lee_e(mut m, w); let x = menos_uno(mut m, e, w); pon_e(mut m, w, x); return (); }
+    if not w { return (); }
+    if q == 2 { let d = lee_e(mut m, true); let ip = m.ip; mete(mut m, ip); m.ip = d; m.t += 4; }
+    if q == 4 { m.ip = lee_e(mut m, true); m.t += 3; }
+    if q == 6 { let v = lee_e(mut m, true); mete(mut m, v); }
+    if (q == 3 or q == 5) and en_memoria(ref m) {
+        let d = lee(ref m, m.seg, m.des, true);
+        let s = lee(ref m, m.seg, m.des + 2, true);
+        if q == 3 { lejos(mut m, s, d); } else { m.s[1] = s; m.ip = d; m.t += 9; }
+    }
+}
+
+// ---- Seguir ----
+
+/// Sigue hasta un pulso. Si el programa solo espera, el tiempo pasa de golpe hasta la línea siguiente.
+pub fn anda(m: mut Wonder, hasta: U64) {
+    while m.t < hasta {
+        while m.t >= m.proxima { wonder.otra_linea(mut m); }
+        atiende(mut m);
+        if m.parado { m.t = if m.proxima < hasta { m.proxima } else { hasta }; } else {
+            let de = m.ip;
+            let cs = m.s[1];
+            paso(mut m);
+            if m.ip <= de and de - m.ip < 40 and m.s[1] == cs and m.repite == 0 { espera(mut m, de, hasta); }
+        }
+    }
+}
+
+/// Un salto corto hacia atrás con todo igual que la vez anterior: solo puede cambiar algo una línea o un aviso.
+fn espera(m: mut Wonder, de: U32, hasta: U64) {
+    let a: U64 = (m.r[0] +% (m.r[1] << 16)) ^ (m.r[2] << 5) ^ (m.r[3] << 11);
+    let b: U64 = (m.r[4] +% (m.r[5] << 16)) ^ (m.r[6] << 5) ^ (m.r[7] << 11);
+    let d: U64 = de;
+    let e: U64 = estado(ref m);
+    let quieto = m.vuelta[0] == a and m.vuelta[1] == b and m.vuelta[2] == m.toques and m.vuelta[3] == (d << 16 | e);
+    if quieto {
+        let fin = if m.proxima < hasta { m.proxima } else { hasta };
+        if fin > m.t { m.t = fin; }
+    }
+    m.vuelta[0] = a;
+    m.vuelta[1] = b;
+    m.vuelta[2] = m.toques;
+    m.vuelta[3] = d << 16 | e;
+}
