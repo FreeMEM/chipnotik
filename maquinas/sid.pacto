@@ -210,8 +210,21 @@ fn salta_env(s: mut Sid, i: U64, base: U64, pasan: U64) {
         s.reloj_env[i] = (s.reloj_env[i] + falta - 1) & 32767;
         mueve_env(mut s, i, base);
         quedan -= falta;
+        // Quieta (apagada, o en su nivel) ya no cambia: los pasos enteros que falten se dan de una vez.
+        let e = s.env[i];
+        let f = s.fase[i];
+        if f != 0 and (s.parada[i] != 0 or f == 1 and e == (s.r[base + 6] >> 4) * 17) {
+            let cada: U64 = tarda(ref s, i, base);
+            let pasos = quedan / cada;
+            let por: U64 = pasos_de(e);
+            s.reloj_exp[i] = (s.reloj_exp[i] + pasos) % por;
+            quedan -= pasos * cada;
+        }
     }
 }
+
+/// Cuántos pasos del reloj hacen falta para que el volumen baje uno, según por dónde vaya: así la caída es curva.
+fn pasos_de(e: U32) -> U32 { if e > 93 { 1 } else { if e > 54 { 2 } else { if e > 26 { 4 } else { if e > 14 { 8 } else { if e > 6 { 16 } else { if e > 0 { 30 } else { 1 } } } } } } }
 
 fn mueve_env(s: mut Sid, i: U64, base: U64) {
     let f = s.fase[i];
@@ -226,8 +239,7 @@ fn mueve_env(s: mut Sid, i: U64, base: U64) {
         return ();
     }
     s.reloj_exp[i] += 1;
-    let cada: U32 = if e > 93 { 1 } else { if e > 54 { 2 } else { if e > 26 { 4 } else { if e > 14 { 8 } else { if e > 6 { 16 } else { if e > 0 { 30 } else { 1 } } } } } };
-    if s.reloj_exp[i] < cada { return (); }
+    if s.reloj_exp[i] < pasos_de(e) { return (); }
     s.reloj_exp[i] = 0;
     if s.parada[i] != 0 { return (); }
     if f == 1 {

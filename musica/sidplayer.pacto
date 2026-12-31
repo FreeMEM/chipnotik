@@ -527,8 +527,8 @@ fn paso(p: mut Parte) {
     }
 }
 
-/// Un paso de la canción, con su sonido.
-pub fn cuadro(x: mut Sidplayer) {
+/// Un paso de la canción, sin su sonido: dice los ciclos que dura.
+fn marca(x: mut Sidplayer) -> U64 {
     let mut fin = true;
     let mut cambia: U32 = 0;
     for i in 0..x.partes.len() {
@@ -540,7 +540,12 @@ pub fn cuadro(x: mut Sidplayer) {
     if fin { x.acabada = true; }
     let n: U64 = mas(17045, cambia) + 1;
     // Un reloj demasiado corto no da tiempo ni a calcular.
-    let ciclos = if n < 2000 { 2000 } else { n };
+    if n < 2000 { 2000 } else { n }
+}
+
+/// Un paso de la canción, con su sonido.
+pub fn cuadro(x: mut Sidplayer) {
+    let ciclos = marca(mut x);
     for i in 0..x.partes.len() { let hasta = x.partes[i].chip.t + ciclos; sid.avanza(mut x.partes[i].chip, hasta); }
 }
 
@@ -574,9 +579,9 @@ pub fn ve(x: ref Sidplayer, i: U64) -> F32 { if i / 3 < x.partes.len() { x.parte
 /// Los instantes que dura, o `tope` si no acaba antes. La deja en su final.
 pub fn dura(x: mut Sidplayer, tope: U64) -> U64 {
     if x.partes.len() == 0 { return 0; }
-    for i in 0..x.partes.len() { x.partes[i].chip.sordo = true; }
-    let fin = tope.to_f64() * x.partes[0].chip.paso;
-    while not x.acabada and x.partes[0].chip.t.to_f64() < fin { cuadro(mut x); }
+    // La canción no escucha al chip: basta con contar lo que tarda cada paso.
+    let fin: U64 = (tope.to_f64() * x.partes[0].chip.paso).to_i64();
+    while not x.acabada and x.partes[0].chip.t < fin { let ciclos = marca(mut x); x.partes[0].chip.t += ciclos; }
     (x.partes[0].chip.t.to_f64() / x.partes[0].chip.paso).to_i64()
 }
 
