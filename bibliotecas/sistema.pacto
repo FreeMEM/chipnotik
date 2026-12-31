@@ -1,0 +1,44 @@
+module bibliotecas.sistema level 1
+
+// Las preferencias de quien usa el programa, y lo que se puede elegir en este sistema. Van con la persona y no con la carpeta de la
+// música. Qué opciones hay lo dice bibliotecas/sistema_puente.c, que es otro en cada sistema: aquí solo se leen, se guardan y se ponen.
+
+extern "C" lib "sdl3" {
+    fn pacto_sistema_opciones() -> CPtr[U8];
+    fn pacto_sistema_pon(clave: ref Text, valor: ref Text) -> Bool;
+    fn pacto_sistema_lee(clave: ref Text) -> CPtr[U8] effects { fs.read };
+    fn pacto_sistema_guarda(clave: ref Text, valor: ref Text) -> Bool effects { fs.read, fs.write };
+    fn pacto_sistema_empieza() effects { fs.read };
+}
+
+/// Algo que se puede elegir. Si no es `una_de` varias, se pone y se quita. `grupo` es el letrero que la encabeza.
+pub type Opcion { una_de: Bool, clave: Text, grupo: Text, valor: Text, puesta: Bool, dice: Text }
+
+/// Lo que se puede elegir en este sistema, con lo que está puesto ahora.
+pub fn opciones() -> List[Opcion] effects { extern, alloc } {
+    let t = unsafe "da siempre una cadena, y se copia" { Text.de_c(pacto_sistema_opciones()) }.unwrap_or("");
+    let mut l: List[Opcion] = [];
+    for x in t.lines() {
+        let p = x.split("\t");
+        if p.len() == 6 { l.push(Opcion { una_de: p[0] == "una-de", clave: p[1].copy(), grupo: p[2].copy(), valor: p[3].copy(), puesta: p[4] == "si", dice: p[5].copy() }); }
+    }
+    l
+}
+
+/// Hace que una opción del sistema valga desde ahora. Da falso si no puede ser.
+pub fn pon(clave: ref Text, valor: ref Text) -> Bool effects { extern, alloc } {
+    match clave.con_cero() { None => false, Some(c) => match valor.con_cero() { None => false, Some(v) => unsafe "los dos textos acaban en cero" { pacto_sistema_pon(ref c, ref v) }, }, }
+}
+
+/// Lo que se guardó con esa clave, o "".
+pub fn lee(clave: ref Text) -> Text effects { extern, alloc, fs.read } {
+    match clave.con_cero() { None => "", Some(c) => unsafe "la clave acaba en cero; da siempre una cadena, y se copia" { Text.de_c(pacto_sistema_lee(ref c)) }.unwrap_or(""), }
+}
+
+/// Lo guarda para la próxima vez. Da falso si no se ha podido.
+pub fn guarda(clave: ref Text, valor: ref Text) -> Bool effects { extern, alloc, fs.read, fs.write } {
+    match clave.con_cero() { None => false, Some(c) => match valor.con_cero() { None => false, Some(v) => unsafe "los dos textos acaban en cero" { pacto_sistema_guarda(ref c, ref v) }, }, }
+}
+
+/// Pone lo que se eligió la última vez. Se llama una vez, con el sonido ya abierto.
+pub fn empieza() effects { extern, fs.read } { unsafe "no recibe nada" { pacto_sistema_empieza() } }

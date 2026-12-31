@@ -59,7 +59,15 @@ is in Spanish.
 | Tab | next folder; on the web, tunes, demos or your account |
 | Control + S, R, G | shuffle, repeat, same loudness for all |
 | Control + P | show or hide the patterns, like in a tracker; if the song has none, the notes each voice is playing |
+| Control + , | preferences |
 | F11, Control + Q | full screen, quit |
+
+### Preferences
+
+The three lines at the top right. Some are the same everywhere: play everything at the same loudness, show the patterns, and whether what
+you play from the web is counted there. Others belong to your system. On Linux, which output the sound goes to, and a desktop
+notification when the song changes, only when you cannot see the window. If you choose a pair of headphones and unplug them, sound goes
+to the system output until they are back. They are kept in `~/.config/chipnotik/preferencias`.
 
 ### Videos
 
@@ -75,7 +83,7 @@ inside Chipnotik if `webkit2gtk-4.1` is installed; otherwise, in your browser.
 
 It only talks to the [Chipnotik site](https://chipnotik.freemem.space), to Modland, where the tunes come from, and to YouTube when
 you watch a video. When you have listened to a tune or a demo from the web for half a minute it tells the site which one, to count its
-plays. It says nothing about the music in your folder, and needs no account.
+plays; you can turn that off in the preferences. It says nothing about the music in your folder, and needs no account.
 
 If you have one, "mi cuenta" shows your favorites and playlists from the site, and what you change here changes there too. To connect
 it, Chipnotik shows a code and opens your browser, where you say yes: the password is never typed here. What stays on your computer is a

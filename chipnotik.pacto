@@ -2,6 +2,7 @@ module chipnotik level 1
 
 use bibliotecas.mando
 use bibliotecas.sdl
+use bibliotecas.sistema
 use ventana.lienzo
 use ventana.retro
 use ventana.estilo
@@ -22,6 +23,7 @@ fn main(salida: Key[Console], leer: Key[FsRead], escribir: Key[FsWrite], tiempo:
     let mut t = estilo.abre_letras()?;
     let mut a = retro.nueva(ref leer, ref db, sdl.ahora());
     retro.pon_volumen(mut a, ref s, 0.85);
+    sistema.empieza();
     let mut l = lienzo.nuevo(1120, 720);
     // Sin escritorio que escuche, se queda vacío.
     let escritorio = mando.abrir(ref "chipnotik", ref "Chipnotik");

@@ -13,7 +13,7 @@ nivel = "c"
 pkg-config = "sdl3"
 version = "3.2"
 cabecera = "SDL3/SDL.h"
-trozos = ["bibliotecas/sdl_puente.c"]
+trozos = ["bibliotecas/sdl_puente.c", "bibliotecas/sistema_puente.c"]
 motivo = "Ventana, teclado y sonido en Linux, Windows y macOS. Hablar con cada sistema a mano sería escribir SDL otra vez."
 
 [biblioteca.freetype2]

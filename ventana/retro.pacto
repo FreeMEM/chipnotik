@@ -6,6 +6,7 @@ use bibliotecas.sdl.{Evento, Tecla, Sonido}
 use bibliotecas.escena
 use bibliotecas.escena.{Escena, Cuenta, Donde}
 use bibliotecas.red
+use bibliotecas.sistema
 use bibliotecas.sqlite
 use bibliotecas.sqlite.{Db, Dato, Fallo}
 use ventana.lienzo
@@ -13,7 +14,7 @@ use ventana.lienzo.{Lienzo}
 use ventana.estilo
 use ventana.enlinea
 use ventana.menu
-use ventana.menu.{Menu, Linea}
+use ventana.menu.{Menu, Linea, Marca}
 use ventana.enlinea.{Web, Novedad, Bajada, Hoja, Suceso, Valor}
 use ventana.rejilla
 use ventana.estilo.{Letras, fondo, panel, claro, medio, tenue, realce, ambar, blanco, mayor, menor, cerca, reloj}
@@ -128,6 +129,8 @@ pub type App {
     repite: Bool,
     /// Que todas las canciones suenen igual de fuerte. `energia` es la de la que suena, o 0 si no se sabe.
     iguala: Bool,
+    /// Decirle a la web qué se escucha de lo suyo, para que lo cuente.
+    dice_oidas: Bool,
     /// Enseñar la partitura debajo de las ondas, si la canción la tiene.
     partitura: Bool,
     energia: F64,
@@ -152,6 +155,7 @@ pub type App {
     /// La carpeta que se ha elegido: hay que cerrar y abrirse otra vez en ella.
     mudanza: Text,
     pide_carpeta: Bool,
+    pide_opciones: Bool,
     azar: U64,
     completa: Bool,
     raton_x: I32,
@@ -926,27 +930,27 @@ fn la_que_suena(a: ref App) -> List[Ficha] effects { alloc } {
 /// Lo que hace cada línea: 5, a esa lista; 6, a una nueva; 7, conectar la cuenta.
 fn lineas_listas(a: ref App, db: ref Db, f: ref Ficha) -> List[Linea] effects { extern, alloc, fs.read, fs.write } {
     let de_web = f.ruta.starts_with("web:");
-    if de_web and not enlinea.conectada(ref a.web) { return [Linea { dice: "Conectar mi cuenta para guardarla", que: 7, dato: "" }]; }
-    let mut l: List[Linea] = [Linea { dice: "Añadir a una lista", que: 0, dato: "" }];
+    if de_web and not enlinea.conectada(ref a.web) { return [menu.hace("Conectar mi cuenta para guardarla", 7, "")]; }
+    let mut l: List[Linea] = [menu.letrero("Añadir a una lista")];
     if de_web {
-        for v in enlinea.mis_listas(ref a.web) { l.push(Linea { dice: v.nombre.copy(), que: 5, dato: v.clave.copy() }); }
+        for v in enlinea.mis_listas(ref a.web) { l.push(menu.hace(v.nombre.copy(), 5, v.clave.copy())); }
     } else {
-        match coleccion.listas(ref db) { Ok(m) => { for n in m { l.push(Linea { dice: n.copy(), que: 5, dato: n.copy() }); } }, Err(_) => {}, }
+        match coleccion.listas(ref db) { Ok(m) => { for n in m { l.push(menu.hace(n.copy(), 5, n.copy())); } }, Err(_) => {}, }
     }
-    l.push(Linea { dice: "Lista nueva…", que: 6, dato: "" });
+    l.push(menu.hace("Lista nueva…", 6, ""));
     l
 }
 
 /// Lo que se puede hacer con una de la lista: 1, escucharla; 2, ponerla en la cola; 3, marcarla o desmarcarla; 4, quitarla de donde está.
 fn lineas_ficha(a: ref App, db: ref Db, f: ref Ficha) -> List[Linea] effects { extern, alloc, fs.read, fs.write } {
-    let mut l: List[Linea] = [Linea { dice: "Escuchar", que: 1, dato: "" }];
+    let mut l: List[Linea] = [menu.hace("Escuchar", 1, "")];
     if a.en_cola {
-        if a.elegida > 0 { l.push(Linea { dice: "Quitar de la cola", que: 4, dato: "" }); }
-    } else { l.push(Linea { dice: "Poner en la cola", que: 2, dato: "" }); }
+        if a.elegida > 0 { l.push(menu.hace("Quitar de la cola", 4, "")); }
+    } else { l.push(menu.hace("Poner en la cola", 2, "")); }
     let se_guarda = not f.ruta.starts_with("web:") or enlinea.conectada(ref a.web);
-    if se_guarda { l.push(Linea { dice: if f.favorita { "Quitar de favoritas" } else { "Añadir a favoritas" }, que: 3, dato: "" }); }
+    if se_guarda { l.push(menu.hace(if f.favorita { "Quitar de favoritas" } else { "Añadir a favoritas" }, 3, "")); }
     let de_lista = if a.en_web { en_lo_mio(ref a) and enlinea.lista(ref a.web) != "" } else { propia(ref a) != "" };
-    if de_lista and not a.en_cola { l.push(Linea { dice: "Quitar de esta lista", que: 4, dato: "" }); }
+    if de_lista and not a.en_cola { l.push(menu.hace("Quitar de esta lista", 4, "")); }
     for x in lineas_listas(ref a, ref db, ref f) { l.push(x.copy()); }
     l
 }
@@ -958,13 +962,72 @@ fn vuelve_a(a: mut App, ruta: ref Text) -> Bool {
     false
 }
 
+// ---- Las preferencias
+
+/// El botón de las tres rayas, arriba a la derecha.
+fn en_opciones(x: I32, y: I32, an: I32) -> Bool { x >= an - 56 and x < an - 16 and y >= 14 and y < 54 }
+
+/// Las preferencias: lo de siempre, y lo que se pueda elegir en este sistema. Lo que hace cada línea: 10, todas igual de fuerte; 11, los
+/// patrones; 12, contar lo que se escucha; 13, una del sistema; 14, otra carpeta; 15, pantalla completa.
+fn lineas_opciones(a: ref App) -> List[Linea] effects { extern, alloc } {
+    let mut l = [
+        menu.letrero("Preferencias"),
+        Linea { dice: "Todas igual de fuerte", que: 10, dato: "", marca: Marca.SiNo(a.iguala) },
+        Linea { dice: "Ver los patrones y las notas", que: 11, dato: "", marca: Marca.SiNo(a.partitura) },
+        Linea { dice: "Contar en la web lo que escucho de ella", que: 12, dato: "", marca: Marca.SiNo(a.dice_oidas) },
+    ];
+    let mut grupo = "";
+    for o in sistema.opciones() {
+        if o.grupo != grupo { grupo = o.grupo.copy(); l.push(menu.letrero(grupo.copy())); }
+        let dato = o.clave + "\t" + (if o.una_de { o.valor.copy() } else { if o.puesta { "no" } else { "si" } });
+        l.push(Linea { dice: o.dice.copy(), que: 13, dato: dato, marca: if o.una_de { Marca.Una(o.puesta) } else { Marca.SiNo(o.puesta) } });
+    }
+    l.push(menu.letrero("Chipnotik"));
+    l.push(menu.hace("Elegir la carpeta de la música…", 14, ""));
+    l.push(menu.hace("Pantalla completa", 15, ""));
+    l
+}
+
+fn abre_opciones(a: mut App, t: mut Letras, an: I32) effects { extern, alloc } {
+    if a.completa and a.en_video { return (); }
+    let l = lineas_opciones(ref a);
+    a.menu = [menu.abre(mut t, [], l, an - 20, 54, false, tope_menu(ref a, an))];
+}
+
+/// Cambia una de las preferencias. El menú sigue abierto, con lo que haya quedado puesto.
+fn cambia_opcion(a: mut App, db: ref Db, l: ref Linea) effects { extern, alloc, fs.read, fs.write } {
+    let mut bien = true;
+    if l.que == 10 { cambia_iguala(mut a, ref db); }
+    if l.que == 11 { cambia_partitura(mut a, ref db); }
+    if l.que == 12 {
+        a.dice_oidas = not a.dice_oidas;
+        let como = if a.dice_oidas { "si" } else { "no" };
+        bien = sistema.guarda(ref "oidas", ref como);
+    }
+    if l.que == 13 {
+        let p = l.dato.split("\t");
+        if p.len() == 2 {
+            if not sistema.pon(ref p[0], ref p[1]) { a.aviso = "No he podido cambiarlo"; return (); }
+            bien = sistema.guarda(ref p[0], ref p[1]);
+        }
+    }
+    if not bien { a.aviso = "Cambiado, pero no he podido guardarlo para la próxima vez"; }
+}
+
 /// Hace lo que dice la línea elegida del menú, y lo cierra.
 fn hace_menu(a: mut App, leer: ref Key[FsRead], s: ref Sonido, db: ref Db) effects { par, extern, alloc, clock.read, fs.read, fs.write } {
     if a.menu.len() == 0 { return (); }
     let l = menu.elegida(ref a.menu[0]);
     let de = a.menu[0].de.copy();
     if l.len() == 0 { return (); }
+    if l[0].que >= 10 and l[0].que < 14 {
+        cambia_opcion(mut a, ref db, ref l[0]);
+        a.menu[0].lineas = lineas_opciones(ref a);
+        return ();
+    }
     a.menu = [];
+    if l[0].que == 14 { a.pide_carpeta = true; }
+    if l[0].que == 15 { a.pide_completa = if a.completa { 2 } else { 1 }; }
     if de.len() == 0 { return (); }
     let ruta = de[0].ruta.copy();
     let que = l[0].que;
@@ -1406,9 +1469,10 @@ pub fn pinta(l: mut Lienzo, t: mut Letras, a: ref App, pendientes: U64) effects 
     pinta_lista(mut l, mut t, ref a);
     let x = ancho_lista() + 28;
     let an = l.an - x - 28;
+    for i in 0..3 { lienzo.redonda(mut l, l.an - 46, 28 + i * 6, 18, 2, 1, if en_opciones(a.raton_x, a.raton_y, l.an) { blanco() } else { medio() }, 255); }
     if a.actual.len() > 0 and a.sonando.len() > 0 {
         let color = color_de(ref a.actual[0].formato);
-        let _t = lienzo.escribe(mut l, mut t.grande, x, 48, an, ref a.actual[0].titulo, blanco());
+        let _t = lienzo.escribe(mut l, mut t.grande, x, 48, an - 40, ref a.actual[0].titulo, blanco());
         let mut debajo = a.actual[0].autor.copy();
         if a.sonando[0].c.canciones > 1 {
             if a.sonando[0].c.titulo != "" and a.sonando[0].c.titulo != a.actual[0].titulo { debajo = debajo + "   ·   " + a.sonando[0].c.titulo; }
@@ -1434,7 +1498,7 @@ pub fn pinta(l: mut Lienzo, t: mut Letras, a: ref App, pendientes: U64) effects 
         } else { pinta_ondas(mut l, ref a.sonando[0], pendientes / 8, color, x, alto_cabeza(), an, hueco, false); }
     } else if a.actual.len() > 0 {
         // Una que se está bajando, o un vídeo.
-        let _t = lienzo.escribe(mut l, mut t.grande, x, 48, an, ref a.actual[0].titulo, blanco());
+        let _t = lienzo.escribe(mut l, mut t.grande, x, 48, an - 40, ref a.actual[0].titulo, blanco());
         let f = lienzo.escribe(mut l, mut t.negrita, x, 74, 120, ref a.actual[0].formato, color_de(ref a.actual[0].formato));
         let h = hueco_video(ref a, l.an, l.al);
         if h[2] > 0 {
@@ -1504,7 +1568,7 @@ fn teclas() -> List[Text] effects { alloc } {
     [
         "Intro", "Tocar la elegida", "Espacio", "Parar y seguir", "← →", "Saltar 10 segundos", "Ctrl ← →", "La anterior y la siguiente",
         "Ctrl E", "Cambiar entre tu música y la web", "Ctrl N", "Ponerla después de la que suena", "Ctrl K", "Ver la cola",
-        "Ctrl F", "Marcarla como favorita", "Ctrl L", "Meterla en una lista", "Supr", "Quitarla de la lista", "Ctrl S", "Al azar", "F11", "Pantalla completa",
+        "Ctrl F", "Marcarla como favorita", "Ctrl L", "Meterla en una lista", "Supr", "Quitarla de la lista", "Ctrl S", "Al azar", "F11", "Pantalla completa", "Ctrl ,", "Preferencias",
     ]
 }
 
@@ -1914,6 +1978,7 @@ fn pulsa(a: mut App, k: Tecla, mayus: Bool, control: Bool, leer: ref Key[FsRead]
                     a.nombre = match coleccion.ajuste(ref db, ref cual) { Ok(n) => n, Err(_) => "" };
                 }
                 if c == "o" { a.pide_carpeta = true; }
+                if c == "," { a.pide_opciones = true; }
                 if c == "e" { cambia_de_mundo(mut a, ref db, not a.en_web); }
                 if c == "s" { let si = not a.al_azar; pon_azar(mut a, si); }
                 if c == "n" { encola(mut a, ref leer, ref s, ref db); }
@@ -2004,6 +2069,7 @@ fn clic(a: mut App, t: mut Letras, x: I32, y: I32, veces: I32, an: I32, al: I32,
         return ();
     }
     if en_completa(ref a, x, y, an) { a.pide_completa = 1; return (); }
+    if en_opciones(x, y, an) { abre_opciones(mut a, mut t, an); return (); }
     if en_autor(ref a, mut t, x, y, an) {
         // Si son varios, el primero.
         let autor = a.actual[0].autor.split(", ")[0].copy();
@@ -2154,6 +2220,7 @@ pub fn atiende(a: mut App, e: Evento, t: mut Letras, leer: ref Key[FsRead], escr
         _ => {},
     }
     if a.pide_carpeta { a.pide_carpeta = false; sdl.pedir_carpeta(ref v); }
+    if a.pide_opciones { a.pide_opciones = false; abre_opciones(mut a, mut t, an); }
 }
 
 /// Llena la cola del sonido y pasa a la siguiente cuando acaba una.
@@ -2243,7 +2310,7 @@ fn cuenta_oida(a: mut App) effects { extern, alloc, clock.read } {
     let pasa: U64 = if ahora > a.visto { ahora - a.visto } else { 0 };
     a.visto = ahora;
     // Más de dos segundos sin mirar es que el equipo ha estado dormido.
-    if a.contada or not a.en_marcha or pasa > 2000 or not a.suena.starts_with("web:") { return (); }
+    if a.contada or not a.dice_oidas or not a.en_marcha or pasa > 2000 or not a.suena.starts_with("web:") { return (); }
     let mut dura: F64 = 0.0;
     if a.en_video { if a.video_va <= 0.0 { return (); } dura = a.video_dura * 1000.0; } else {
         if a.sonando.len() == 0 { return (); }
@@ -2382,10 +2449,11 @@ pub fn abre_coleccion(leer: ref Key[FsRead], escribir: ref Key[FsWrite]) -> Resu
 pub fn nueva(leer: ref Key[FsRead], db: ref Db, azar: U64) -> App effects { extern, alloc, clock.read, fs.read, fs.write } {
     let mut a = App {
         fichas: [], nombres: [], listas: [], pestana: 0, busca: "", pregunta: false, todas: false, nombre: "", para: [], menu: [], elegida: 0, primera: 0, cola: [], va: 0, ordenada: [], puestas: 0, de_lista: 0, cabeza: "", en_cola: false, detras: [], detras_elegida: 0, detras_primera: 0, movida: false, sonando: [], actual: [],
-        en_marcha: true, al_azar: false, repite: false, iguala: true, partitura: true, energia: 0.0, mide: [], es_la_primera: false, vueltas: [], volumen: 0.85, faltan: [], aviso: "", rehecha: 0, costo: 0, llegan: [], llegados: 0, sonara: "", mudanza: "", pide_carpeta: false, azar: azar +% 88172645463325252,
+        en_marcha: true, al_azar: false, repite: false, iguala: true, dice_oidas: true, partitura: true, energia: 0.0, mide: [], es_la_primera: false, vueltas: [], volumen: 0.85, faltan: [], aviso: "", rehecha: 0, costo: 0, llegan: [], llegados: 0, sonara: "", mudanza: "", pide_carpeta: false, pide_opciones: false, azar: azar +% 88172645463325252,
         completa: false, raton_x: 0, raton_y: 0, arrastra: 0, acaba: false, en_web: false, web: enlinea.nueva(), pide_mias: false, suena: "", fallidas: 0, escena: [], en_video: false, video_va: 0.0, video_dura: 0.0, oido: 0, visto: 0, contada: false, vistas: [], cabe: [], encima: false, aprieta: false, movido: 0, sin_raton: false, en_vela: false, pide_completa: 0, siguen: [], hoja: [], de_antes: [], hay_musica: false, mide_an: 0, mide_al: 0,
     };
     match coleccion.ajuste(ref db, ref "iguala") { Ok(v) => { a.iguala = v != "no"; }, Err(_) => {}, }
+    a.dice_oidas = sistema.lee(ref "oidas") != "no";
     match coleccion.ajuste(ref db, ref "partitura") { Ok(v) => { a.partitura = v != "no"; }, Err(_) => {}, }
     pon_pestanas(mut a, ref db);
     refresca(mut a, ref db);

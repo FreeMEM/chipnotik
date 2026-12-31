@@ -27,8 +27,11 @@ typedef struct PactoVentana {
 // Lo da bibliotecas/escena_puente.c. En un programa sin vídeo no está, y entonces no hay capa.
 __attribute__((weak)) uint32_t pacto_escena_cuadro(const uint32_t **px, int *an, int *al);
 
+static PactoVentana *la_ventana;
+
 void pacto_sdl_cierra(PactoVentana *v) {
     if (!v) return;
+    if (la_ventana == v) la_ventana = NULL;
     if (v->capa) SDL_DestroyTexture(v->capa);
     if (v->lienzo) SDL_DestroyTexture(v->lienzo);
     if (v->r) SDL_DestroyRenderer(v->r);
@@ -57,6 +60,7 @@ PactoVentana *pacto_sdl_abre(const uint8_t *titulo, int32_t an, int32_t al) {
         if (v->r) SDL_SetRenderVSync(v->r, 1);
     }
     if (!v->r) { pacto_sdl_cierra(v); return NULL; }
+    la_ventana = v;
     return v;
 }
 
@@ -74,6 +78,9 @@ bool pacto_sdl_completa(PactoVentana *v, bool si) { return SDL_SetWindowFullscre
 bool pacto_sdl_se_ve(PactoVentana *v) {
     return !(SDL_GetWindowFlags(v->w) & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_HIDDEN | SDL_WINDOW_OCCLUDED));
 }
+
+// ¿Se ve la ventana del programa? Para quien no la tiene a mano.
+bool pacto_sdl_a_la_vista(void) { return la_ventana && pacto_sdl_se_ve(la_ventana); }
 
 // Con `si`, ni salvapantallas ni apagar la pantalla.
 bool pacto_sdl_en_vela(PactoVentana *v, bool si) {
@@ -149,6 +156,8 @@ static Uint32 de_carpeta(void) {
     return n;
 }
 
+static void revisa_salida(SDL_AudioDeviceID se_va);
+
 int32_t pacto_sdl_evento(PactoVentana *v, int32_t ms, int32_t *d) {
     SDL_Event e;
     if (v->donde.w > 0 && ms > 4) {
@@ -202,6 +211,11 @@ int32_t pacto_sdl_evento(PactoVentana *v, int32_t ms, int32_t *d) {
         SDL_free(v->soltado);
         v->soltado = SDL_strdup(e.drop.data ? e.drop.data : "");
         return 7;
+    case SDL_EVENT_AUDIO_DEVICE_ADDED:
+    case SDL_EVENT_AUDIO_DEVICE_REMOVED:
+        // Se han enchufado o desenchufado unos auriculares: si eran los elegidos, se va a ellos o se deja de esperarlos.
+        if (!e.adevice.recording) revisa_salida(e.type == SDL_EVENT_AUDIO_DEVICE_REMOVED ? e.adevice.which : 0);
+        return 8;
     default:
         return 8;
     }
@@ -299,17 +313,85 @@ fin:
 
 // --- sonido ---
 
-SDL_AudioStream *pacto_sdl_sonido(int32_t frecuencia, int32_t canales) {
-    if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) return NULL;
-    SDL_AudioSpec s = { SDL_AUDIO_S16, canales, frecuencia };
-    SDL_AudioStream *a = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &s, NULL, NULL);
-    if (!a) { SDL_QuitSubSystem(SDL_INIT_AUDIO); return NULL; }
-    return a;
+// Un programa tiene un sonido. Sale por el aparato elegido o, si no hay ninguno elegido o no está enchufado, por el del sistema.
+static SDL_AudioStream *flujo;
+static SDL_AudioDeviceID aparato, fisico;
+static char salida[300];
+static bool parado = true;
+
+// El aparato con ese nombre, o 0.
+static SDL_AudioDeviceID busca_salida(const char *nombre) {
+    int n = 0;
+    SDL_AudioDeviceID *l = SDL_GetAudioPlaybackDevices(&n), es = 0;
+    for (int i = 0; l && i < n && !es; i++) {
+        const char *a = SDL_GetAudioDeviceName(l[i]);
+        if (a && !strcmp(a, nombre)) es = l[i];
+    }
+    SDL_free(l);
+    return es;
+}
+
+// Pasa el sonido a ese aparato, o al del sistema si es 0, sin perder lo que haya en la cola.
+static bool lleva_a(SDL_AudioDeviceID a) {
+    SDL_AudioSpec s;
+    if (!flujo || !SDL_GetAudioStreamFormat(flujo, &s, NULL)) return false;
+    SDL_AudioDeviceID nuevo = SDL_OpenAudioDevice(a ? a : SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &s);
+    if (!nuevo) return false;
+    if (parado) SDL_PauseAudioDevice(nuevo);
+    SDL_UnbindAudioStream(flujo);
+    if (!SDL_BindAudioStream(nuevo, flujo)) {
+        SDL_CloseAudioDevice(nuevo);
+        if (aparato) SDL_BindAudioStream(aparato, flujo);
+        return false;
+    }
+    if (aparato) SDL_CloseAudioDevice(aparato);
+    aparato = nuevo;
+    fisico = a;
+    return true;
+}
+
+// Ha cambiado lo que hay enchufado. `se_va` es el que ya no está, o 0.
+static void revisa_salida(SDL_AudioDeviceID se_va) {
+    if (!flujo || !*salida) return;
+    SDL_AudioDeviceID a = busca_salida(salida);
+    if (a == se_va) a = 0;
+    if (a != fisico) lleva_a(a);
+}
+
+// Por dónde sale: el nombre del aparato elegido, o "" si es el del sistema.
+const char *pacto_sdl_salida(void) { return salida; }
+
+// Elige por dónde sale; con "", por donde diga el sistema. Si no está enchufado, se queda elegido y se irá a él cuando lo esté.
+bool pacto_sdl_pon_salida(const char *nombre) {
+    if (!flujo || strlen(nombre) >= sizeof salida) return false;
+    SDL_AudioDeviceID a = *nombre ? busca_salida(nombre) : 0;
+    if (a != fisico && !lleva_a(a)) return false;
+    strcpy(salida, nombre);
+    return true;
 }
 
 void pacto_sdl_calla(SDL_AudioStream *a) {
     SDL_DestroyAudioStream(a);
+    if (a == flujo) {
+        if (aparato) SDL_CloseAudioDevice(aparato);
+        flujo = NULL;
+        aparato = fisico = 0;
+        parado = true;
+    }
     SDL_QuitSubSystem(SDL_INIT_AUDIO);
+}
+
+SDL_AudioStream *pacto_sdl_sonido(int32_t frecuencia, int32_t canales) {
+    if (flujo || !SDL_InitSubSystem(SDL_INIT_AUDIO)) return NULL;
+    SDL_AudioSpec s = { SDL_AUDIO_S16, canales, frecuencia };
+    flujo = SDL_CreateAudioStream(&s, &s);
+    if (!flujo || !lleva_a(0)) {
+        if (flujo) SDL_DestroyAudioStream(flujo);
+        flujo = NULL;
+        SDL_QuitSubSystem(SDL_INIT_AUDIO);
+        return NULL;
+    }
+    return flujo;
 }
 
 bool pacto_sdl_pon(SDL_AudioStream *a, const int16_t *m, uint64_t n) {
@@ -323,5 +405,6 @@ int32_t pacto_sdl_pendientes(SDL_AudioStream *a) {
 }
 
 bool pacto_sdl_marcha(SDL_AudioStream *a, bool si) {
+    parado = !si;
     return si ? SDL_ResumeAudioStreamDevice(a) : SDL_PauseAudioStreamDevice(a);
 }
