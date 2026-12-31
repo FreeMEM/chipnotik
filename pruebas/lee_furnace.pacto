@@ -1,0 +1,35 @@
+module pruebas.lee_furnace level 1
+
+use musica.furnace_lee
+
+// Lee cada módulo de Furnace de "lista" y dice qué lleva: los chips, los canales, los instrumentos con sus listas, las muestras y las notas.
+fn main(c: Key[Console], leer: Key[FsRead]) -> Result[(), Text] effects { console.print, alloc, fs.read } {
+    let lista = match leer.read_bytes("lista") { Ok(t) => t.utf8().unwrap_or(""), Err(e) => { return Err(e.to_text()); }, };
+    for ruta in lista.split("\n") {
+        if ruta == "" { continue; }
+        let d = match leer.read_bytes(ruta.copy()) { Ok(b) => b, Err(e) => { c.print("no se lee: " + e.to_text()); continue; }, };
+        let s = furnace_lee.abre(ref d);
+        match furnace_lee.lee(s, 0) {
+            None => c.print("NO " + ruta),
+            Some(x) => {
+                let mut t = x.ver.to_text() + " " + ruta + " | " + x.titulo + " | " + x.autor + " |";
+                for k in x.chips { t = t + " " + k.id.to_text() + ":" + k.canales.to_text(); }
+                let mut listas: U64 = 0;
+                for i in x.instrumentos { listas += i.listas.len(); }
+                let mut valores: U64 = 0;
+                for m in x.muestras { valores += m.pcm.len(); }
+                let mut notas: U64 = 0;
+                let mut raras: U64 = 0;
+                let ni: I64 = x.instrumentos.len();
+                for canal in 0..x.canales { for l in 0..x.largo { for f in 0..x.filas {
+                    let e = furnace_lee.celda(ref x, canal, l, f);
+                    if e.nota >= 0 and e.nota < 180 { notas += 1; if e.nota < 48 or e.nota > 170 { raras += 1; } }
+                    if e.ins >= ni { raras += 1; }
+                } } }
+                c.print(t + " | canciones " + x.canciones.to_text() + " hz " + x.hz.to_text() + " filas " + x.filas.to_text() + "x" + x.largo.to_text() + " prisas " + x.prisas.len().to_text() + " ins " + x.instrumentos.len().to_text() + " listas " + listas.to_text()
+                    + " dib " + x.dibujos.len().to_text() + " mue " + x.muestras.len().to_text() + " (" + valores.to_text() + ") notas " + notas.to_text() + " raras " + raras.to_text() + " eco " + furnace_lee.ajuste(ref x, 0, ref "echoDelay", -1).to_text() + " lineal " + x.lineal.to_text() + " resta " + x.resta.to_text());
+            },
+        }
+    }
+    Ok(())
+}

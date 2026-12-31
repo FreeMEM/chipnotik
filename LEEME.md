@@ -83,6 +83,8 @@ También obedece a las teclas multimedia del escritorio.
 - **Atari:** SNDH, SC68, YMST (las de Atari ST preparadas para MYST, del Amiga), YM, MusicMon 2, SidSound Designer, Magic Synth, SAP.
 - **Consolas:** NES (NSF y módulos de FamiTracker, también con los chips VRC6, VRC7, MMC5, Namco 163, Sunsoft 5B y el de discos), Super Nintendo (SPC y SNSF), Game Boy (GBS), Game Boy Advance (GSF), Nintendo DS (2SF, los que usan el programa de música de Nintendo), PC Engine (HES), PlayStation (PSF), PlayStation 2 (PSF2), Nintendo 64 (USF), Sega Saturn (SSF), Dreamcast (DSF), Mega Drive (VGM, VGZ y GYM), Master System, Game Gear y ColecoVision (SGC, VGM y VGZ).
 - **Varias a la vez:** DefleMask, para Mega Drive, Master System, Game Boy, PC Engine, NES, Commodore 64 y las recreativas con YM2151 (las de Neo Geo, no).
+  Y Furnace (`.fur`), con unos setenta chips, del AY y el SID al YM2608, el ESFM y la Super Nintendo, y varios a la vez; los módulos que usan alguno que
+  Chipnotik aún no conoce (Atari Lynx, TIA, Sound Unit y unos pocos más) no se abren.
 - **Con sonido propio:** Piston Collage (`.ptcop` y `.pttune`), el programa de música del autor de Cave Story.
 - **Recreativas:** las de Capcom con chip QSound (QSF).
 - **MSX y ordenadores japoneses:** KSS, MGSDRV, MPK, MoonBlaster, MuSICA, FAC SoundTracker, MDX, S98, PMD, FMP, EUP.

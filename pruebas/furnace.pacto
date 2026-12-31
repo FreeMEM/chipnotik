@@ -1,0 +1,64 @@
+module pruebas.furnace level 1
+
+use comun.mates
+use musica.furnace
+use musica.furnace_lee
+
+// Toca un rato de cada módulo de Furnace de "lista" y dice qué ha sonado: lo que dura, lo fuerte que suena y cada canal con las notas que ha
+// tocado y su nivel. Si hay un fichero "guarda", deja además el sonido de cada uno en un WAV.
+fn dos(b: mut List[U8], v: I64) effects { alloc } { let x: U32 = v & 65535; b.push(x & 255); b.push(x >> 8); }
+fn cuatro(b: mut List[U8], v: I64) effects { alloc } { dos(mut b, v & 65535); dos(mut b, v >> 16); }
+fn letras(b: mut List[U8], t: ref Text) effects { alloc } { for c in t.bytes() { b.push(c); } }
+
+fn main(c: Key[Console], leer: Key[FsRead], escribir: Key[FsWrite]) -> Result[(), Text] effects { console.print, alloc, fs.read, fs.write } {
+    let lista = match leer.read_bytes("lista") { Ok(t) => t.utf8().unwrap_or(""), Err(e) => { return Err(e.to_text()); }, };
+    let guarda = match leer.read_bytes("guarda") { Ok(_t) => true, Err(_e) => false, };
+    let salida: U32 = 48000;
+    for ruta in lista.split("\n") {
+        if ruta == "" { continue; }
+        let d = match leer.read_bytes(ruta.copy()) { Ok(b) => b, Err(e) => { c.print("no se lee: " + e.to_text()); continue; }, };
+        let s = furnace_lee.abre(ref d);
+        let largo = match furnace.monta(s.copy(), 0, salida) { None => { c.print("NO " + ruta); continue; }, Some(m) => { let mut y = m; furnace.dura(mut y, 48000 * 1200) }, };
+        match furnace.monta(s, 0, salida) {
+            None => {},
+            Some(m) => {
+                let mut x = m;
+                let mut sale: List[F32] = [];
+                for _i in 0..1600 { sale.push(0.0); }
+                let mut alto: List[F32] = [];
+                let mut notas: List[U64] = [];
+                let mut golpe: List[F64] = [];
+                for _i in 0..furnace.canales(ref x) { alto.push(0.0); notas.push(0); golpe.push(0.0); }
+                let mut suma = 0.0;
+                let mut maximo = 0.0;
+                let mut b: List[U8] = [];
+                let trozos: U64 = 60 * 30;
+                if guarda { letras(mut b, ref "RIFF"); cuatro(mut b, 36 + 800 * 4 * 1800); letras(mut b, ref "WAVEfmt "); cuatro(mut b, 16); dos(mut b, 1); dos(mut b, 2); cuatro(mut b, 48000); cuatro(mut b, 192000); dos(mut b, 4); dos(mut b, 16); letras(mut b, ref "data"); cuatro(mut b, 800 * 4 * 1800); }
+                for _t in 0..trozos {
+                    for k in 0..1600 { sale[k] = 0.0; }
+                    furnace.rellena(mut x, mut sale, 800);
+                    for k in 0..1600 {
+                        let v = sale[k].to_f64();
+                        suma += v * v;
+                        if v > maximo { maximo = v; }
+                        if v < 0.0 - maximo { maximo = 0.0 - v; }
+                        if guarda { let r = mates.redondea(v); dos(mut b, if r > 32767 { 32767 } else { if r < -32768 { -32768 } else { r } }); }
+                    }
+                    for i in 0..alto.len() {
+                        let v = furnace.nivel(ref x, i);
+                        if v > alto[i] { alto[i] = v; }
+                        if v < 0.0 - alto[i] { alto[i] = 0.0 - v; }
+                        let o = furnace.escucha(ref x, i);
+                        if o.vol > 0 and o.hz != golpe[i] { notas[i] += 1; golpe[i] = o.hz; }
+                    }
+                }
+                let raiz = mates.dos_a(mates.log2(suma / (trozos * 1600).to_f64() + 0.0001) / 2.0);
+                let mut t = ruta + " | " + (largo / 48000).to_text() + " s | medio " + mates.redondea(raiz).to_text() + " tope " + mates.redondea(maximo).to_text() + " |";
+                for i in 0..alto.len() { t = t + " " + notas[i].to_text() + ":" + mates.redondea(alto[i].to_f64() * 100.0).to_text(); }
+                c.print(t);
+                if guarda { let n = ruta + ".wav"; match escribir.write_bytes(n, b) { Ok(_v) => {}, Err(e) => { return Err(e.to_text()); }, } }
+            },
+        }
+    }
+    Ok(())
+}

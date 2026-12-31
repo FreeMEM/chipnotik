@@ -1,0 +1,59 @@
+module pruebas.afina_furnace level 1
+
+use comun.mates
+use musica.furnace
+use musica.furnace.{Furnace}
+use musica.furnace_lee
+
+fn dibuja(x: ref Furnace, i: U64) -> Bool { for e in x.obra.instrumentos { if e.con_dibujo { return x.voces[i].k < 5; } } false }
+
+// Toca cada canal de los módulos de "lista" por separado y deja su sonido en un fichero de números de dos bytes, y en otro el tono que dice
+// la partitura cada sesentavo de segundo. Con eso se mide la afinación de cada chip.
+fn dos(b: mut List[U8], v: I64) effects { alloc } { let x: U32 = v & 65535; b.push(x & 255); b.push(x >> 8); }
+
+fn main(c: Key[Console], leer: Key[FsRead], escribir: Key[FsWrite]) -> Result[(), Text] effects { console.print, alloc, fs.read, fs.write } {
+    let lista = match leer.read_bytes("lista") { Ok(t) => t.utf8().unwrap_or(""), Err(e) => { return Err(e.to_text()); }, };
+    let mut num: U64 = 0;
+    for ruta in lista.split("\n") {
+        if ruta == "" { continue; }
+        num += 1;
+        let d = match leer.read_bytes(ruta.copy()) { Ok(b) => b, Err(_e) => { continue; }, };
+        let s = furnace_lee.abre(ref d);
+        let n = match furnace.monta(s.copy(), 0, 48000) { None => 0, Some(m) => furnace.canales(ref m), };
+        let mut hecho: List[Text] = [];
+        for i in 0..n {
+            match furnace.monta(s.copy(), 0, 48000) {
+                None => {},
+                Some(m) => {
+                    let mut x = m;
+                    let clase = x.obra.chips[x.voces[i].chip].id.to_text() + "." + x.voces[i].clase.to_text() + "." + (if x.voces[i].clase == 5 { x.voces[i].k.to_text() } else { "0" });
+                    let mut ya = false;
+                    for h in hecho { if h == clase { ya = true; } }
+                    if ya or x.voces[i].clase == 18 or x.voces[i].clase == 17 and not dibuja(ref x, i) or x.voces[i].clase == 0 { continue; }
+                    let k: I64 = i;
+                    furnace.deja_solo(mut x, k);
+                    let mut sale: List[F32] = [];
+                    for _i in 0..1600 { sale.push(0.0); }
+                    let mut b: List[U8] = [];
+                    let mut t = "";
+                    let mut notas: U64 = 0;
+                    for _t in 0..1800 {
+                        for q in 0..1600 { sale[q] = 0.0; }
+                        furnace.rellena(mut x, mut sale, 800);
+                        for q in 0..800 { let r = mates.redondea((sale[q * 2] + sale[q * 2 + 1]).to_f64() * 0.5); dos(mut b, if r > 32767 { 32767 } else { if r < -32768 { -32768 } else { r } }); }
+                        let o = furnace.escucha(ref x, i);
+                        if o.vol > 0 and o.hz > 0.0 { notas += 1; }
+                        t = t + o.hz.to_text() + " " + o.vol.to_text() + "\n";
+                    }
+                    if notas < 100 { continue; }
+                    hecho.push(clase.copy());
+                    let nombre = "afina/" + num.to_text() + "-" + clase + "-" + i.to_text();
+                    match escribir.write_bytes(nombre + ".raw", b) { Ok(_v) => {}, Err(e) => { return Err(e.to_text()); }, }
+                    match escribir.write_bytes(nombre + ".txt", t.bytes()) { Ok(_v) => {}, Err(e) => { return Err(e.to_text()); }, }
+                    c.print(num.to_text() + " " + clase + " " + i.to_text() + " " + ruta);
+                },
+            }
+        }
+    }
+    Ok(())
+}

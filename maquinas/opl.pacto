@@ -157,7 +157,7 @@ fn ritmo(o: ref Opl, voz: U32, r: U32, modo: U32) -> U32 requires voz < 18 "hay 
 }
 
 /// Lo que cambia el volumen en este instante a un ritmo dado.
-fn cuanto(rit: U32, t: U32) -> I32 {
+pub fn cuanto(rit: U32, t: U32) -> I32 {
     if rit < 4 { return 0; }
     let s = rit >> 2;
     let fino = rit & 3;

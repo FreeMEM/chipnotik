@@ -1,0 +1,2278 @@
+module musica.furnace level 1
+
+use comun.mates
+use maquinas.ay
+use maquinas.ay.{Ay}
+use maquinas.gameboy
+use maquinas.gameboy.{Gameboy}
+use maquinas.huc6280
+use maquinas.huc6280.{Huc}
+use maquinas.nes
+use maquinas.nes.{Nes}
+use maquinas.oida
+use maquinas.oida.{Oida}
+use maquinas.esfm
+use maquinas.esfm.{Esfm}
+use maquinas.opl
+use maquinas.opl.{Opl}
+use maquinas.opll
+use maquinas.opll.{Opll}
+use maquinas.opm
+use maquinas.opm.{Opm}
+use maquinas.opn
+use maquinas.opn.{Opn}
+use maquinas.scc
+use maquinas.scc.{Scc}
+use maquinas.sid
+use maquinas.sid.{Sid}
+use maquinas.sn76489
+use maquinas.sn76489.{Sn}
+use maquinas.snes
+use maquinas.snes.{Snes}
+use musica.furnace_lee
+use musica.furnace_lee.{Obra, Celda, Lista}
+
+// Los módulos de Furnace: una partitura que puede llevar a la vez los chips de varias máquinas. Aquí hay un solo director, que lleva las
+// notas, las órdenes y las listas de los instrumentos, y detrás un escritor por chip. Los que tienen su emulador se tocan con él; los que
+// solo suenan muestras o dibujos de onda, con un generador propio. Lo que hace cada orden sale de su manual.
+//
+// El tono se lleva siempre en partes de semitono (128 en cada uno), y se pasa a lo que quiere cada chip al escribirlo.
+
+/// Lo que hace un canal: 0 nada, 1 tono y 2 ruido de Sega, 3 Game Boy, 4 PC Engine, 5 NES, 6 Commodore 64, 7 AY, 8 OPM, 9 FM de Yamaha, 10 una
+/// onda suelta de su tercera voz, 11 su AY, 12 sus tambores, 13 OPLL, 14 OPL, 15 los tambores del OPL, 16 SCC, 17 Super Nintendo, 18 muestras,
+/// 19 dibujos de onda, 20 pulsos, 21 ruido, 22 VRC6, 23 MMC5 y 24 AY8930.
+type Voz {
+    clase: U32, k: U32, chip: U64, en: U64,
+    ins: I64, vol: I64, tope: I64, logaritmo: Bool,
+    nota: I64, tono: F64, salto: F64, razon: F64,
+    abierta: Bool, suelta: Bool, empieza: Bool, cambia: Bool, liga: Bool, muda: Bool,
+    iz: I64, de: I64,
+    meta: F64, prisa: F64, hay_meta: Bool, sube: F64, vol_va: I64, vol_meta: I64, vol_prisa: I64,
+    vib_prisa: I64, vib_hondo: I64, vib_va: I64, vib_forma: I64, vib_alcance: I64, tre_prisa: I64, tre_hondo: I64, tre_va: I64,
+    arp: I64, arp_va: I64, arp_cuenta: I64, afina: I64,
+    corta: I64, suelta_en: I64, listas_en: I64, espera: I64, pendiente: Celda, repite: I64, repite_va: I64, salta_en: I64, salta_nota: I64, calla_en: I64,
+    desde: I64, con_desde: Bool,
+    con_muestras: Bool, dac: Bool, banco: I64,
+    onda: I64, onda_suya: I64, forma: I64, modo: I64, mando: I64,
+    fm: List[I64], une: I64, vuelta: I64, vibra: I64, tiembla: I64, mascara: I64,
+    listas: List[Paso], tono_suma: I64,
+    escrito: I64, escrito_vol: I64, escrita_onda: I64, escrita_forma: I64,
+    ancho: I64, corte: I64, resuena: I64, filtro: I64, ancho_va: I64, corte_va: I64,
+    curva: Array[I64, 4], ganancia: I64, gana_modo: I64, eco: Bool, ruido: Bool, movida: Bool, reves: I64,
+    /// Su dibujo cuando se va moviendo: los valores, cuántos, su tope, de qué onda viene, la cuenta y por dónde va.
+    viva: List[I64], viva_n: U64, viva_alto: I64, viva_de: I64, viva_cuenta: I64, viva_va: I64,
+}
+
+/// Por dónde va una lista de un instrumento.
+type Paso { va: U64, falta: I64, acum: I64, fase: U32, val: I64, lleva: Bool }
+
+/// El generador de un canal que no tiene emulador: 0 nada, 1 una muestra, 2 un dibujo, 3 un pulso y 4 ruido.
+type Suena { que: U32, cual: U64, va: F64, paso: F64, iz: F32, de: F32, ve: F32, ancho: F64, n: U64, onda: List[F32], azar: U32, corto: Bool, vuelve: Bool, golpes: U64, alto: F32 }
+
+/// Un chip montado: su clase de emulador, cuál de ellos es y lo fuerte que suena.
+type Puesto { clase: U32, en: U64, alto: F32, reloj: F64 }
+
+/// Una Super Nintendo: por dónde va entre dos de sus instantes, y dónde le toca a cada muestra.
+type Consola { fase: F64, a: Array[F32, 4], pulsa: U32, suelta: U32, eco: U32, ruido: U32, mueve: U32, ruido_va: U32, sitios: List[U64], dibujo: U64, mando: Array[I64, 2], volumen: Array[I64, 2] }
+
+pub type Furnace {
+    obra: Obra,
+    voces: List[Voz],
+    suenan: List[Suena],
+    puestos: List[Puesto],
+    opn: List[Opn], opm: List[Opm], esfm: List[Esfm], opl: List[Opl], opll: List[Opll], sn: List[Sn], ay: List[Ay], scc: List[Scc], gb: List[Gameboy], pce: List[Huc], nes: List[Nes], sid: List[Sid], snes: List[Snes],
+    consolas: List[Consola],
+    ram: List[U8],
+    /// Lo último escrito en cada registro de los chips de FM, para no repetirlo, y los tambores del OPL que suenan.
+    sombra: List[I32],
+    tambores: U32,
+    salida: F64,
+    tic: F64, falta: F64, cuenta: I64, acum: I64, va_prisa: U64, surco: I64,
+    lugar: U64, fila: U64, salta: I64, salta_fila: I64, primero: Bool,
+    ruido_sega: I64, arp_prisa: I64, filtra: I64, general: I64,
+    visto: List[Bool],
+    acabada: Bool,
+    /// El único canal que se oye, o -1 si se oyen todos.
+    solo: I64,
+}
+
+fn cine(v: I64, a: I64, b: I64) -> I64 { if v < a { a } else { if v > b { b } else { v } } }
+fn a_u8(v: I64) -> U8 { let x: U32 = v & 255; x }
+
+// ---- Montar los chips ----
+
+fn voz(clase: U32, k: U32, chip: U64, en: U64) -> Voz effects { alloc } {
+    let mut fm: List[I64] = [];
+    for _i in 0..80 { fm.push(0); }
+    let mut viva: List[I64] = [];
+    for _i in 0..256 { viva.push(0); }
+    let mut listas: List[Paso] = [];
+    for _i in 0..104 { listas.push(Paso { va: 0, falta: 0, acum: 0, fase: 0, val: 0, lleva: false }); }
+    let tope: I64 = match clase { 3 => 15, 4 => 31, 8 => 127, 9 => 127, 10 => 127, 12 => 31, 14 => 63, 15 => 63, 17 => 127, 18 => 255, 24 => 31, _ => 15 };
+    let salto = match clase { 1 => 24.0, 2 => 24.0, 4 => 12.0, 5 => 12.0, 22 => 12.0, 23 => 12.0, _ => 0.0 };
+    // Lo que tarda una onda de un hercio en la cuenta del chip, o, en negativo, cuánto vale un hercio.
+    let razon = match clase { 1 => 111860.8, 2 => 111860.8, 3 => 131072.0, 4 => 111860.8, 5 => 111860.8, 6 => -17.0284, 7 => 111860.8, 11 => 124800.0, 16 => 111860.8, 18 => 3579545.0, 22 => 111860.8, 23 => 111860.8, _ => 0.0 };
+    Voz {
+        clase: clase, k: k, chip: chip, en: en, ins: 0, vol: tope * 256, tope: tope,
+        logaritmo: clase == 1 or clase == 2 or clase == 4 or clase == 7 or clase == 8 or clase == 9 or clase == 10 or clase == 11 or clase == 13 or clase == 14 or clase == 15 or clase == 24,
+        nota: 48, tono: 6144.0, salto: salto, razon: razon, abierta: false, suelta: false, empieza: false, cambia: true, liga: false, muda: false, iz: 255, de: 255,
+        meta: 0.0, prisa: 0.0, hay_meta: false, sube: 0.0, vol_va: 0, vol_meta: -1, vol_prisa: 0, vib_prisa: 0, vib_hondo: 0, vib_va: 0, vib_forma: 0, vib_alcance: 15, tre_prisa: 0, tre_hondo: 0, tre_va: 0,
+        arp: 0, arp_va: 0, arp_cuenta: 0, afina: 0, corta: 0, suelta_en: 0, listas_en: 0, espera: 0, pendiente: furnace_lee.nada(), repite: 0, repite_va: 0, salta_en: 0, salta_nota: 0, calla_en: 0,
+        desde: 0, con_desde: false, con_muestras: false, dac: false, banco: 0, onda: 0, onda_suya: -1, forma: if clase == 3 { 2 } else { if clase == 7 or clase == 11 or clase == 24 { 1 } else { 0 } }, modo: 0, mando: 0,
+        fm: fm, une: 0, vuelta: 0, vibra: 0, tiembla: 0, mascara: 15, listas: listas, tono_suma: 0, escrito: -1, escrito_vol: -1, escrita_onda: -1, escrita_forma: -1,
+        ancho: 2048, corte: 2047, resuena: 0, filtro: 0, ancho_va: 0, corte_va: 0, curva: [15, 7, 7, 0], ganancia: 127, gana_modo: 0, eco: false, ruido: false, movida: false, reves: 0, viva: viva, viva_n: 0, viva_alto: 1, viva_de: -1, viva_cuenta: 0, viva_va: 0,
+    }
+}
+
+fn callado() -> Suena effects { alloc } {
+    let mut onda: List[F32] = [];
+    for _i in 0..256 { onda.push(0.0); }
+    Suena { que: 0, cual: 0, va: 0.0, paso: 0.0, iz: 0.0, de: 0.0, ve: 0.0, ancho: 0.5, n: 32, onda: onda, azar: 1, corto: false, vuelve: false, golpes: 0, alto: 1.0 }
+}
+
+fn mete(x: mut Furnace, clase: U32, k: U32, chip: U64, en: U64) effects { alloc } { x.voces.push(voz(clase, k, chip, en)); x.suenan.push(callado()); }
+
+/// Muestras: el volumen más alto de cada chip.
+fn mete_muestras(x: mut Furnace, chip: U64, n: U64, tope: I64) effects { alloc } {
+    for k in 0..n {
+        mete(mut x, 18, k, chip, 0);
+        let i = x.voces.len() - 1;
+        x.voces[i].tope = tope;
+        x.voces[i].vol = tope * 256;
+    }
+}
+fn mete_dibujos(x: mut Furnace, chip: U64, n: U64, tope: I64, salto: F64) effects { alloc } {
+    for k in 0..n {
+        mete(mut x, 19, k, chip, 0);
+        let i = x.voces.len() - 1;
+        x.voces[i].tope = tope;
+        x.voces[i].vol = tope * 256;
+        x.voces[i].salto = salto;
+    }
+}
+
+fn mete_nes(x: mut Furnace, chips: U32, alto: F32) -> U64 effects { alloc } {
+    let reloj = 1789773.0;
+    let mut n = nes.nueva(chips, reloj, x.salida.to_i64());
+    if x.ram.len() == 0 { for _i in 0..65536 { x.ram.push(0); } }
+    nes.pon(mut n, ref x.ram, 16405, 15, 0);
+    nes.pon(mut n, ref x.ram, 16407, 64, 0);
+    x.nes.push(n);
+    let en = x.nes.len() - 1;
+    x.puestos.push(Puesto { clase: 5, en: en, alto: alto, reloj: reloj });
+    en
+}
+
+/// Las voces de FM de los chips de Yamaha, con la tercera entera o en sus cuatro ondas.
+fn mete_fm(x: mut Furnace, chip: U64, en: U64, voces: ref List[U32], partida: Bool) effects { alloc } {
+    for k in voces { if k == 2 and partida { for q in 0..4 { mete(mut x, 10, q, chip, en); } } else { mete(mut x, 9, k, chip, en); } }
+}
+
+/// Monta un chip. Devuelve falso si no se sabe tocar.
+fn monta_chip(x: mut Furnace, c: U64) -> Bool effects { alloc } {
+    let id = x.obra.chips[c].id;
+    let n = x.obra.chips[c].canales;
+    let alto = x.obra.chips[c].alto.to_f32();
+    let salida: U32 = x.salida.to_i64();
+    let antes = x.voces.len();
+    // El de la Neo Geo Pocket es el de Sega con otro nombre, y el YM2414, un YM2151 con más formas de onda.
+    match if id == 191 { 3 } else { if id == 152 { 130 } else { id } } {
+        3 => {
+            x.sn.push(sn76489.nuevo(3579545.0, salida, 9, 16));
+            let en = x.sn.len() - 1;
+            for k in 0..3 { mete(mut x, 1, k, c, en); }
+            mete(mut x, 2, 3, c, en);
+            x.puestos.push(Puesto { clase: 1, en: en, alto: alto * 7000.0, reloj: 0.0 });
+        },
+        4 => {
+            let mut g = gameboy.nueva(salida);
+            gameboy.pon(mut g, 22, 128);
+            gameboy.pon(mut g, 20, 119);
+            gameboy.pon(mut g, 21, 255);
+            x.gb.push(g);
+            let en = x.gb.len() - 1;
+            for k in 0..4 { mete(mut x, 3, k, c, en); }
+            x.puestos.push(Puesto { clase: 3, en: en, alto: alto * 26000.0, reloj: 4194304.0 });
+        },
+        5 => {
+            let nada: List[U8] = [];
+            let mut p = huc6280.nueva(nada, salida);
+            huc6280.pon(mut p, 2049, 255);
+            huc6280.vacia(mut p);
+            x.pce.push(p);
+            let en = x.pce.len() - 1;
+            for k in 0..6 { mete(mut x, 4, k, c, en); }
+            x.puestos.push(Puesto { clase: 4, en: en, alto: alto * 9000.0, reloj: 0.0 });
+        },
+        6 => { let en = mete_nes(mut x, 0, alto * 26000.0); for k in 0..5 { mete(mut x, 5, k, c, en); } },
+        136 => { let en = mete_nes(mut x, 1, alto * 26000.0); for k in 0..3 { mete(mut x, 22, k, c, en); if k == 2 { let i = x.voces.len() - 1; x.voces[i].tope = 63; x.voces[i].vol = 16128; } } },
+        139 => { let en = mete_nes(mut x, 8, alto * 26000.0); for k in 0..2 { mete(mut x, 23, k, c, en); } mete(mut x, 18, 2, c, 0); },
+        128 => {
+            // Con el tipo 1 es un YM2149, que baja el volumen de otra manera.
+            let tipo = furnace_lee.ajuste(ref x.obra, c, ref "chipType", 0);
+            x.ay.push(ay.nuevo(1789773.0, salida, tipo == 1, 0));
+            let en = x.ay.len() - 1;
+            for k in 0..3 { mete(mut x, 7, k, c, en); }
+            x.puestos.push(Puesto { clase: 7, en: en, alto: alto * 7000.0, reloj: 0.0 });
+        },
+        154 => { for k in 0..3 { mete(mut x, 24, k, c, 0); } },
+        129 => {
+            mete_muestras(mut x, c, 4, 64);
+            for i in antes..x.voces.len() { let k = x.voces[i].k; if k == 0 or k == 3 { x.voces[i].de = 90; } else { x.voces[i].iz = 90; } }
+        },
+        130 => {
+            let mut o = opm.nuevo(salida);
+            o.paso = 3579545.0 / 64.0 / x.salida;
+            opm.escribe(mut o, 25, 127);
+            opm.escribe(mut o, 25, 255);
+            x.opm.push(o);
+            let en = x.opm.len() - 1;
+            for k in 0..8 { mete(mut x, 8, k, c, en); }
+            x.puestos.push(Puesto { clase: 8, en: en, alto: alto, reloj: 0.0 });
+        },
+        135 => { monta_snes(mut x, c, alto); },
+        137 => { mete_opll(mut x, c, 9, alto, false); },
+        167 => { mete_opll(mut x, c, 6, alto, false); for _k in 6..n { mete(mut x, 0, 0, c, 0); } },
+        157 => { mete_opll(mut x, c, 6, alto, true); },
+        138 => { mete_dibujos(mut x, c, 1, 32, 12.0); },
+        140 => { mete_dibujos(mut x, c, n, 15, 0.0); },
+        150 => { mete_dibujos(mut x, c, n, 15, 0.0); let i = x.voces.len() - 1; x.voces[i].forma = 0; },
+        156 => { mete_dibujos(mut x, c, 5, 15, 0.0); mete(mut x, 21, 5, c, 0); },
+        185 => { mete_dibujos(mut x, c, n, 15, 0.0); },
+        186 => { mete_dibujos(mut x, c, n, 15, 0.0); },
+        187 => { mete_dibujos(mut x, c, n, 15, 0.0); },
+        228 => { mete_dibujos(mut x, c, n, 15, 0.0); },
+        143 => { mete_opl(mut x, c, alto, false, 9, false); },
+        144 => { mete_opl(mut x, c, alto, false, 9, false); },
+        145 => { mete_opl(mut x, c, alto, true, 18, false); },
+        209 => {
+            x.esfm.push(esfm.nuevo(salida));
+            let en = x.esfm.len() - 1;
+            for k in 0..18 { mete(mut x, 26, k, c, en); let i = x.voces.len() - 1; x.voces[i].tope = 63; x.voces[i].vol = 16128; x.voces[i].logaritmo = true; }
+            x.puestos.push(Puesto { clase: 26, en: en, alto: alto * 0.7, reloj: 0.0 });
+        },
+        162 => { mete_opl(mut x, c, alto, false, 6, true); },
+        163 => { mete_opl(mut x, c, alto, false, 6, true); },
+        164 => { mete_opl(mut x, c, alto, true, 15, true); },
+        161 => { mete_scc(mut x, c, alto); },
+        180 => { mete_scc(mut x, c, alto); },
+        7 => { mete_sid(mut x, c, alto, true); },
+        71 => { mete_sid(mut x, c, alto, false); },
+        146 => { mete_muestras(mut x, c, n, 127); },
+        147 => { mete(mut x, 20, 0, c, 0); let i = x.voces.len() - 1; x.voces[i].tope = 1; x.voces[i].vol = 256; x.voces[i].forma = 3; },
+        153 => { mete(mut x, 20, 0, c, 0); let i = x.voces.len() - 1; x.voces[i].tope = 2; x.voces[i].vol = 512; x.voces[i].forma = 3; },
+        170 => { mete_muestras(mut x, c, n, 8); },
+        171 => { mete_muestras(mut x, c, n, 8); },
+        172 => {
+            for k in 0..16 { mete(mut x, 25, k, c, 0); let i = x.voces.len() - 1; x.voces[i].tope = 63; x.voces[i].vol = 16128; x.voces[i].ancho = 63; x.voces[i].logaritmo = true; }
+            mete_muestras(mut x, c, 1, 15);
+        },
+        173 => { mete_dibujos(mut x, c, n, 15, 0.0); },
+        174 => { mete_opl(mut x, c, alto, true, 18, false); mete_muestras(mut x, c, 24, 127); },
+        149 => { mete_muestras(mut x, c, n, 255); },
+        155 => { mete_muestras(mut x, c, n, 127); },
+        169 => { mete_muestras(mut x, c, n, 127); },
+        184 => { mete_muestras(mut x, c, n, 255); },
+        192 => { mete_muestras(mut x, c, n, 255); },
+        198 => { mete_muestras(mut x, c, n, 15); },
+        199 => { mete_muestras(mut x, c, n, 255); },
+        204 => { mete_muestras(mut x, c, n, 127); },
+        206 => { mete_muestras(mut x, c, n, 255); },
+        207 => { mete_muestras(mut x, c, n, 255); },
+        214 => {
+            mete_muestras(mut x, c, 8, 127);
+            for k in 8..16 { mete(mut x, if k < 14 { 20 } else { 21 }, k, c, 0); let i = x.voces.len() - 1; x.voces[i].tope = 127; x.voces[i].vol = 32512; x.voces[i].forma = 3; }
+        },
+        215 => { mete_muestras(mut x, c, n, 2); },
+        216 => { mete_muestras(mut x, c, n, 255); },
+        224 => { mete_muestras(mut x, c, n, 255); },
+        _ => {
+            let y = yamaha(id);
+            if y == 0 { return false; }
+            mete_yamaha(mut x, c, y, alto);
+        },
+    }
+    // Lo que sobre, como los relojes de los chips de Yamaha, no suena.
+    while x.voces.len() < antes + n { mete(mut x, 0, 0, c, 0); }
+    x.voces.len() == antes + n
+}
+
+/// Los chips de FM de Yamaha: 1 el 2203, 2 el 2608, 3 el 2610, 4 el 2610B y 5 el 2612; y ocho más, con la tercera voz partida. 0, no lo es.
+fn yamaha(id: U32) -> U32 {
+    match id {
+        16 => 1, 141 => 1, 21 => 9, 182 => 9, 195 => 9, 17 => 2, 142 => 2, 22 => 10, 183 => 10, 196 => 10, 18 => 3, 165 => 3, 9 => 3, 23 => 11, 166 => 11, 194 => 11, 73 => 11,
+        19 => 4, 158 => 4, 24 => 12, 222 => 12, 197 => 12, 20 => 5, 131 => 5, 190 => 5, 25 => 13, 160 => 13, 193 => 13, 189 => 13, _ => 0,
+    }
+}
+
+fn mete_yamaha(x: mut Furnace, c: U64, y: U32, alto: F32) effects { alloc } {
+    let partida = y > 8;
+    let que = y & 7;
+    let salida: U32 = x.salida.to_i64();
+    let reloj = if que == 1 { 3993600.0 } else { if que == 2 { 7987200.0 } else { if que == 5 { 7670454.0 } else { 8000000.0 } } };
+    let mut o = opn.nuevo(reloj, que != 1, salida);
+    if que == 5 { o.mega = true; opn.escribe(mut o, 0, 43, 0); }
+    if que == 2 { opn.escribe(mut o, 0, 41, 128); }
+    if partida { opn.escribe(mut o, 0, 39, 64); }
+    x.opn.push(o);
+    let en = x.opn.len() - 1;
+    x.puestos.push(Puesto { clase: 9, en: en, alto: alto, reloj: 0.0 });
+    let voces: List[U32] = if que == 1 { [0, 1, 2] } else { if que == 3 { [1, 2, 4, 5] } else { [0, 1, 2, 3, 4, 5] } };
+    mete_fm(mut x, c, en, ref voces, partida);
+    if que == 5 { return (); }
+    for k in 0..3 { mete(mut x, 11, k, c, en); }
+    if que == 1 { return (); }
+    for k in 0..6 { mete(mut x, 12, k, c, en); if que == 2 { let i = x.voces.len() - 1; x.voces[i].dac = true; } }
+    mete_muestras(mut x, c, 1, 255);
+}
+
+fn mete_opll(x: mut Furnace, c: U64, n: U64, alto: F32, konami: Bool) effects { alloc } {
+    let salida: U32 = x.salida.to_i64();
+    x.opll.push(if konami { opll.de_konami(salida) } else { opll.nuevo(salida) });
+    let en = x.opll.len() - 1;
+    for k in 0..n { mete(mut x, 13, k, c, en); }
+    x.puestos.push(Puesto { clase: 13, en: en, alto: alto * 0.7, reloj: 0.0 });
+}
+fn mete_opl(x: mut Furnace, c: U64, alto: F32, tres: Bool, n: U64, tambores: Bool) effects { alloc } {
+    let salida: U32 = x.salida.to_i64();
+    let mut o = opl.nuevo(salida);
+    opl.escribe(mut o, 1, 32);
+    if tres { opl.escribe(mut o, 261, 1); }
+    opl.escribe(mut o, 189, if tambores { 32 } else { 0 });
+    x.opl.push(o);
+    let en = x.opl.len() - 1;
+    // Las que se pueden juntar de dos en dos van seguidas.
+    let orden: Array[U32, 18] = [0, 3, 1, 4, 2, 5, 9, 12, 10, 13, 11, 14, 15, 16, 17, 6, 7, 8];
+    for k in 0..n { mete(mut x, 14, if tres { orden[k] } else { k }, c, en); let i = x.voces.len() - 1; x.voces[i].dac = tres; x.voces[i].banco = k; }
+    if tambores { for k in 0..5 { mete(mut x, 15, k, c, en); let i = x.voces.len() - 1; x.voces[i].dac = tres; } }
+    x.puestos.push(Puesto { clase: 14, en: en, alto: alto * 0.7, reloj: 0.0 });
+}
+fn mete_scc(x: mut Furnace, c: U64, alto: F32) effects { alloc } {
+    let mut s = scc.nuevo(3579545.0, x.salida.to_i64());
+    scc.escribe_i(mut s, 175, 31);
+    x.scc.push(s);
+    let en = x.scc.len() - 1;
+    for k in 0..5 { mete(mut x, 16, k, c, en); }
+    x.puestos.push(Puesto { clase: 16, en: en, alto: alto * 7000.0, reloj: 0.0 });
+}
+fn mete_sid(x: mut Furnace, c: U64, alto: F32, nuevo: Bool) effects { alloc } {
+    x.sid.push(sid.nuevo(nuevo, 985248.0, x.salida.to_i64()));
+    let en = x.sid.len() - 1;
+    for k in 0..3 { mete(mut x, 6, k, c, en); }
+    x.puestos.push(Puesto { clase: 6, en: en, alto: alto * 11000.0, reloj: 985248.0 });
+}
+
+// ---- La memoria de la Super Nintendo ----
+
+fn recorta(v: I32) -> I32 { if v > 32767 { 32767 } else { if v < -32768 { -32768 } else { v } } }
+
+/// Comprime dieciséis valores en un bloque de nueve bytes, probando qué manera se le parece más. `a` y `b` son los dos últimos.
+fn comprime(ram: mut List[U8], en: U64, v: ref List[I32], desde: U64, a: mut List[I32], fin: U32, primero: Bool) {
+    let mut mejor = 1.0e30;
+    let mut cual: U32 = 0;
+    let mut sube: U32 = 0;
+    for f in 0..(if primero { 1 } else { 4 }) {
+        for s in 1..13 {
+            let e = prueba(ref v, desde, a[0], a[1], f, s, mejor);
+            if e < mejor { mejor = e; cual = f; sube = s; }
+        }
+    }
+    if en + 9 > ram.len() { return (); }
+    let mut p = a[0];
+    let mut q = a[1];
+    ram[en] = sube << 4 | cual << 2 | fin;
+    for k in 0..16 {
+        let que = v[desde + k] / 2;
+        let ya = predice(p, q, cual);
+        let n = medio(que - ya, sube);
+        let r = recorta(ya + ((n << sube) >> 1));
+        q = p;
+        p = r;
+        let y: U32 = n & 15;
+        let z = en + 1 + k / 2;
+        let habia: U32 = ram[z];
+        ram[z] = if k & 1 == 0 { y << 4 } else { habia | y };
+    }
+    a[0] = p;
+    a[1] = q;
+}
+fn predice(p: I32, q: I32, f: U32) -> I32 {
+    if f == 0 { return 0; }
+    if f == 1 { return p - (p >> 4); }
+    if f == 2 { return p * 2 + ((0 - p * 3) >> 5) - q + (q >> 4); }
+    p * 2 + ((0 - p * 13) >> 6) - q + ((q * 3) >> 4)
+}
+/// El número de cuatro bits que mejor da esa diferencia.
+fn medio(d: I32, sube: U32) -> I32 {
+    let paso: I32 = 1 << (sube - 1);
+    let n = if d >= 0 { (d + paso / 2) / paso } else { 0 - (paso / 2 - d) / paso };
+    if n > 7 { 7 } else { if n < -8 { -8 } else { n } }
+}
+fn prueba(v: ref List[I32], desde: U64, a: I32, b: I32, f: U32, sube: U32, mejor: F64) -> F64 {
+    let mut p = a;
+    let mut q = b;
+    let mut e = 0.0;
+    for k in 0..16 {
+        let que = v[desde + k] / 2;
+        let ya = predice(p, q, f);
+        let r = recorta(ya + ((medio(que - ya, sube) << sube) >> 1));
+        let d: F64 = (r - que).to_f64();
+        e += d * d;
+        if e >= mejor { return e; }
+        q = p;
+        p = r;
+    }
+    e
+}
+
+fn monta_snes(x: mut Furnace, c: U64, alto: F32) effects { alloc } {
+    let mut s = snes.nueva();
+    s.parado = true;
+    let ajuste_eco = furnace_lee.ajuste(ref x.obra, c, ref "echo", 0);
+    let tarda = cine(furnace_lee.ajuste(ref x.obra, c, ref "echoDelay", 0), 0, 15);
+    let vuelve = furnace_lee.ajuste(ref x.obra, c, ref "echoFeedback", 0);
+    let quien = furnace_lee.ajuste(ref x.obra, c, ref "echoMask", 0);
+    let ei = furnace_lee.ajuste(ref x.obra, c, ref "echoVolL", 127);
+    let ed = furnace_lee.ajuste(ref x.obra, c, ref "echoVolR", 127);
+    let vi = 127 - cine(furnace_lee.ajuste(ref x.obra, c, ref "volScaleL", 0), 0, 127);
+    let vd = 127 - cine(furnace_lee.ajuste(ref x.obra, c, ref "volScaleR", 0), 0, 127);
+    // Arriba, el eco; abajo, la lista de las muestras, dos bloques para el dibujo de cada voz y las muestras.
+    let hueco: U64 = tarda * 2048;
+    let techo: U64 = 65536 - (if hueco < 256 { 256 } else { hueco });
+    let mut sitios: List[U64] = [];
+    let mut va: U64 = 4096;
+    for k in 0..8 { let q = 512 + (248 + k) * 4; let p: U64 = 3072 + k * 72; s.ram[q] = p & 255; s.ram[q + 1] = p >> 8; s.ram[q + 2] = p & 255; s.ram[q + 3] = p >> 8; }
+    for m in 0..x.obra.muestras.len() {
+        if m > 247 { break; }
+        let largo = x.obra.muestras[m].pcm.len();
+        let desde = x.obra.muestras[m].desde;
+        let mut v: List[I32] = [];
+        let mut gira: U64 = 0;
+        let mut con_giro = false;
+        if desde >= 0 {
+            // La vuelta tiene que empezar y acabar de dieciséis en dieciséis.
+            let d: U64 = desde;
+            let h: U64 = x.obra.muestras[m].hasta;
+            let falta = (16 - d % 16) % 16;
+            let vuelta = h - d;
+            let justo = if vuelta < 16 { 16 } else { vuelta / 16 * 16 };
+            for _k in 0..falta { v.push(0); }
+            for k in 0..d + justo { let q = if k < h { k } else { d + (k - d) % vuelta }; v.push(x.obra.muestras[m].pcm[q]); }
+            gira = d + falta;
+            con_giro = true;
+        } else { for k in 0..largo { v.push(x.obra.muestras[m].pcm[k]); } }
+        while v.len() % 16 != 0 or v.len() == 0 { v.push(0); }
+        let bloques = v.len() / 16;
+        if va + bloques * 9 > techo { sitios.push(0); continue; }
+        let mut a: List[I32] = [0, 0];
+        for b in 0..bloques { comprime(mut s.ram, va + b * 9, ref v, b * 16, mut a, if b + 1 == bloques { if con_giro { 3 } else { 1 } } else { if con_giro { 2 } else { 0 } }, b == 0 or con_giro and b * 16 == gira); }
+        let q = 512 + m * 4;
+        let g = va + gira / 16 * 9;
+        s.ram[q] = va & 255; s.ram[q + 1] = va >> 8; s.ram[q + 2] = g & 255; s.ram[q + 3] = g >> 8;
+        sitios.push(va);
+        va += bloques * 9;
+    }
+    snes.pon(mut s, 93, 2);
+    snes.pon(mut s, 12, vi); snes.pon(mut s, 28, vd);
+    snes.pon(mut s, 109, techo >> 8);
+    snes.pon(mut s, 125, tarda);
+    snes.pon(mut s, 13, vuelve & 255);
+    snes.pon(mut s, 44, if ajuste_eco == 1 { ei & 255 } else { 0 });
+    snes.pon(mut s, 60, if ajuste_eco == 1 { ed & 255 } else { 0 });
+    snes.pon(mut s, 108, if ajuste_eco == 1 { 0 } else { 32 });
+    let nombres = ["echoFilter0", "echoFilter1", "echoFilter2", "echoFilter3", "echoFilter4", "echoFilter5", "echoFilter6", "echoFilter7"];
+    for k in 0..8 { let f = furnace_lee.ajuste(ref x.obra, c, ref nombres[k], if k == 0 { 127 } else { 0 }); let r: U32 = k * 16 + 15; snes.pon(mut s, r, f & 255); }
+    snes.pon(mut s, 77, quien & 255);
+    x.snes.push(s);
+    let en = x.snes.len() - 1;
+    x.consolas.push(Consola { fase: 0.0, a: [0.0, 0.0, 0.0, 0.0], pulsa: 0, suelta: 0, eco: quien & 255, ruido: 0, mueve: 0, ruido_va: 0, sitios: sitios, dibujo: 3072, mando: [ei, ed], volumen: [vi, vd] });
+    for k in 0..8 { mete(mut x, 17, k, c, en); }
+    x.puestos.push(Puesto { clase: 17, en: en, alto: alto * 0.8, reloj: 0.0 });
+}
+
+/// Monta una canción de un fichero ya sin comprimir. Nada si no se entiende o si lleva algún chip que no se sabe tocar.
+pub fn monta(s: List[U8], cual: U64, salida: U32) -> Option[Furnace] effects { alloc } {
+    if salida == 0 { return None; }
+    let obra = match furnace_lee.lee(s, cual) { None => { return None; }, Some(o) => o, };
+    let mut visto: List[Bool] = [];
+    for _i in 0..obra.largo { visto.push(false); }
+    let mut sombra: List[I32] = [];
+    let hz = obra.hz;
+    let mut x = Furnace {
+        obra: obra, voces: [], suenan: [], puestos: [], opn: [], opm: [], esfm: [], opl: [], opll: [], sn: [], ay: [], scc: [], gb: [], pce: [], nes: [], sid: [], snes: [], consolas: [], ram: [], sombra: [], tambores: 0,
+        salida: salida.to_f64(), tic: salida.to_f64() / hz, falta: 0.0, cuenta: 0, acum: 0, va_prisa: 0, surco: -1, lugar: 0, fila: 0, salta: -1, salta_fila: 0, primero: true,
+        ruido_sega: 3, arp_prisa: 1, filtra: 0, general: 15, visto: visto, acabada: false, solo: -1,
+    };
+    // Si algún chip va por encima de lo normal, se bajan todos: lo que cuenta es cuánto suena cada uno respecto a los demás.
+    let mut mayor = 1.0;
+    for c in x.obra.chips { if c.alto > mayor { mayor = c.alto; } }
+    for c in 0..x.obra.chips.len() { x.obra.chips[c].alto = x.obra.chips[c].alto / mayor; }
+    for c in 0..x.obra.chips.len() { if not monta_chip(mut x, c) { return None; } }
+    if x.voces.len() != x.obra.canales { return None; }
+    for _i in 0..x.voces.len() * 64 { sombra.push(-1); }
+    x.sombra = sombra;
+    for i in 0..x.voces.len() { pon_instrumento(mut x, i, 0); }
+    Some(x)
+}
+
+// ---- Las listas de los instrumentos ----
+
+fn valor(x: ref Furnace, l: ref Lista, k: U64) -> I64 {
+    let p = l.p;
+    let d = x.obra.d.len();
+    if l.mide < 3 {
+        if p + k >= d { return 0; }
+        let v: I64 = x.obra.d[p + k];
+        return if l.mide == 2 and v > 127 { v - 256 } else { v };
+    }
+    if l.mide == 3 {
+        if p + k * 2 + 1 >= d { return 0; }
+        let a: I64 = x.obra.d[p + k * 2];
+        let b: I64 = x.obra.d[p + k * 2 + 1];
+        let v = a + b * 256;
+        return if v > 32767 { v - 65536 } else { v };
+    }
+    if p + k * 4 + 3 >= d { return 0; }
+    let mut v: I64 = 0;
+    for j in 0..4 { let a: I64 = x.obra.d[p + k * 4 + 3 - j]; v = v * 256 + a; }
+    if v > 2147483647 { v - 4294967296 } else { v }
+}
+
+fn lleva(x: ref Furnace, i: U64, c: U64) -> Bool { x.voces[i].listas[c].lleva }
+fn da(x: ref Furnace, i: U64, c: U64) -> I64 { x.voces[i].listas[c].val }
+
+/// Una lista en forma de curva: sube, espera, baja, aguanta y se va. En las de antes de la 245 todo iba de 0 a 255.
+fn curva(x: mut Furnace, i: U64, l: ref Lista) {
+    let c = l.codigo;
+    let vieja = x.obra.ver < 245;
+    let mut b = valor(ref x, ref l, 0);
+    let t = valor(ref x, ref l, 1);
+    if vieja and b > t { b = t + (255 + (b - t) * 255) / 256; }
+    let ancho = if t > b { t - b } else { b - t };
+    let por = if vieja { ancho * 256 } else { 255 };
+    let subida = valor(ref x, ref l, 2) * por / 255;
+    let para = valor(ref x, ref l, 3);
+    let baja = valor(ref x, ref l, 4) * por / 255;
+    let s = valor(ref x, ref l, 5);
+    let sostiene = if vieja { ancho * s * 256 / 255 } else { (if t > b { s - b } else { b - s }) * 256 };
+    let aguanta = valor(ref x, ref l, 6);
+    let segunda = valor(ref x, ref l, 7) * por / 255;
+    let final_ = valor(ref x, ref l, 8) * por / 255;
+    let mut p = x.voces[i].listas[c].copy();
+    if x.voces[i].suelta and p.fase < 10 { p.fase = 10; }
+    if p.fase == 0 { p.acum += subida; if p.acum >= ancho * 256 { p.acum = ancho * 256; p.fase = 1; p.va = 0; } }
+    else { if p.fase == 1 { p.va += 1; let v: I64 = p.va; if v >= para { p.fase = 2; } }
+    else { if p.fase == 2 { p.acum -= baja; if p.acum <= sostiene { p.acum = sostiene; p.fase = 3; p.va = 0; } }
+    else { if p.fase == 3 { p.va += 1; let v: I64 = p.va; if v >= aguanta { p.fase = 4; } }
+    else { if p.fase == 4 { p.acum -= segunda; } else { p.acum -= final_; } } } } }
+    if p.acum < 0 { p.acum = 0; }
+    let v = p.acum / 256;
+    p.val = if t > b { b + v } else { b - v };
+    p.lleva = true;
+    x.voces[i].listas[c] = p;
+}
+
+/// Una lista en forma de onda: triángulo, sierra o pulso.
+fn ondula(x: mut Furnace, i: U64, l: ref Lista, empieza: Bool) {
+    let c = l.codigo;
+    let vieja = x.obra.ver < 245;
+    let mut b = valor(ref x, ref l, 0);
+    let t = valor(ref x, ref l, 1);
+    if vieja and b > t { b = t + (255 + (b - t) * 255) / 256; }
+    let ancho = if t > b { t - b } else { b - t };
+    let forma = valor(ref x, ref l, 12);
+    let mut prisa = valor(ref x, ref l, 11);
+    if vieja { prisa = if forma == 0 { ancho * prisa / 2 } else { if forma == 1 { ancho * prisa / 4 } else { prisa * 64 } }; }
+    let fase = valor(ref x, ref l, 13) & 1023;
+    let lleno = if ancho < 1 { 256 } else { ancho * 256 };
+    let mut p = x.voces[i].listas[c].copy();
+    if empieza { p.acum = if forma == 0 { fase * lleno * 2 / 1024 } else { if forma == 1 { fase * lleno / 1024 } else { fase * 64 } }; }
+    else { p.acum = (p.acum + (if prisa < 0 { 0 } else { prisa })) % (if forma == 0 { lleno * 2 } else { if forma == 1 { lleno } else { 65536 } }); }
+    let mut v = p.acum;
+    if forma == 0 { if v > lleno { v = lleno * 2 - v; } v = v / 256; } else { if forma == 1 { v = v / 256; } else { v = if v >= 32768 { ancho } else { 0 }; } }
+    p.val = if t > b { b + v } else { b - v };
+    p.lleva = true;
+    p.fase = 1;
+    x.voces[i].listas[c] = p;
+}
+
+/// Un paso de todas las listas de la voz.
+fn sigue(x: mut Furnace, i: U64) {
+    let q: U64 = if x.voces[i].ins < 0 { 100000 } else { x.voces[i].ins };
+    if q >= x.obra.instrumentos.len() { return (); }
+    for k in 0..x.obra.instrumentos[q].listas.len() {
+        let l = x.obra.instrumentos[q].listas[k].copy();
+        let c = l.codigo;
+        if c > 101 or l.n == 0 { continue; }
+        if x.voces[i].listas[c].falta > 0 { x.voces[i].listas[c].falta -= 1; continue; }
+        x.voces[i].listas[c].falta = l.cada - 1;
+        if l.clase == 1 { if l.n > 8 { curva(mut x, i, ref l); } continue; }
+        if l.clase == 2 { if l.n > 13 { ondula(mut x, i, ref l, x.voces[i].listas[c].fase == 0); } continue; }
+        let p = x.voces[i].listas[c].va;
+        if p >= l.n { if l.fija { x.voces[i].listas[c].lleva = false; } continue; }
+        let mut v = valor(ref x, ref l, p);
+        if l.fija { v = v | 1073741824; }
+        x.voces[i].listas[c].val = v;
+        x.voces[i].listas[c].lleva = true;
+        if c == 4 and l.modo & 1 == 1 { x.voces[i].tono_suma += v; }
+        let mut s = p + 1;
+        let largo = l.n;
+        let espera: U64 = if l.espera < 0 { 100000 } else { l.espera };
+        if not x.voces[i].suelta and p == espera { s = if l.vuelve >= 0 and l.vuelve < l.espera { l.vuelve } else { p }; }
+        else { if s >= largo and l.vuelve >= 0 and (l.espera < 0 or l.vuelve > l.espera or not x.voces[i].suelta) { s = l.vuelve; } }
+        x.voces[i].listas[c].va = s;
+    }
+}
+
+fn suelta_listas(x: mut Furnace, i: U64) {
+    if x.voces[i].suelta { return (); }
+    x.voces[i].suelta = true;
+    let q: U64 = if x.voces[i].ins < 0 { 100000 } else { x.voces[i].ins };
+    if q >= x.obra.instrumentos.len() { return (); }
+    for k in 0..x.obra.instrumentos[q].listas.len() {
+        let l = x.obra.instrumentos[q].listas[k].copy();
+        if l.salta and l.espera >= 0 and l.codigo < 102 { let e: U64 = l.espera; if x.voces[i].listas[l.codigo].va <= e { x.voces[i].listas[l.codigo].va = e; x.voces[i].listas[l.codigo].falta = 0; } }
+    }
+}
+
+// ---- Las notas ----
+
+fn hz_de(x: ref Furnace, tono: F64, salto: F64) -> F64 {
+    let t = tono / 128.0 + salto - 57.0;
+    x.obra.tuning * mates.dos_a((if t > 120.0 { 120.0 } else { if t < -120.0 { -120.0 } else { t } }) / 12.0)
+}
+
+/// Mueve un tono `n` pasos. En las canciones de antes los pasos son los de cada chip; en las demás, partes de semitono.
+fn corre_tono(x: ref Furnace, i: U64, tono: F64, n: F64) -> F64 {
+    if x.obra.lineal == 2 { return tope_tono(tono + n * x.obra.paso.to_f64()); }
+    let r = x.voces[i].razon;
+    let c = x.voces[i].clase;
+    if c == 8 { return tope_tono(tono + n * 2.0); }
+    if r == 0.0 {
+        // Los de FM cuentan dentro de cada octava.
+        let mut t = tono / 1536.0;
+        while t >= 1.0 { t -= 1.0; }
+        while t < 0.0 { t += 1.0; }
+        let f = (if c == 13 { 172.0 } else { if c == 14 or c == 15 { 345.0 } else { 644.0 } }) * mates.dos_a(t);
+        let g = f + n;
+        return tope_tono(tono + 1536.0 * mates.log2((if g < 1.0 { 1.0 } else { g }) / f));
+    }
+    let hz = hz_de(ref x, tono, x.voces[i].salto);
+    let f = if r > 0.0 { r / hz } else { hz * (0.0 - r) };
+    let g = if r > 0.0 { f - n } else { f + n };
+    let v = (if g < 1.0 { 1.0 } else { g }) / f;
+    tope_tono(tono + (if r > 0.0 { -1536.0 } else { 1536.0 }) * mates.log2(v))
+}
+fn tope_tono(t: F64) -> F64 { if t < -8000.0 { -8000.0 } else { if t > 23000.0 { 23000.0 } else { t } } }
+
+fn pon_instrumento(x: mut Furnace, i: U64, n: I64) {
+    x.voces[i].ins = n;
+    x.voces[i].cambia = true;
+    let q: U64 = if n < 0 { 100000 } else { n };
+    let c = x.voces[i].clase;
+    if q >= x.obra.instrumentos.len() {
+        // Sin instrumento, lo que trae puesto Furnace: en FM, un sonido sencillo.
+        let propio: Array[I64, 48] = [0, 31, 8, 5, 3, 15, 42, 0, 0, 5, 0, 0, 0, 31, 4, 1, 1, 11, 48, 0, 0, 0, 0, 0, 0, 31, 10, 1, 4, 15, 18, 0, 0, 0, 0, 0, 0, 31, 9, 1, 9, 15, 2, 0, 0, 0, 0, 0];
+        for w in 0..4 { for k in 0..12 { x.voces[i].fm[w * 20 + k] = propio[w * 12 + k]; } }
+        x.voces[i].vuelta = 4;
+        x.voces[i].con_muestras = c == 18 and x.obra.muestras.len() > 0;
+        return ();
+    }
+    for k in 0..80 { x.voces[i].fm[k] = x.obra.instrumentos[q].fm[k]; }
+    x.voces[i].une = x.obra.instrumentos[q].une;
+    x.voces[i].vuelta = x.obra.instrumentos[q].vuelta;
+    x.voces[i].vibra = x.obra.instrumentos[q].vibra;
+    x.voces[i].tiembla = x.obra.instrumentos[q].tiembla;
+    let de_muestra = x.obra.instrumentos[q].con_muestra;
+    x.voces[i].con_muestras = de_muestra and (c == 18 or c == 9 and x.voces[i].k == 5 or c == 4 or c == 5 or c == 12 or c == 20 or c == 21 or c == 19 or c == 1 or c == 7 or c == 11 or c == 16 or c == 3 or c == 24) or c == 18 or c == 5 and x.voces[i].k == 4;
+    if x.obra.instrumentos[q].onda >= 0 { x.voces[i].onda = x.obra.instrumentos[q].onda; }
+    if c == 6 {
+        if x.obra.instrumentos[q].c64[13] == 1 or x.voces[i].escrito < 0 { x.voces[i].ancho = x.obra.instrumentos[q].c64[5]; }
+        x.voces[i].forma = x.obra.instrumentos[q].c64[0];
+        for k in 0..4 { x.voces[i].curva[k] = x.obra.instrumentos[q].c64[k + 1]; }
+    }
+    if c == 17 {
+        for k in 0..4 { x.voces[i].curva[k] = x.obra.instrumentos[q].snes[k]; }
+        x.voces[i].gana_modo = if x.obra.instrumentos[q].snes[4] == 1 { 0 } else { 1 + x.obra.instrumentos[q].snes[5] };
+        x.voces[i].ganancia = x.obra.instrumentos[q].snes[6];
+    }
+}
+
+fn borra_listas(x: mut Furnace, i: U64) {
+    for k in 0..104 { x.voces[i].listas[k] = Paso { va: 0, falta: 0, acum: 0, fase: 0, val: 0, lleva: false }; }
+    x.voces[i].tono_suma = 0;
+    x.voces[i].suelta = false;
+    let q: U64 = if x.voces[i].ins < 0 { 100000 } else { x.voces[i].ins };
+    if q >= x.obra.instrumentos.len() { return (); }
+    for k in 0..x.obra.instrumentos[q].listas.len() { let l = x.obra.instrumentos[q].listas[k].copy(); if l.codigo < 102 { x.voces[i].listas[l.codigo].falta = l.tarda; } }
+}
+
+/// Empieza a sonar la nota que tiene puesta la voz.
+fn toca(x: mut Furnace, i: U64) {
+    borra_listas(mut x, i);
+    x.voces[i].abierta = true;
+    x.voces[i].empieza = true;
+    x.voces[i].muda = false;
+    x.voces[i].onda_suya = -1;
+    x.voces[i].arp_va = 0;
+    x.voces[i].arp_cuenta = 0;
+    let q: U64 = if x.voces[i].ins < 0 { 100000 } else { x.voces[i].ins };
+    if x.voces[i].clase == 6 and q < x.obra.instrumentos.len() {
+        // El ancho y el filtro empiezan de nuevo en cada nota solo si lo pide el instrumento.
+        if x.obra.instrumentos[q].c64[13] == 1 or x.obra.instrumentos[q].c64[12] == 1 { x.voces[i].ancho = x.obra.instrumentos[q].c64[5]; }
+        if x.obra.instrumentos[q].c64[9] == 1 { x.filtra = x.filtra | 1 << x.voces[i].k; } else { x.filtra = x.filtra & (7 ^ 1 << x.voces[i].k); }
+        if x.obra.instrumentos[q].c64[10] == 1 { let v = x.voces[i].en * 3; for w in 0..x.voces.len() { if x.voces[w].clase == 6 and x.voces[w].en * 3 == v { x.voces[w].corte = x.obra.instrumentos[q].c64[6]; x.voces[w].resuena = x.obra.instrumentos[q].c64[7]; x.voces[w].filtro = x.obra.instrumentos[q].c64[8]; } } }
+    }
+    if x.voces[i].con_muestras { enciende_muestra(mut x, i); }
+}
+
+/// Pone a sonar la muestra que le toca a la nota.
+fn enciende_muestra(x: mut Furnace, i: U64) {
+    let mut cual: U64 = 0;
+    let q: U64 = if x.voces[i].ins < 0 { 100000 } else { x.voces[i].ins };
+    if x.voces[i].dac and x.voces[i].clase == 9 { let n: U64 = cine(x.voces[i].nota, 0, 179); cual = x.voces[i].banco * 12 + n % 12; }
+    else { if q < x.obra.instrumentos.len() {
+        cual = x.obra.instrumentos[q].muestra;
+        let n: U64 = cine(x.voces[i].nota, 0, 119);
+        if n < x.obra.instrumentos[q].mapa.len() { let m = x.obra.instrumentos[q].mapa[n]; cual = m / 1000; x.voces[i].tono = (m % 1000).to_f64() * 128.0; }
+        if x.obra.instrumentos[q].con_dibujo { x.suenan[i].que = 2; x.suenan[i].golpes += 1; x.voces[i].escrita_onda = -1; return (); }
+    } }
+    if cual >= x.obra.muestras.len() { x.suenan[i].que = 0; return (); }
+    x.suenan[i].que = 1;
+    x.suenan[i].cual = cual;
+    x.suenan[i].vuelve = false;
+    x.suenan[i].golpes += 1;
+    x.suenan[i].va = if x.voces[i].con_desde { x.voces[i].desde.to_f64() } else { 0.0 };
+    x.voces[i].con_desde = false;
+}
+
+fn corta(x: mut Furnace, i: U64) {
+    x.voces[i].abierta = false;
+    x.voces[i].hay_meta = false;
+    let c = x.voces[i].clase;
+    // Los que tienen su propia curva la acaban; los demás se callan de golpe.
+    if c != 9 and c != 10 and c != 8 and c != 13 and c != 14 and c != 6 and c != 17 or x.voces[i].con_muestras { x.suenan[i].que = 0; }
+}
+
+fn suelta(x: mut Furnace, i: U64) {
+    let c = x.voces[i].clase;
+    suelta_listas(mut x, i);
+    if (c == 9 or c == 10 or c == 8 or c == 13 or c == 14 or c == 15 or c == 6 or c == 17) and not x.voces[i].con_muestras { x.voces[i].abierta = false; }
+    if x.voces[i].con_muestras { x.suenan[i].vuelve = true; }
+}
+
+fn toca_celda(x: mut Furnace, i: U64, e: Celda) {
+    if e.ins >= 0 and e.ins != x.voces[i].ins { pon_instrumento(mut x, i, e.ins); if x.voces[i].liga and x.voces[i].abierta { borra_listas(mut x, i); } }
+    let mut porta: I64 = 0;
+    let mut vol_porta: I64 = 0;
+    for k in 0..8 {
+        if e.orden[k] == 3 and e.dato[k] > 0 { porta = e.dato[k]; }
+        if e.orden[k] == 211 and e.dato[k] > 0 { vol_porta = e.dato[k]; }
+        if e.orden[k] == 212 and e.dato[k] > 0 { vol_porta = e.dato[k] * 4; }
+        // Las que cambian cómo empieza la nota van antes.
+        if e.orden[k] == 234 { x.voces[i].liga = e.dato[k] > 0; }
+        if e.orden[k] >= 144 and e.orden[k] < 147 {
+            let s = (e.orden[k] - 144) * 8;
+            let v = if e.dato[k] < 0 { 0 } else { e.dato[k] };
+            x.voces[i].desde = x.voces[i].desde & (16777215 ^ 255 << s) | v << s;
+            x.voces[i].con_desde = true;
+        }
+        if e.orden[k] == 23 and x.voces[i].clase == 9 and x.voces[i].k == 5 { x.voces[i].dac = e.dato[k] > 0; x.voces[i].con_muestras = e.dato[k] > 0; }
+        if e.orden[k] == 235 { x.voces[i].banco = if e.dato[k] < 0 { 0 } else { e.dato[k] }; }
+    }
+    if e.nota == 180 { corta(mut x, i); }
+    if e.nota == 181 { suelta(mut x, i); }
+    if e.nota == 182 { suelta_listas(mut x, i); }
+    if e.nota >= 0 and e.nota < 180 {
+        let n = e.nota - 60;
+        x.voces[i].nota = n;
+        let t = n.to_f64() * 128.0;
+        if porta > 0 and x.voces[i].abierta { x.voces[i].meta = t; x.voces[i].hay_meta = true; x.voces[i].prisa = porta.to_f64(); }
+        else {
+            x.voces[i].hay_meta = false;
+            x.voces[i].tono = t;
+            if x.voces[i].liga and x.voces[i].abierta { } else { toca(mut x, i); }
+        }
+    }
+    if e.vol >= 0 {
+        let v = cine(e.vol, 0, x.voces[i].tope) * 256;
+        if vol_porta > 0 { x.voces[i].vol_meta = v; x.voces[i].vol_prisa = vol_porta * 4; } else { x.voces[i].vol = v; x.voces[i].vol_meta = -1; }
+    }
+    // Una muestra que ya suena también se puede mover de sitio.
+    if x.voces[i].con_desde and e.nota < 0 { if x.suenan[i].que == 1 { x.suenan[i].va = x.voces[i].desde.to_f64(); } x.voces[i].con_desde = false; }
+    x.voces[i].repite = 0;
+    for k in 0..8 { if e.orden[k] >= 0 { manda(mut x, i, e.orden[k], if e.dato[k] < 0 { 0 } else { e.dato[k] }); } }
+}
+
+/// Las órdenes que valen para todos los chips; las demás pasan al suyo.
+fn manda(x: mut Furnace, i: U64, o: I64, v: I64) {
+    let alto = v >> 4;
+    let bajo = v & 15;
+    match o {
+        0 => { x.voces[i].arp = v; if v == 0 { x.voces[i].arp_va = 0; } },
+        1 => { x.voces[i].sube = v.to_f64(); if v > 0 { x.voces[i].hay_meta = false; } },
+        2 => { x.voces[i].sube = 0.0 - v.to_f64(); if v > 0 { x.voces[i].hay_meta = false; } },
+        3 => { x.voces[i].prisa = v.to_f64(); if v == 0 { x.voces[i].hay_meta = false; } x.voces[i].sube = 0.0; },
+        4 => { x.voces[i].vib_prisa = alto; x.voces[i].vib_hondo = bajo; if v == 0 { x.voces[i].vib_va = 0; } },
+        7 => { x.voces[i].tre_prisa = alto; x.voces[i].tre_hondo = bajo; if v == 0 { x.voces[i].tre_va = 0; } },
+        8 => { x.voces[i].iz = alto * 17; x.voces[i].de = bajo * 17; x.voces[i].cambia = true; },
+        128 => { let d = cine(v, 0, 255); x.voces[i].iz = if d < 129 { 255 } else { (255 - d) * 2 }; x.voces[i].de = if d > 127 { 255 } else { d * 2 }; x.voces[i].cambia = true; },
+        129 => { x.voces[i].iz = v; x.voces[i].cambia = true; },
+        130 => { x.voces[i].de = v; x.voces[i].cambia = true; },
+        10 => { x.voces[i].vol_va = if alto > 0 and bajo == 0 { alto * 64 } else { 0 - bajo * 64 }; x.voces[i].vol_meta = -1; },
+        250 => { x.voces[i].vol_va = if alto > 0 and bajo == 0 { alto * 256 } else { 0 - bajo * 256 }; x.voces[i].vol_meta = -1; },
+        243 => { x.voces[i].vol_va = v; x.voces[i].vol_meta = -1; },
+        244 => { x.voces[i].vol_va = 0 - v; x.voces[i].vol_meta = -1; },
+        248 => { x.voces[i].vol = cine(x.voces[i].vol + v * 256, 0, x.voces[i].tope * 256); },
+        249 => { x.voces[i].vol = cine(x.voces[i].vol - v * 256, 0, x.voces[i].tope * 256); },
+        12 => { x.voces[i].repite = v; x.voces[i].repite_va = v; },
+        220 => { x.voces[i].calla_en = v; },
+        224 => { x.arp_prisa = if v < 1 { 1 } else { v }; },
+        225 => { nota_a(mut x, i, x.voces[i].nota + bajo, alto); },
+        226 => { nota_a(mut x, i, x.voces[i].nota - bajo, alto); },
+        227 => { x.voces[i].vib_forma = v; },
+        228 => { x.voces[i].vib_alcance = v; },
+        229 => { x.voces[i].afina = v - 128; },
+        230 => { x.voces[i].salta_en = (alto & 7) + 1; x.voces[i].salta_nota = if alto > 7 { 0 - bajo } else { bajo }; },
+        231 => { x.voces[i].listas_en = v + 1; },
+        232 => { x.voces[i].salta_en = alto + 1; x.voces[i].salta_nota = bajo; },
+        233 => { x.voces[i].salta_en = alto + 1; x.voces[i].salta_nota = 0 - bajo; },
+        236 => { x.voces[i].corta = v + 1; },
+        252 => { x.voces[i].suelta_en = v + 1; },
+        241 => { x.voces[i].tono = corre_tono(ref x, i, x.voces[i].tono, v.to_f64()); },
+        242 => { x.voces[i].tono = corre_tono(ref x, i, x.voces[i].tono, 0.0 - v.to_f64()); },
+        245 => { apaga_lista(mut x, i, v); },
+        _ => { manda_chip(mut x, i, o, v); },
+    }
+}
+
+fn apaga_lista(x: mut Furnace, i: U64, v: I64) {
+    let c = if v < 32 { v } else { 22 + (v / 32 - 1) * 20 + v % 32 };
+    if c >= 0 and c < 102 { let k: U64 = c; x.voces[i].listas[k].lleva = false; x.voces[i].listas[k].va = 100000; x.voces[i].listas[k].falta = 1000000000; }
+}
+
+fn nota_a(x: mut Furnace, i: U64, n: I64, prisa: I64) {
+    if not x.voces[i].abierta or prisa == 0 { return (); }
+    x.voces[i].nota = n;
+    x.voces[i].meta = n.to_f64() * 128.0;
+    x.voces[i].prisa = (prisa * 4).to_f64();
+    x.voces[i].hay_meta = true;
+    x.voces[i].sube = 0.0;
+}
+
+/// El sitio de una onda según su número en las órdenes, y en los sonidos de dos ondas.
+fn onda_de(x: ref Furnace, i: U64, n: I64) -> U64 {
+    let c = x.voces[i].clase;
+    let q: U64 = if x.voces[i].ins < 0 { 100000 } else { x.voces[i].ins };
+    let dos = c == 13 or (c == 14 or c == 15) and not (q < x.obra.instrumentos.len() and x.obra.instrumentos[q].cuantas == 4);
+    if n == 2 { return if dos { 1 } else { 2 }; }
+    if n == 3 { return if dos { 0 } else { 1 }; }
+    if n > 3 { 3 } else { 0 }
+}
+fn pon_onda(x: mut Furnace, i: U64, n: I64, que: U64, v: I64) {
+    if n > 4 { return (); }
+    if n < 1 { for w in 0..4 { x.voces[i].fm[w * 20 + que] = v; } } else { let w = onda_de(ref x, i, n); x.voces[i].fm[w * 20 + que] = v; }
+    x.voces[i].cambia = true;
+}
+
+/// Las órdenes propias de cada chip.
+fn manda_chip(x: mut Furnace, i: U64, o: I64, v: I64) {
+    let c = x.voces[i].clase;
+    let alto = v >> 4;
+    let bajo = v & 15;
+    if c == 8 or c == 9 or c == 10 or c == 13 or c == 14 or c == 15 {
+        if o == 17 { x.voces[i].vuelta = v & 7; }
+        if o >= 18 and o < 22 { pon_onda(mut x, i, o - 17, 6, v & 127); }
+        if o == 22 { pon_onda(mut x, i, alto, 3, bajo); }
+        if o >= 25 and o < 30 { pon_onda(mut x, i, o - 25, 1, v & 31); }
+        if o == 42 { pon_onda(mut x, i, alto, 18, bajo & 7); }
+        if o == 80 { pon_onda(mut x, i, alto, 0, bajo & 1); }
+        if o == 81 { pon_onda(mut x, i, alto, 5, bajo); }
+        if o == 82 { pon_onda(mut x, i, alto, 4, bajo); }
+        if o == 83 { pon_onda(mut x, i, alto, if c > 10 { 17 } else { 9 }, bajo & 7); }
+        if o == 84 { pon_onda(mut x, i, alto, if c > 10 { 15 } else { 8 }, bajo & 3); }
+        if o == 85 { if c > 10 { pon_onda(mut x, i, alto, 16, bajo & 1); } else { pon_onda(mut x, i, alto, 11, if bajo > 7 { 0 } else { 8 | bajo }); } }
+        if o >= 86 and o < 91 { pon_onda(mut x, i, o - 86, 2, v & 31); }
+        if o == 91 and c > 10 { pon_onda(mut x, i, alto, 19, bajo & 1); }
+        if o >= 91 and o < 96 and c < 11 { pon_onda(mut x, i, o - 91, 10, v & 31); }
+        if o == 97 { x.voces[i].une = v & 7; }
+        if o == 98 { x.voces[i].vibra = v & 7; }
+        if o == 99 { x.voces[i].tiembla = v & 3; }
+        if o == 96 { if alto == 0 { x.voces[i].mascara = (bajo & 1) | (bajo >> 1 & 2) | (bajo << 1 & 4) | (bajo & 8); } else { if alto < 5 { let b = 1 << onda_de(ref x, i, alto); x.voces[i].mascara = x.voces[i].mascara & (15 ^ b) | (if bajo > 0 { b } else { 0 }); } } }
+        if o == 16 and (c == 9 or c == 10) { opn.escribe(mut x.opn[x.voces[i].en], 0, 34, if alto > 0 { 8 | bajo & 7 } else { 0 }); }
+        if o == 16 and c == 13 { x.voces[i].mando = (v & 15) + 1; }
+        if o == 16 and (c == 14 or c == 15) { x.voces[i].modo = v & 1; }
+        x.voces[i].cambia = true;
+        return ();
+    }
+    if o == 16 { if c == 6 { x.voces[i].forma = v & 15; } else { x.voces[i].onda = v; x.voces[i].onda_suya = -1; } }
+    if c == 1 or c == 2 { if o == 32 { x.ruido_sega = (if alto > 0 { 2 } else { 0 }) | (if bajo > 0 { 1 } else { 0 }); } return (); }
+    if (c == 3 or c == 5 or c == 22 or c == 23 or c == 24 or c == 20) and o == 18 { x.voces[i].forma = v; }
+    if c == 25 and o == 32 { x.voces[i].onda = v & 3; }
+    if c == 25 and o == 34 { x.voces[i].ancho = v & 63; }
+    if c == 3 and o == 19 { x.voces[i].mando = (alto & 7) << 4 | x.voces[i].mando & 8 | bajo & 7; }
+    if c == 3 and o == 20 { x.voces[i].mando = x.voces[i].mando & 119 | (if v > 0 { 8 } else { 0 }); }
+    if c == 5 and o == 19 { x.voces[i].mando = if v == 0 { 0 } else { 136 | (alto & 7) << 4 | bajo & 7 }; x.voces[i].escrito = -1; }
+    if c == 5 and o == 20 { x.voces[i].mando = if v == 0 { 0 } else { 128 | (alto & 7) << 4 | bajo & 7 }; x.voces[i].escrito = -1; }
+    if c == 4 and o == 17 { x.voces[i].ruido = v > 0; }
+    if c == 7 or c == 11 or c == 24 {
+        if o == 32 { x.voces[i].forma = v + 1 & 7; if c != 24 { x.voces[i].mando = if x.voces[i].forma & 4 != 0 { 16 } else { 0 }; } }
+        if o == 33 { en_ay(mut x, i, 6, v & 31); }
+        if o == 34 { x.voces[i].mando = if bajo > 0 { 16 } else { 0 }; if alto > 0 or v == 0 { en_ay(mut x, i, 13, alto); } }
+        if o == 35 { en_ay(mut x, i, 11, v); }
+        if o == 36 { en_ay(mut x, i, 12, v); }
+        if o == 41 { x.voces[i].modo = v; }
+    }
+    if c == 6 { manda_c64(mut x, i, o, v); }
+    if c == 17 { manda_snes(mut x, i, o, v); }
+    if c == 21 or c == 19 { if o == 17 { x.voces[i].ruido = v > 0; } if o == 18 { x.voces[i].forma = v; } }
+}
+
+fn manda_c64(x: mut Furnace, i: U64, o: I64, v: I64) {
+    let en = x.voces[i].en;
+    if o == 18 { x.voces[i].ancho = cine(v * 4095 / 100, 0, 4095); }
+    if o >= 48 and o < 64 { x.voces[i].ancho = (o & 15) << 8 | v; }
+    if o == 32 { x.voces[i].curva[0] = v >> 4; x.voces[i].curva[1] = v & 15; x.voces[i].cambia = true; }
+    if o == 33 { x.voces[i].curva[2] = v >> 4; x.voces[i].curva[3] = v & 15; x.voces[i].cambia = true; }
+    if o == 34 { x.voces[i].ancho_va = v; }
+    if o == 35 { x.voces[i].ancho_va = 0 - v; }
+    // El filtro es de todo el chip.
+    for w in 0..x.voces.len() {
+        if x.voces[w].clase != 6 or x.voces[w].en != en { continue; }
+        if o == 17 { x.voces[w].corte = cine(v * 2047 / 100, 0, 2047); }
+        if o >= 64 and o < 80 { x.voces[w].corte = (o & 7) << 8 | v; }
+        if o == 19 { x.voces[w].resuena = v & 15; }
+        if o == 20 { x.voces[w].filtro = v & 7; }
+        if o == 36 { x.voces[w].corte_va = v; }
+        if o == 37 { x.voces[w].corte_va = 0 - v; }
+    }
+}
+
+fn manda_snes(x: mut Furnace, i: U64, o: I64, v: I64) {
+    let en = x.voces[i].en;
+    let k = x.voces[i].k;
+    let b: U32 = 1 << k;
+    let r: U32 = v & 255;
+    if o == 17 { x.voces[i].ruido = v > 0; }
+    if o == 18 { let e = x.consolas[en].eco; x.consolas[en].eco = if v > 0 { e | b } else { e & (255 ^ b) }; }
+    if o == 19 { let e = x.consolas[en].mueve; x.consolas[en].mueve = if v > 0 { e | b } else { e & (255 ^ b) }; }
+    if o == 20 { x.voces[i].reves = (if v >> 4 > 0 { 1 } else { 0 }) | (if v & 15 > 0 { 2 } else { 0 }); x.voces[i].cambia = true; }
+    if o == 21 { x.voces[i].gana_modo = v & 7; x.voces[i].cambia = true; }
+    if o == 22 { x.voces[i].ganancia = v & 127; x.voces[i].cambia = true; }
+    if o == 24 {
+        let ei = x.consolas[en].mando[0];
+        let ed = x.consolas[en].mando[1];
+        snes.pon(mut x.snes[en], 44, if v > 0 { ei & 255 } else { 0 });
+        snes.pon(mut x.snes[en], 60, if v > 0 { ed & 255 } else { 0 });
+        snes.pon(mut x.snes[en], 108, x.snes[en].r[108] & 31 | (if v > 0 { 0 } else { 32 }));
+    }
+    if o == 25 { let hay: U32 = x.snes[en].r[125]; if r & 15 <= hay { snes.pon(mut x.snes[en], 125, r & 15); } }
+    if o == 26 { x.consolas[en].mando[0] = v; snes.pon(mut x.snes[en], 44, r); }
+    if o == 27 { x.consolas[en].mando[1] = v; snes.pon(mut x.snes[en], 60, r); }
+    if o == 28 { snes.pon(mut x.snes[en], 13, r); }
+    if o == 29 { x.consolas[en].ruido_va = v & 31; }
+    if o == 30 { snes.pon(mut x.snes[en], 12, r); }
+    if o == 31 { snes.pon(mut x.snes[en], 28, r); }
+    if o >= 32 and o < 36 { let q: U64 = o - 32; x.voces[i].curva[q] = v & (if q == 0 { 15 } else { if q == 3 { 31 } else { 7 } }); x.voces[i].cambia = true; }
+    if o >= 48 and o < 56 { let f: U32 = (o - 48) * 16 + 15; snes.pon(mut x.snes[en], f, r); }
+}
+
+// ---- El director ----
+
+/// Una fila de la partitura. Con `solo_cuenta`, solo lo que cambia lo que dura.
+fn anda_fila(x: mut Furnace, solo_cuenta: Bool) {
+    if x.salta >= 0 {
+        let l: U64 = x.salta;
+        x.lugar = if l < x.obra.largo { l } else { 0 };
+        x.fila = x.salta_fila;
+        x.salta = -1;
+        if x.fila >= x.obra.filas { x.fila = 0; }
+        if x.visto[x.lugar] { x.acabada = true; for k in 0..x.visto.len() { x.visto[k] = false; } }
+    }
+    x.visto[x.lugar] = true;
+    let lugar = x.lugar;
+    let fila = x.fila;
+    let siguiente: I64 = if lugar + 1 < x.obra.largo { lugar + 1 } else { 0 };
+    let mut va_a: I64 = -1;
+    let mut va_fila: I64 = 0;
+    let mut para = false;
+    for i in 0..x.voces.len() {
+        let e = furnace_lee.celda(ref x.obra, i, lugar, fila);
+        let mut espera: I64 = 0;
+        for k in 0..8 {
+            let o = e.orden[k];
+            let v = if e.dato[k] < 0 { 0 } else { e.dato[k] };
+            if o < 9 { continue; }
+            if o == 11 { va_a = v; if va_fila < 0 { va_fila = 0; } }
+            if o == 13 { if va_a < 0 { va_a = siguiente; } va_fila = v; }
+            if o == 255 { para = true; }
+            if o == 9 { if x.obra.surcos.len() > 0 { let n: I64 = x.obra.surcos.len(); if v < n { x.surco = v; x.va_prisa = 0; } } else { if v > 0 { x.obra.prisas[0] = v; } } }
+            if o == 15 and v > 0 { if x.obra.prisas.len() > 1 { x.obra.prisas[1] = v; } else { x.obra.prisas[0] = v; } }
+            if o >= 192 and o < 196 { let h = (o & 3) << 8 | v; if h > 0 { x.tic = x.salida / h.to_f64(); } }
+            if o == 240 and v > 0 { x.tic = x.salida * 2.5 / v.to_f64(); }
+            if o == 253 and v > 0 { x.obra.entre = v; }
+            if o == 254 and v > 0 { x.obra.de = v; }
+            if o == 237 { espera = v; }
+        }
+        if solo_cuenta { continue; }
+        if espera > 0 { x.voces[i].espera = espera; x.voces[i].pendiente = e; continue; }
+        x.voces[i].espera = 0;
+        toca_celda(mut x, i, e);
+    }
+    // Lo que dura la fila.
+    let mut n: I64 = 6;
+    if x.surco >= 0 { let s: U64 = x.surco; let m = x.obra.surcos[s].len(); n = x.obra.surcos[s][x.va_prisa % m]; x.va_prisa = (x.va_prisa + 1) % m; }
+    else { let m = x.obra.prisas.len(); n = x.obra.prisas[x.va_prisa % m]; x.va_prisa = (x.va_prisa + 1) % m; }
+    x.cuenta = cine(n, 1, 65535) * cine(x.obra.base, 1, 256);
+    x.primero = true;
+    if para { x.acabada = true; x.salta = 0; x.salta_fila = 0; for k in 0..x.visto.len() { x.visto[k] = false; } return (); }
+    if va_a >= 0 { x.salta = va_a; x.salta_fila = va_fila; return (); }
+    x.fila += 1;
+    if x.fila >= x.obra.filas { x.salta = siguiente; x.salta_fila = 0; }
+}
+
+fn mueve(x: mut Furnace, i: U64) {
+    if x.voces[i].espera > 0 {
+        x.voces[i].espera -= 1;
+        if x.voces[i].espera == 0 { let e = x.voces[i].pendiente.copy(); toca_celda(mut x, i, e); }
+    }
+    if x.voces[i].corta > 0 { x.voces[i].corta -= 1; if x.voces[i].corta == 0 { corta(mut x, i); } }
+    if x.voces[i].suelta_en > 0 { x.voces[i].suelta_en -= 1; if x.voces[i].suelta_en == 0 { suelta(mut x, i); } }
+    if x.voces[i].listas_en > 0 { x.voces[i].listas_en -= 1; if x.voces[i].listas_en == 0 { suelta_listas(mut x, i); } }
+    if x.voces[i].calla_en > 0 { x.voces[i].calla_en -= 1; if x.voces[i].calla_en == 0 { x.voces[i].vol = 0; } }
+    if x.voces[i].salta_en > 0 { x.voces[i].salta_en -= 1; if x.voces[i].salta_en == 0 { x.voces[i].nota += x.voces[i].salta_nota; x.voces[i].tono += x.voces[i].salta_nota.to_f64() * 128.0; } }
+    if x.voces[i].repite > 0 {
+        x.voces[i].repite_va -= 1;
+        if x.voces[i].repite_va < 0 { x.voces[i].repite_va = x.voces[i].repite - 1; if x.voces[i].abierta { toca(mut x, i); } }
+    }
+    let tope = x.voces[i].tope * 256;
+    if x.voces[i].vol_meta >= 0 {
+        let m = x.voces[i].vol_meta;
+        let p = x.voces[i].vol_prisa * 16;
+        let v = x.voces[i].vol;
+        if v < m { x.voces[i].vol = if v + p > m { m } else { v + p }; } else { x.voces[i].vol = if v - p < m { m } else { v - p }; }
+        if x.voces[i].vol == m { x.voces[i].vol_meta = -1; }
+    } else { if x.voces[i].vol_va != 0 { x.voces[i].vol = cine(x.voces[i].vol + x.voces[i].vol_va, 0, tope); } }
+    if not (x.obra.sin_primero and x.primero) {
+        if x.voces[i].hay_meta and x.voces[i].prisa > 0.0 {
+            let m = x.voces[i].meta;
+            let t = x.voces[i].tono;
+            let v = corre_tono(ref x, i, t, if t < m { x.voces[i].prisa } else { 0.0 - x.voces[i].prisa });
+            if t < m and v >= m or t >= m and v <= m { x.voces[i].tono = m; x.voces[i].hay_meta = false; } else { x.voces[i].tono = v; }
+        }
+        if x.voces[i].sube != 0.0 { x.voces[i].tono = corre_tono(ref x, i, x.voces[i].tono, x.voces[i].sube); }
+    }
+    if x.voces[i].vib_prisa > 0 { x.voces[i].vib_va = (x.voces[i].vib_va + x.voces[i].vib_prisa) & 63; }
+    if x.voces[i].tre_prisa > 0 { x.voces[i].tre_va = (x.voces[i].tre_va + x.voces[i].tre_prisa) & 63; }
+    if x.voces[i].arp > 0 {
+        x.voces[i].arp_cuenta += 1;
+        if x.voces[i].arp_cuenta > x.arp_prisa { x.voces[i].arp_cuenta = 1; x.voces[i].arp_va = (x.voces[i].arp_va + 1) % 3; }
+    }
+    if x.voces[i].ancho_va != 0 { x.voces[i].ancho = cine(x.voces[i].ancho + x.voces[i].ancho_va, 0, 4095); }
+    if x.voces[i].corte_va != 0 { x.voces[i].corte = cine(x.voces[i].corte + x.voces[i].corte_va, 0, 2047); }
+    sigue(mut x, i);
+    mueve_onda(mut x, i);
+}
+
+/// El valor de una onda guardada, o la mitad si no la hay.
+fn de_onda(x: ref Furnace, o: I64, k: U64, n: U64, alto: I64) -> I64 {
+    let hay: I64 = x.obra.dibujos.len();
+    if o < 0 or o >= hay { return alto / 2; }
+    let q: U64 = o;
+    let m = x.obra.dibujos[q].n;
+    if m == 0 or n == 0 { return alto / 2; }
+    let v: I64 = x.obra.dibujos[q].v[k % n * m / n];
+    v * alto / x.obra.dibujos[q].alto
+}
+
+/// Los instrumentos que van cambiando su dibujo mientras suenan. Los efectos son los del manual, hechos aquí a partir de lo que dicen que hacen:
+/// dar la vuelta, sumar, restar, suavizar, girar y coro; y, con dos ondas, pasar de una a otra, sumarlas, mezclarlas y leer una con la otra.
+fn mueve_onda(x: mut Furnace, i: U64) {
+    let q: U64 = if x.voces[i].ins < 0 { 100000 } else { x.voces[i].ins };
+    if not x.voces[i].abierta { return (); }
+    if q >= x.obra.instrumentos.len() or x.obra.instrumentos[q].sinte[0] == 0 { if x.voces[i].viva_n > 0 { x.voces[i].viva_n = 0; x.voces[i].escrita_onda = -1; } return (); }
+    let una = onda_va(ref x, i);
+    let hay: I64 = x.obra.dibujos.len();
+    if una < 0 or una >= hay { return (); }
+    let w: U64 = una;
+    let s = x.obra.instrumentos[q].sinte.copy();
+    let n = x.obra.dibujos[w].n;
+    if n < 2 or n > 256 { return (); }
+    let alto = x.obra.dibujos[w].alto;
+    if una != x.voces[i].viva_de or x.voces[i].viva_n != n or x.voces[i].empieza and s[4] == 0 {
+        for k in 0..n { x.voces[i].viva[k] = de_onda(ref x, una, k, n, alto); }
+        x.voces[i].viva_n = n;
+        x.voces[i].viva_alto = if alto < 1 { 1 } else { alto };
+        x.voces[i].viva_de = una;
+        x.voces[i].viva_cuenta = 0;
+        x.voces[i].viva_va = 0;
+        x.voces[i].escrita_onda = -1;
+        return ();
+    }
+    x.voces[i].viva_cuenta += 1;
+    if x.voces[i].viva_cuenta < s[2] { return (); }
+    x.voces[i].viva_cuenta = 0;
+    let ene: I64 = n;
+    let antes = x.voces[i].viva_va;
+    let e = s[3];
+    let cuanto = s[6] / 256;
+    let fuerte = s[6] % 256;
+    // De muestra en muestra: cada pulso, tantas como diga la prisa.
+    let suelta = e == 1 or e == 2 or e == 3 or e == 4 or e == 129 or e == 132 or e == 133 or e == 134;
+    if suelta {
+        for _k in 0..cine(s[5], 1, ene) {
+            let p: U64 = x.voces[i].viva_va % ene;
+            let vuelta = x.voces[i].viva_va / ene;
+            let v = x.voces[i].viva[p];
+            let otra = de_onda(ref x, s[1], p, n, alto);
+            x.voces[i].viva[p] = match e {
+                1 => alto - v,
+                2 => (v + cuanto) % (alto + 1),
+                3 => (v + (alto + 1) * 256 - cuanto) % (alto + 1),
+                4 => { let sig = x.voces[i].viva[(p + 1) % n]; v + (sig - v) * (cuanto + 1) / 256 },
+                129 => if vuelta % 2 == 0 { otra } else { de_onda(ref x, una, p, n, alto) },
+                132 => (v + otra * (cuanto + 1) / 256) % (alto + 1),
+                133 => (v + (alto + 1) * 256 - otra * (cuanto + 1) / 256) % (alto + 1),
+                _ => otra,
+            };
+            x.voces[i].viva_va = (x.voces[i].viva_va + 1) % (ene * 2);
+        }
+        x.voces[i].escrita_onda = -1;
+        return ();
+    }
+    // Y las que se mueven enteras: aquí la prisa va en doscientos cincuenta y seisavos de vuelta.
+    x.voces[i].viva_va = (antes + s[5]) % 65536;
+    let va = x.voces[i].viva_va;
+    let lejos: U64 = va * ene / 256 % ene;
+    for k in 0..n {
+        let v = de_onda(ref x, una, k, n, alto);
+        x.voces[i].viva[k] = match e {
+            5 => de_onda(ref x, una, k + lejos, n, alto),
+            6 => (v + de_onda(ref x, una, k + lejos, n, alto)) / 2,
+            130 => { let f = cine(va * (cuanto + 1) / 256, 0, 256); v + (de_onda(ref x, s[1], k, n, alto) - v) * f / 256 },
+            131 => { let g = va * (cuanto + 1) / 256 % 512; let f = if g > 256 { 512 - g } else { g }; v + (de_onda(ref x, s[1], k, n, alto) - v) * f / 256 },
+            135 => (v + de_onda(ref x, s[1], k + lejos, n, alto)) / 2,
+            136 => { let g = de_onda(ref x, s[1], k + lejos, n, alto) * fuerte * ene / (alto + 1) / 256; let z: U64 = g; de_onda(ref x, una, k + z, n, alto) },
+            _ => v,
+        };
+    }
+    if (e == 130) and va * (cuanto + 1) / 256 > 256 { x.voces[i].viva_va = antes; }
+    x.voces[i].escrita_onda = -1;
+}
+
+/// La forma del vibrato, de -1 a 1.
+fn tiembla(forma: I64, va: I64) -> F64 {
+    let s = mates.seno(va.to_f64() * 0.0981747704246810387);
+    let r = va.to_f64() / 32.0;
+    match forma {
+        1 => if s < 0.0 { 0.0 } else { s },
+        2 => if s > 0.0 { 0.0 } else { s },
+        3 => if va < 16 { va.to_f64() / 16.0 } else { if va < 48 { 2.0 - va.to_f64() / 16.0 } else { va.to_f64() / 16.0 - 4.0 } },
+        4 => if va < 32 { r } else { r - 2.0 },
+        5 => if va < 32 { 0.0 - r } else { 2.0 - r },
+        6 => if va < 32 { 1.0 } else { -1.0 },
+        7 => ((va * 167 + 41) % 64).to_f64() / 32.0 - 1.0,
+        8 => if va < 32 { 1.0 } else { 0.0 },
+        9 => if va < 32 { 0.0 } else { -1.0 },
+        10 => mates.seno(va.to_f64() * 0.04908738521234052),
+        11 => 0.0 - mates.seno(va.to_f64() * 0.04908738521234052),
+        _ => s,
+    }
+}
+
+/// El tono de una voz ahora, con todo lo que lo mueve.
+fn tono(x: ref Furnace, i: U64) -> F64 {
+    let mut t = x.voces[i].tono;
+    if lleva(ref x, i, 1) {
+        let v = da(ref x, i, 1);
+        let y = v & 3221225472;
+        // Una nota fija lleva marcado el penúltimo bit.
+        if v >= 0 and v & 1073741824 != 0 { t = (v & 1073741823).to_f64() * 128.0; } else { if v < 0 and v > -2147483648 and y == 2147483648 { t = (v + 1073741824).to_f64() * 128.0; } else { t += v.to_f64() * 128.0; } }
+    }
+    if x.voces[i].arp > 0 { let a = x.voces[i].arp; let k = x.voces[i].arp_va; t += (if k == 1 { a >> 4 } else { if k == 2 { a & 15 } else { 0 } }).to_f64() * 128.0; }
+    if x.voces[i].vib_hondo > 0 { t += tiembla(x.voces[i].vib_forma, x.voces[i].vib_va) * x.voces[i].vib_hondo.to_f64() * (x.voces[i].vib_alcance + 1).to_f64() * 0.5333; }
+    let mut fino = x.voces[i].tono_suma;
+    if lleva(ref x, i, 4) and fino == 0 { fino = da(ref x, i, 4); }
+    let mas = (fino + x.voces[i].afina).to_f64();
+    if x.obra.lineal == 2 or fino == 0 { return tope_tono(t + mas); }
+    // En las de antes, las listas de tono van en los pasos del chip.
+    let r = x.voces[i].razon;
+    if r == 0.0 { return tope_tono(t + x.voces[i].afina.to_f64() + fino.to_f64()); }
+    corre_tono(ref x, i, t + x.voces[i].afina.to_f64(), if r > 0.0 { 0.0 - fino.to_f64() } else { fino.to_f64() })
+}
+
+/// El número de nota, para los ruidos.
+fn nota_va(x: ref Furnace, i: U64) -> I64 { mates.redondea(tono(ref x, i) / 128.0) }
+
+/// El volumen de una voz ahora, en su escala.
+fn fuerza(x: ref Furnace, i: U64) -> I64 {
+    let tope = x.voces[i].tope;
+    let mut v = x.voces[i].vol >> 8;
+    if x.voces[i].tre_hondo > 0 { let s = 1.0 - mates.coseno(x.voces[i].tre_va.to_f64() * 0.0981747704246810387); v -= mates.redondea(s * x.voces[i].tre_hondo.to_f64() * 2.0); }
+    if v < 0 { v = 0; }
+    if lleva(ref x, i, 0) and x.voces[i].clase != 6 {
+        let m = da(ref x, i, 0);
+        let q: U64 = if x.voces[i].ins < 0 { 100000 } else { x.voces[i].ins };
+        let de_muestra = q < x.obra.instrumentos.len() and x.obra.instrumentos[q].tipo == 4 and x.voces[i].clase != 17;
+        let t = if de_muestra { 64 } else { tope };
+        if x.voces[i].logaritmo and x.obra.resta and not de_muestra { v = v + m - t; } else { v = v * cine(m, 0, t) / t; }
+    }
+    cine(v, 0, tope)
+}
+
+fn forma_va(x: ref Furnace, i: U64) -> I64 { if lleva(ref x, i, 2) { da(ref x, i, 2) } else { x.voces[i].forma } }
+fn onda_va(x: ref Furnace, i: U64) -> I64 { if lleva(ref x, i, 3) { da(ref x, i, 3) } else { x.voces[i].onda } }
+/// Los dos lados, de 0 a 255. Las listas los dan de 0 a 15, o en dos bits en los chips que solo tienen eso.
+fn lado(x: ref Furnace, i: U64, der: Bool) -> I64 {
+    let c = x.voces[i].clase;
+    if c == 8 or c == 9 or c == 3 or c == 14 or c == 10 or c == 15 {
+        if lleva(ref x, i, 12) { let v = da(ref x, i, 12); return if v & (if der { 1 } else { 2 }) != 0 { 255 } else { 0 }; }
+    } else { let k: U64 = if der { 13 } else { 12 }; if lleva(ref x, i, k) { let t = if c == 17 { 127 } else { if c == 18 { 255 } else { 15 } }; return cine(da(ref x, i, k), 0, t) * 255 / t; } }
+    if der { x.voces[i].de } else { x.voces[i].iz }
+}
+
+/// El valor de un dibujo, llevado a la escala y al largo de cada chip.
+fn dibujo(x: ref Furnace, i: U64, o: I64, k: U64, n: U64, tope: I64) -> I64 {
+    if x.voces[i].viva_n > 0 and n > 0 { let v = x.voces[i].viva[k * x.voces[i].viva_n / n]; return cine(v * tope / x.voces[i].viva_alto, 0, tope); }
+    let hay: I64 = x.obra.dibujos.len();
+    if o < 0 or o >= hay { return tope * (if k < n / 2 { 1 } else { 0 }); }
+    let q: U64 = o;
+    let m = x.obra.dibujos[q].n;
+    if m == 0 { return tope / 2; }
+    let v: I64 = x.obra.dibujos[q].v[k * m / n];
+    cine(v * tope / x.obra.dibujos[q].alto, 0, tope)
+}
+
+fn onda_fm(x: ref Furnace, i: U64, w: U64, que: U64) -> U32 {
+    let c = 22 + w * 20 + que;
+    let v = if x.voces[i].listas[c].lleva { x.voces[i].listas[c].val } else { x.voces[i].fm[w * 20 + que] };
+    v & 255
+}
+fn suyo(x: ref Furnace, i: U64, lista: U64, si_no: I64) -> U32 { (if lleva(ref x, i, lista) { da(ref x, i, lista) } else { si_no }) & 255 }
+
+// ---- Los chips de FM ----
+
+fn se_oye(une: U32, k: U64) -> Bool { k == 3 or une == 7 or une == 4 and k == 2 or (une == 5 or une == 6) and k > 0 }
+fn desafina(v: U32) -> U32 { match v & 7 { 0 => 7, 1 => 6, 2 => 5, 3 => 0, 4 => 1, 5 => 2, 6 => 3, _ => 4 } }
+
+/// Lo que se baja una onda para dar el volumen.
+fn rebaja(x: ref Furnace, tl: I64, v: I64, tope: I64) -> U32 {
+    if x.obra.resta { return cine(tl + tope - v, 0, tope); }
+    cine(tope - (tope - tl) * v / tope, 0, tope)
+}
+
+/// Escribe en un registro de FM si no estaba ya así. Cada voz tiene sus 64 sitios.
+fn cambia(x: mut Furnace, i: U64, sitio: U64, v: U32) -> Bool {
+    let n: I32 = v & 255;
+    let s = i * 64 + sitio;
+    if x.sombra[s] == n { return false; }
+    x.sombra[s] = n;
+    true
+}
+
+fn escribe_opn(x: mut Furnace, i: U64) {
+    let en = x.voces[i].en;
+    let k = x.voces[i].k;
+    let puerto: U32 = if k > 2 { 1 } else { 0 };
+    let c: U32 = k % 3;
+    let tecla: U32 = if k > 2 { k + 1 } else { k };
+    if k == 5 and x.opn[en].mega { opn.escribe(mut x.opn[en], 0, 43, if x.voces[i].con_muestras and x.suenan[i].que > 0 { 128 } else { 0 }); }
+    let suena = x.voces[i].abierta and not x.voces[i].con_muestras;
+    let otra = lleva(ref x, i, 14) and da(ref x, i, 14) == 1 and x.voces[i].listas[14].falta == 0;
+    if not suena { if x.voces[i].escrito_vol >= 0 { opn.escribe(mut x.opn[en], 0, 40, tecla); x.voces[i].escrito_vol = -1; } x.voces[i].empieza = false; return (); }
+    let empieza = x.voces[i].empieza or otra;
+    if empieza { opn.escribe(mut x.opn[en], 0, 40, tecla); }
+    let v = fuerza(ref x, i);
+    let une = suyo(ref x, i, 8, x.voces[i].une) & 7;
+    for q in 0..4 {
+        let w: U32 = q;
+        let r = c + w * 4;
+        let b = q * 7;
+        let tl: I64 = onda_fm(ref x, i, q, 6) & 127;
+        let tapada = x.voces[i].mascara >> q & 1 == 0;
+        let ssg = onda_fm(ref x, i, q, 11);
+        let n: Array[U32, 7] = [
+            if tapada { 127 } else { if se_oye(une, q) { rebaja(ref x, tl, v, 127) } else { tl } },
+            desafina(onda_fm(ref x, i, q, 9)) << 4 | onda_fm(ref x, i, q, 3) & 15, (onda_fm(ref x, i, q, 8) & 3) << 6 | onda_fm(ref x, i, q, 1) & 31,
+            (onda_fm(ref x, i, q, 0) & 1) << 7 | onda_fm(ref x, i, q, 2) & 31, onda_fm(ref x, i, q, 10) & 31, (onda_fm(ref x, i, q, 5) & 15) << 4 | onda_fm(ref x, i, q, 4) & 15, if ssg & 8 != 0 { ssg & 15 } else { 0 }];
+        let base: Array[U32, 7] = [64, 48, 80, 96, 112, 128, 144];
+        for j in 0..7 { if cambia(mut x, i, b + j, n[j]) { opn.escribe(mut x.opn[en], puerto, base[j] + r, n[j]); } }
+    }
+    let l: U32 = (if lado(ref x, i, false) > 0 { 128 } else { 0 }) | (if lado(ref x, i, true) > 0 { 64 } else { 0 });
+    let a = (suyo(ref x, i, 9, x.voces[i].vuelta) & 7) << 3 | une;
+    let b = l | (suyo(ref x, i, 11, x.voces[i].tiembla) & 3) << 4 | suyo(ref x, i, 10, x.voces[i].vibra) & 7;
+    if cambia(mut x, i, 28, a) { opn.escribe(mut x.opn[en], puerto, 176 + c, a); }
+    if cambia(mut x, i, 29, b) { opn.escribe(mut x.opn[en], puerto, 180 + c, b); }
+    let t = nota_opn(ref x, i, x.opn[en].reloj, x.opn[en].grande);
+    let es: I64 = t;
+    if es != x.voces[i].escrito or empieza { x.voces[i].escrito = t; opn.escribe(mut x.opn[en], puerto, 164 + c, t >> 8); opn.escribe(mut x.opn[en], puerto, 160 + c, t); }
+    if empieza { opn.escribe(mut x.opn[en], 0, 40, 240 | tecla); }
+    x.voces[i].escrito_vol = v;
+    x.voces[i].empieza = false;
+}
+
+/// El tono en octava y número, como lo quieren los chips de FM de Yamaha.
+fn nota_opn(x: ref Furnace, i: U64, reloj: F64, grande: Bool) -> U32 {
+    let mut f = hz_de(ref x, tono(ref x, i), 0.0) * 2097152.0 * (if grande { 144.0 } else { 72.0 }) / reloj;
+    let mut o: U32 = 0;
+    while f >= 1288.0 and o < 7 { f = f / 2.0; o += 1; }
+    let n = mates.redondea(f);
+    let m: U32 = if n > 2047 { 2047 } else { n };
+    o << 11 | m
+}
+
+/// Una onda suelta de la tercera voz: su nota, su volumen y su tecla.
+fn escribe_suelta(x: mut Furnace, i: U64) {
+    let en = x.voces[i].en;
+    let k: U64 = x.voces[i].k;
+    // Las cuatro van seguidas: 1, 2, 3 y 4, que en los registros son la 0, la 2, la 1 y la 3.
+    let sitio: Array[U32, 4] = [0, 2, 1, 3];
+    let w = sitio[k];
+    let q: U64 = w;
+    let primera = i - k;
+    let v = fuerza(ref x, i);
+    let empieza = x.voces[i].empieza;
+    let mut teclas: U32 = 0;
+    for j in 0..4 { if x.voces[primera + j].abierta and not (j == k and empieza) { teclas = teclas | 16 << j; } }
+    let antes: I64 = teclas;
+    if empieza or not x.voces[i].abierta and x.voces[i].escrito_vol >= 0 { opn.escribe(mut x.opn[en], 0, 40, teclas | 2); x.voces[i].escrito_vol = if antes < 0 { 0 } else { -1 }; }
+    if not x.voces[i].abierta { x.voces[i].empieza = false; return (); }
+    let r = 2 + w * 4;
+    let tl: I64 = onda_fm(ref x, i, q, 6) & 127;
+    let ssg = onda_fm(ref x, i, q, 11);
+    let n: Array[U32, 7] = [
+        rebaja(ref x, tl, v, 127), desafina(onda_fm(ref x, i, q, 9)) << 4 | onda_fm(ref x, i, q, 3) & 15, (onda_fm(ref x, i, q, 8) & 3) << 6 | onda_fm(ref x, i, q, 1) & 31,
+        (onda_fm(ref x, i, q, 0) & 1) << 7 | onda_fm(ref x, i, q, 2) & 31, onda_fm(ref x, i, q, 10) & 31, (onda_fm(ref x, i, q, 5) & 15) << 4 | onda_fm(ref x, i, q, 4) & 15, if ssg & 8 != 0 { ssg & 15 } else { 0 }];
+    let base: Array[U32, 7] = [64, 48, 80, 96, 112, 128, 144];
+    for j in 0..7 { if cambia(mut x, i, j, n[j]) { opn.escribe(mut x.opn[en], 0, base[j] + r, n[j]); } }
+    // Lo que es de toda la voz lo pone la primera.
+    let a = (suyo(ref x, i, 9, x.voces[i].vuelta) & 7) << 3 | suyo(ref x, i, 8, x.voces[i].une) & 7;
+    if (k == 0 or empieza) and cambia(mut x, primera, 28, a) { opn.escribe(mut x.opn[en], 0, 178, a); }
+    let l: U32 = (if lado(ref x, i, false) > 0 { 128 } else { 0 }) | (if lado(ref x, i, true) > 0 { 64 } else { 0 });
+    let b = l | (x.voces[i].tiembla & 3) << 4 | x.voces[i].vibra & 7;
+    if (k == 0 or empieza) and cambia(mut x, primera, 29, b) { opn.escribe(mut x.opn[en], 0, 182, b); }
+    let t = nota_opn(ref x, i, x.opn[en].reloj, x.opn[en].grande);
+    let alto: Array[U32, 4] = [173, 174, 172, 166];
+    let bajo: Array[U32, 4] = [169, 170, 168, 162];
+    let j: U64 = if w == 0 { 0 } else { if w == 2 { 1 } else { if w == 1 { 2 } else { 3 } } };
+    opn.escribe(mut x.opn[en], 0, alto[j], t >> 8);
+    opn.escribe(mut x.opn[en], 0, bajo[j], t);
+    if empieza { opn.escribe(mut x.opn[en], 0, 40, teclas | 16 << k | 2); }
+    x.voces[i].escrito_vol = v;
+    x.voces[i].empieza = false;
+}
+
+fn escribe_opm(x: mut Furnace, i: U64) {
+    let en = x.voces[i].en;
+    let c = x.voces[i].k;
+    if not x.voces[i].abierta { if x.voces[i].escrito_vol >= 0 { opm.escribe(mut x.opm[en], 8, c); x.voces[i].escrito_vol = -1; } x.voces[i].empieza = false; return (); }
+    let empieza = x.voces[i].empieza;
+    if empieza { opm.escribe(mut x.opm[en], 8, c); }
+    let v = fuerza(ref x, i);
+    let une = suyo(ref x, i, 8, x.voces[i].une) & 7;
+    let con_mas = x.obra.chips[x.voces[i].chip].id == 152;
+    for q in 0..4 {
+        let w: U32 = q;
+        let r = c + w * 8;
+        let tl: I64 = onda_fm(ref x, i, q, 6) & 127;
+        let n: Array[U32, 6] = [
+            if se_oye(une, q) { rebaja(ref x, tl, v, 127) } else { tl }, desafina(onda_fm(ref x, i, q, 9)) << 4 | onda_fm(ref x, i, q, 3) & 15, (onda_fm(ref x, i, q, 8) & 3) << 6 | onda_fm(ref x, i, q, 1) & 31,
+            (onda_fm(ref x, i, q, 0) & 1) << 7 | onda_fm(ref x, i, q, 2) & 31, (onda_fm(ref x, i, q, 7) & 3) << 6 | onda_fm(ref x, i, q, 10) & 31, (onda_fm(ref x, i, q, 5) & 15) << 4 | onda_fm(ref x, i, q, 4) & 15];
+        let base: Array[U32, 6] = [96, 64, 128, 160, 192, 224];
+        for j in 0..6 { if cambia(mut x, i, q * 7 + j, n[j]) { opm.escribe(mut x.opm[en], base[j] + r, n[j]); } }
+        if con_mas {
+            // Con el tono fijo, lo que multiplica y su parte fina son los hercios, y lo que desafina, la octava.
+            let fijo = onda_fm(ref x, i, q, 14) > 0;
+            let hz: U32 = (onda_fm(ref x, i, q, 3) & 15) << 4 | onda_fm(ref x, i, q, 13) & 15;
+            let que = onda_fm(ref x, i, q, 18) & 7 | (onda_fm(ref x, i, q, 13) & 15) << 3 | (onda_fm(ref x, i, q, 15) & 3) << 7 | (if fijo and hz > 7 { hz << (onda_fm(ref x, i, q, 9) & 7) } else { 0 }) << 9;
+            if cambia(mut x, i, 30 + q, que) { let z: U64 = r; opm.con_mas(mut x.opm[en], z, que & 7, que >> 3 & 15, que >> 7 & 3, que >> 9); }
+        }
+    }
+    let a: U32 = (if lado(ref x, i, false) > 0 { 64 } else { 0 }) | (if lado(ref x, i, true) > 0 { 128 } else { 0 }) | (suyo(ref x, i, 9, x.voces[i].vuelta) & 7) << 3 | une;
+    let b = (suyo(ref x, i, 10, x.voces[i].vibra) & 7) << 4 | suyo(ref x, i, 11, x.voces[i].tiembla) & 3;
+    if cambia(mut x, i, 28, a) { opm.escribe(mut x.opm[en], 32 + c, a); }
+    if cambia(mut x, i, 29, b) { opm.escribe(mut x.opm[en], 56 + c, b); }
+    let t = cine(mates.redondea(tono(ref x, i) / 2.0) - 64, 0, 6143);
+    if t != x.voces[i].escrito or empieza {
+        x.voces[i].escrito = t;
+        let n: U32 = t / 64;
+        let fino: U32 = t % 64;
+        let letra = n % 12;
+        opm.escribe(mut x.opm[en], 40 + c, n / 12 << 4 | (letra + letra / 3));
+        opm.escribe(mut x.opm[en], 48 + c, fino << 2);
+    }
+    if empieza { opm.escribe(mut x.opm[en], 8, 120 | c); }
+    x.voces[i].escrito_vol = v;
+    x.voces[i].empieza = false;
+}
+
+fn escribe_opll(x: mut Furnace, i: U64) {
+    let en = x.voces[i].en;
+    let c = x.voces[i].k;
+    let mut t = opl.tono(hz_de(ref x, tono(ref x, i), 0.0));
+    // El número tiene un bit menos que el del OPL.
+    let n: U32 = (t & 1023) >> 1 | (t >> 10 & 7) << 9;
+    t = n;
+    let sigue_: U32 = if suyo(ref x, i, 8, x.voces[i].une) > 0 { 32 } else { 0 };
+    if not x.voces[i].abierta { if x.voces[i].escrito_vol >= 0 { opll.escribe(mut x.opll[en], 32 + c, a_u8(t >> 8 | sigue_)); x.voces[i].escrito_vol = -1; } x.voces[i].empieza = false; return (); }
+    let q: U64 = if x.voces[i].ins < 0 { 100000 } else { x.voces[i].ins };
+    let mut cual: U32 = if q < x.obra.instrumentos.len() { x.obra.instrumentos[q].grabado & 15 } else { 0 };
+    if x.voces[i].mando > 0 { cual = x.voces[i].mando - 1; }
+    if lleva(ref x, i, 3) { cual = da(ref x, i, 3) & 15; }
+    let v: U32 = fuerza(ref x, i);
+    let empieza = x.voces[i].empieza;
+    if empieza { opll.escribe(mut x.opll[en], 32 + c, a_u8(t >> 8 | sigue_)); }
+    if cual == 0 and (empieza or x.voces[i].cambia) {
+        for w in 0..2 {
+            let r: U32 = w;
+            opll.escribe(mut x.opll[en], r, a_u8((onda_fm(ref x, i, w, 0) & 1) << 7 | (onda_fm(ref x, i, w, 17) & 1) << 6 | (if onda_fm(ref x, i, w, 11) & 8 != 0 { 32 } else { 0 }) | (onda_fm(ref x, i, w, 19) & 1) << 4 | onda_fm(ref x, i, w, 3) & 15));
+            opll.escribe(mut x.opll[en], 4 + r, a_u8((onda_fm(ref x, i, w, 1) & 15) << 4 | onda_fm(ref x, i, w, 2) & 15));
+            opll.escribe(mut x.opll[en], 6 + r, a_u8((onda_fm(ref x, i, w, 5) & 15) << 4 | onda_fm(ref x, i, w, 4) & 15));
+        }
+        opll.escribe(mut x.opll[en], 2, a_u8((onda_fm(ref x, i, 0, 15) & 3) << 6 | onda_fm(ref x, i, 0, 6) & 63));
+        opll.escribe(mut x.opll[en], 3, a_u8((onda_fm(ref x, i, 1, 15) & 3) << 6 | (x.voces[i].vibra & 1) << 4 | (x.voces[i].tiembla & 1) << 3 | x.voces[i].vuelta & 7));
+        x.voces[i].cambia = false;
+    }
+    let volumen: U32 = cual << 4 | 15 - (if v > 15 { 15 } else { v });
+    if cambia(mut x, i, 0, volumen) or empieza { opll.escribe(mut x.opll[en], 48 + c, a_u8(volumen)); }
+    opll.escribe(mut x.opll[en], 16 + c, a_u8(t & 255));
+    if cambia(mut x, i, 1, t >> 8 | sigue_ | 16) or empieza { opll.escribe(mut x.opll[en], 32 + c, a_u8(t >> 8 | sigue_ | 16)); }
+    x.voces[i].escrito_vol = v;
+    x.voces[i].empieza = false;
+}
+
+/// Escribe una onda del OPL en su sitio.
+fn onda_opl(x: mut Furnace, i: U64, w: U64, mas: U32, sitio: U32, baja: U32) {
+    let en = x.voces[i].en;
+    let n: Array[U32, 5] = [
+        (onda_fm(ref x, i, w, 0) & 1) << 7 | (onda_fm(ref x, i, w, 17) & 1) << 6 | (onda_fm(ref x, i, w, 16) & 1) << 5 | (onda_fm(ref x, i, w, 19) & 1) << 4 | onda_fm(ref x, i, w, 3) & 15,
+        (onda_fm(ref x, i, w, 15) & 3) << 6 | baja & 63, (onda_fm(ref x, i, w, 1) & 15) << 4 | onda_fm(ref x, i, w, 2) & 15, (onda_fm(ref x, i, w, 5) & 15) << 4 | onda_fm(ref x, i, w, 4) & 15, onda_fm(ref x, i, w, 18) & 7];
+    let base: Array[U32, 5] = [32, 64, 96, 128, 224];
+    for j in 0..5 { if cambia(mut x, i, w * 5 + j, n[j]) { opl.escribe(mut x.opl[en], base[j] + sitio + mas, n[j]); } }
+}
+
+fn escribe_opl(x: mut Furnace, i: U64) {
+    let en = x.voces[i].en;
+    let k = x.voces[i].k;
+    let mas: U32 = if k > 8 { 256 } else { 0 };
+    let c = k % 9;
+    let q: U64 = if x.voces[i].ins < 0 { 100000 } else { x.voces[i].ins };
+    let par = x.voces[i].dac and x.voces[i].banco < 12 and x.voces[i].banco & 1 == 0 and q < x.obra.instrumentos.len() and x.obra.instrumentos[q].cuantas == 4;
+    let t = opl.tono(hz_de(ref x, tono(ref x, i), 0.0));
+    if not x.voces[i].abierta { if x.voces[i].escrito_vol >= 0 { let y: U32 = x.voces[i].escrito; opl.escribe(mut x.opl[en], 176 + c + mas, y >> 8 & 31); x.voces[i].escrito_vol = -1; } x.voces[i].empieza = false; return (); }
+    let empieza = x.voces[i].empieza;
+    if empieza {
+        opl.escribe(mut x.opl[en], 176 + c + mas, t >> 8);
+        if x.voces[i].dac and x.voces[i].banco < 12 {
+            // De cuatro ondas o de dos: se dice pareja a pareja.
+            let b: U32 = 1 << (c % 3 + (if mas > 0 { 3 } else { 0 }));
+            let hay = x.opl[en].pares;
+            let nuevo = if par { hay | b } else { hay & (63 ^ b) };
+            if nuevo != hay { opl.escribe(mut x.opl[en], 260, nuevo); }
+        }
+    }
+    let v = fuerza(ref x, i);
+    let une = suyo(ref x, i, 8, x.voces[i].une) & 3;
+    let mut orden: Array[U64, 4] = [0, 1, 2, 3];
+    if par { orden = [0, 2, 1, 3]; }
+    for w in 0..(if par { 4 } else { 2 }) {
+        let de = orden[w];
+        let tl: I64 = onda_fm(ref x, i, de, 6) & 63;
+        let suena = if par { w == 3 or w == 0 and une & 1 == 1 or w == 1 and une == 2 or w == 2 and une == 3 } else { w == 1 or une & 1 == 1 };
+        let voz_ = if w > 1 { c + 3 } else { c };
+        let s = opl.sitio(voz_ % 9) + (if w & 1 == 1 { 3 } else { 0 });
+        onda_opl(mut x, i, de, mas, s, if suena { rebaja(ref x, tl, v, 63) } else { tl });
+    }
+    let l: U32 = (if lado(ref x, i, false) > 0 { 16 } else { 0 }) | (if lado(ref x, i, true) > 0 { 32 } else { 0 });
+    let a = l | (suyo(ref x, i, 9, x.voces[i].vuelta) & 7) << 1 | une & 1;
+    if cambia(mut x, i, 28, a) or empieza { opl.escribe(mut x.opl[en], 192 + c + mas, a); }
+    if par { let b = l | une >> 1; if cambia(mut x, i, 29, b) or empieza { opl.escribe(mut x.opl[en], 195 + c + mas, b); } }
+    let es: I64 = t;
+    if es != x.voces[i].escrito or empieza { opl.escribe(mut x.opl[en], 160 + c + mas, t); opl.escribe(mut x.opl[en], 176 + c + mas, 32 | t >> 8); x.voces[i].escrito = t; }
+    x.voces[i].escrito_vol = v;
+    x.voces[i].empieza = false;
+}
+
+/// Bombo, caja, timbal, platillo y charles del OPL.
+fn escribe_tambor(x: mut Furnace, i: U64) {
+    let en = x.voces[i].en;
+    let k = x.voces[i].k;
+    let bit: U32 = 16 >> k;
+    if not x.voces[i].abierta or x.voces[i].empieza { x.tambores = x.tambores & (31 ^ bit); opl.escribe(mut x.opl[en], 189, 32 | x.tambores); }
+    if not x.voces[i].abierta { return (); }
+    let v = fuerza(ref x, i);
+    let voces: Array[U32, 5] = [6, 7, 8, 8, 7];
+    let c = voces[k];
+    // Cada uno usa una sola onda, salvo el bombo.
+    let segunda = k == 0 or k == 1 or k == 3;
+    let q: U64 = if x.voces[i].ins < 0 { 100000 } else { x.voces[i].ins };
+    let de: U64 = if q < x.obra.instrumentos.len() and x.obra.instrumentos[q].tipo == 32 and k > 0 { k - 1 } else { if segunda { 1 } else { 0 } };
+    if k == 0 { let tl: U32 = onda_fm(ref x, i, 0, 6); onda_opl(mut x, i, 0, 0, 16, tl); }
+    let tl: I64 = onda_fm(ref x, i, de, 6) & 63;
+    onda_opl(mut x, i, de, 0, opl.sitio(c) + (if segunda { 3 } else { 0 }), rebaja(ref x, tl, v, 63));
+    if x.voces[i].empieza {
+        opl.escribe(mut x.opl[en], 192 + c, 48 | (x.voces[i].vuelta & 7) << 1 | x.voces[i].une & 1);
+        if k < 3 { let t = opl.tono(hz_de(ref x, tono(ref x, i), 0.0)); opl.escribe(mut x.opl[en], 160 + c, t); opl.escribe(mut x.opl[en], 176 + c, t >> 8); }
+        x.tambores = x.tambores | bit;
+        opl.escribe(mut x.opl[en], 189, 32 | x.tambores);
+    }
+    x.voces[i].empieza = false;
+}
+
+// ---- Los demás chips con emulador ----
+
+fn periodo(x: ref Furnace, i: U64, por: F64, tope: I64) -> U32 {
+    let p = mates.redondea(por / hz_de(ref x, tono(ref x, i), x.voces[i].salto));
+    cine(p, 0, tope)
+}
+
+fn escribe_sega(x: mut Furnace, i: U64) {
+    let en = x.voces[i].en;
+    let ruido = x.voces[i].clase == 2;
+    let k = x.voces[i].k;
+    let v: U32 = if x.voces[i].abierta and not x.voces[i].con_muestras { fuerza(ref x, i) } else { 0 };
+    if ruido and v > 0 {
+        let modo: U32 = if lleva(ref x, i, 2) { da(ref x, i, 2) & 3 } else { x.ruido_sega & 3 };
+        let mut r: U32 = 224 | (modo & 1) << 2;
+        if modo & 2 != 0 {
+            let p = periodo(ref x, i, 111860.8, 1023);
+            sn76489.escribe(mut x.sn[en], 192 | p & 15);
+            sn76489.escribe(mut x.sn[en], p >> 4 & 63);
+            r = r | 3;
+        } else { let l = cine(nota_va(ref x, i), 0, 200) % 12; r = r | (if l > 2 { 0 } else { 2 - l }); }
+        let es: I64 = r;
+        if x.voces[i].escrito != es or x.voces[i].empieza { sn76489.escribe(mut x.sn[en], r); x.voces[i].escrito = r; }
+    }
+    if not ruido and v > 0 {
+        let p = periodo(ref x, i, 111860.8, 1023);
+        sn76489.escribe(mut x.sn[en], 128 | k << 5 | p & 15);
+        sn76489.escribe(mut x.sn[en], p >> 4 & 63);
+    }
+    sn76489.escribe(mut x.sn[en], 144 | k << 5 | 15 - (if v > 15 { 15 } else { v }));
+    x.voces[i].empieza = false;
+}
+
+fn en_ay(x: mut Furnace, i: U64, r: U32, v: I64) {
+    let en = x.voces[i].en;
+    if x.voces[i].clase == 7 { ay.escribe(mut x.ay[en], r, a_u8(v)); }
+    if x.voces[i].clase == 11 { opn.escribe(mut x.opn[en], 0, r, v & 255); }
+}
+
+/// Los dos bits de su mezcla: si suena el tono y si suena el ruido.
+fn mezcla_ay(x: mut Furnace, i: U64) {
+    let primera = i - x.voces[i].k;
+    let mut m: I64 = 63;
+    for j in 0..3 {
+        let w = primera + j;
+        if w >= x.voces.len() or not x.voces[w].abierta { continue; }
+        // La lista, como la orden, cuenta desde el tono solo: con uno más, cada bit dice si suenan el tono, el ruido y la curva.
+        let mut f = x.voces[w].forma;
+        if lleva(ref x, w, 3) { f = da(ref x, w, 3) + 1; }
+        if f & 1 != 0 { m = m & (63 ^ 1 << j); }
+        if f & 2 != 0 { m = m & (63 ^ 8 << j); }
+    }
+    en_ay(mut x, i, 7, m);
+}
+
+fn escribe_ay(x: mut Furnace, i: U64) {
+    let k = x.voces[i].k;
+    if not x.voces[i].abierta { en_ay(mut x, i, 8 + k, 0); mezcla_ay(mut x, i); x.voces[i].empieza = false; return (); }
+    let v = fuerza(ref x, i);
+    let por = if x.voces[i].clase == 7 { 111860.8 } else { 124800.0 };
+    let p = periodo(ref x, i, por, 4095);
+    en_ay(mut x, i, k * 2, p & 255);
+    en_ay(mut x, i, k * 2 + 1, p >> 8);
+    if lleva(ref x, i, 2) { en_ay(mut x, i, 6, da(ref x, i, 2) & 31); }
+    // La lista de la curva: el bit 4 la pone en marcha y los otros son su forma.
+    if lleva(ref x, i, 5) { let e = da(ref x, i, 5); if e != x.voces[i].escrita_forma or x.voces[i].empieza { x.voces[i].escrita_forma = e; en_ay(mut x, i, 13, e & 15); } }
+    let mut arriba: I64 = 0;
+    let mut abajo: I64 = 0;
+    if x.voces[i].modo > 0 { arriba = x.voces[i].modo >> 4; abajo = x.voces[i].modo & 15; }
+    if lleva(ref x, i, 7) { arriba = da(ref x, i, 7); if abajo == 0 { abajo = 1; } }
+    if lleva(ref x, i, 8) { abajo = da(ref x, i, 8); if arriba == 0 { arriba = 1; } }
+    if arriba > 0 and abajo > 0 { let q: I64 = p; let e = cine(q * abajo / arriba / 16, 0, 65535); en_ay(mut x, i, 11, e & 255); en_ay(mut x, i, 12, e >> 8); }
+    let con_curva = if lleva(ref x, i, 3) { da(ref x, i, 3) + 1 & 4 != 0 } else { x.voces[i].mando > 0 };
+    en_ay(mut x, i, 8 + k, if con_curva { 16 } else { v & 15 });
+    mezcla_ay(mut x, i);
+    x.voces[i].empieza = false;
+}
+
+/// Las cuatro ondas de una voz del ESFM, cada una con su tono, su nivel y sus lados.
+fn escribe_esfm(x: mut Furnace, i: U64) {
+    let en = x.voces[i].en;
+    let v: U64 = x.voces[i].k;
+    if v > 17 { return (); }
+    if not x.voces[i].abierta { if x.voces[i].escrito_vol >= 0 { esfm.suelta(mut x.esfm[en], v); x.voces[i].escrito_vol = -1; } x.voces[i].empieza = false; return (); }
+    let q: U64 = if x.voces[i].ins < 0 { 100000 } else { x.voces[i].ins };
+    let hay = q < x.obra.instrumentos.len();
+    let vol = fuerza(ref x, i);
+    let hz = hz_de(ref x, tono(ref x, i), 0.0);
+    let iz = lado(ref x, i, false) > 0;
+    let de = lado(ref x, i, true) > 0;
+    for k in 0..4 {
+        let z = v * 4 + k;
+        let e = 1 + k * 7;
+        let mut m: Array[I64, 7] = [if k == 3 { 7 } else { 0 }, 7, 3, 0, 0, 0, 0];
+        if hay { for j in 0..7 { m[j] = x.obra.instrumentos[q].esfm[e + j]; } }
+        // Con el tono fijo, los dos últimos son la octava y la nota del chip; si no, los semitonos y las 128 partes que se aparta.
+        if m[4] > 0 { let n = (m[5] & 3) << 8 | m[6] & 255; esfm.tono(mut x.esfm[en], z, n.to_f64() * mates.dos_a((m[5] >> 2 & 7).to_f64()) * 0.0474127); }
+        else { esfm.tono(mut x.esfm[en], z, hz * mates.dos_a((m[5].to_f64() + m[6].to_f64() / 128.0) / 12.0)); }
+        let tl: I64 = onda_fm(ref x, i, k, 6) & 63;
+        let sale: U32 = m[0];
+        let nivel: I32 = if sale > 0 { rebaja(ref x, tl, vol, 63) } else { tl };
+        x.esfm[en].ondas[z].por = onda_fm(ref x, i, k, 3) & 15;
+        x.esfm[en].ondas[z].nivel = nivel;
+        x.esfm[en].ondas[z].agudo = onda_fm(ref x, i, k, 15) & 3;
+        x.esfm[en].ondas[z].sube = onda_fm(ref x, i, k, 1) & 15;
+        x.esfm[en].ondas[z].baja = onda_fm(ref x, i, k, 2) & 15;
+        x.esfm[en].ondas[z].fondo = onda_fm(ref x, i, k, 5) & 15;
+        x.esfm[en].ondas[z].suelta = onda_fm(ref x, i, k, 4) & 15;
+        x.esfm[en].ondas[z].forma = onda_fm(ref x, i, k, 18) & 7;
+        x.esfm[en].ondas[z].aguanta = onda_fm(ref x, i, k, 16) & 1 == 1;
+        x.esfm[en].ondas[z].corre = onda_fm(ref x, i, k, 19) & 1 == 1;
+        x.esfm[en].ondas[z].tiembla = onda_fm(ref x, i, k, 0) & 1 == 1;
+        x.esfm[en].ondas[z].vibra = onda_fm(ref x, i, k, 17) & 1 == 1;
+        x.esfm[en].ondas[z].muy_tiembla = onda_fm(ref x, i, k, 12) & 1 == 1;
+        x.esfm[en].ondas[z].muy_vibra = onda_fm(ref x, i, k, 13) & 1 == 1;
+        x.esfm[en].ondas[z].sale = sale;
+        x.esfm[en].ondas[z].entra = m[1];
+        x.esfm[en].ondas[z].iz = iz and m[2] & 1 != 0;
+        x.esfm[en].ondas[z].de = de and m[2] & 2 != 0;
+        x.esfm[en].ondas[z].retraso = m[3];
+    }
+    x.esfm[en].ruidosa[v] = if lleva(ref x, i, 2) { da(ref x, i, 2) & 3 } else { if hay { x.obra.instrumentos[q].esfm[0] } else { 0 } };
+    if x.voces[i].empieza { esfm.pulsa(mut x.esfm[en], v); }
+    x.voces[i].escrito_vol = vol;
+    x.voces[i].empieza = false;
+}
+
+fn escribe_scc(x: mut Furnace, i: U64) {
+    let en = x.voces[i].en;
+    let k = x.voces[i].k;
+    if not x.voces[i].abierta { scc.escribe_i(mut x.scc[en], 170 + k, 0); x.voces[i].empieza = false; return (); }
+    let o = onda_va(ref x, i);
+    if o != x.voces[i].escrita_onda { for q in 0..32 { let v = dibujo(ref x, i, o, q, 32, 255) - 128; let r: U32 = q; scc.escribe_i(mut x.scc[en], k * 32 + r, a_u8(v)); } x.voces[i].escrita_onda = o; }
+    let p = periodo(ref x, i, 111860.8, 4095);
+    let q: I64 = if p > 0 { p - 1 } else { 0 };
+    scc.escribe_i(mut x.scc[en], 160 + k * 2, a_u8(q));
+    scc.escribe_i(mut x.scc[en], 161 + k * 2, a_u8(q >> 8));
+    scc.escribe_i(mut x.scc[en], 170 + k, a_u8(fuerza(ref x, i)));
+    x.voces[i].empieza = false;
+}
+
+fn escribe_gb(x: mut Furnace, i: U64) {
+    let en = x.voces[i].en;
+    let c = x.voces[i].k;
+    let b = c * 5;
+    let q: U64 = if x.voces[i].ins < 0 { 100000 } else { x.voces[i].ins };
+    let suya = q < x.obra.instrumentos.len();
+    if not x.voces[i].abierta { if x.voces[i].escrito_vol != 0 { gameboy.pon(mut x.gb[en], b + 2, 0); x.voces[i].escrito_vol = 0; } x.voces[i].empieza = false; return (); }
+    let v = fuerza(ref x, i);
+    let empieza = x.voces[i].empieza;
+    let mut golpe = empieza;
+    let f: U32 = forma_va(ref x, i) & 3;
+    // A qué lados va cada voz es de todo el chip.
+    let primera = i - c;
+    let mut lados: U32 = 0;
+    for j in 0..4 { let w = primera + j; let s: U32 = j; if lado(ref x, w, false) > 0 { lados = lados | 16 << s; } if lado(ref x, w, true) > 0 { lados = lados | 1 << s; } }
+    gameboy.pon(mut x.gb[en], 21, lados);
+    if c == 0 and x.voces[i].mando & 7 == 0 { gameboy.pon(mut x.gb[en], 0, 8); }
+    if c == 0 and x.voces[i].mando & 7 != 0 { gameboy.pon(mut x.gb[en], 0, x.voces[i].mando & 127); }
+    if c == 2 {
+        let o = onda_va(ref x, i);
+        if o != x.voces[i].escrita_onda {
+            gameboy.pon(mut x.gb[en], 10, 0);
+            for k in 0..16 { let a: U32 = dibujo(ref x, i, o, k * 2, 32, 15); let z: U32 = dibujo(ref x, i, o, k * 2 + 1, 32, 15); let r: U32 = k; gameboy.pon(mut x.gb[en], 32 + r, a << 4 | z); }
+            x.voces[i].escrita_onda = o;
+            golpe = true;
+        }
+        gameboy.pon(mut x.gb[en], 10, 128);
+        gameboy.pon(mut x.gb[en], 12, if v < 4 { 0 } else { if v < 8 { 96 } else { if v < 12 { 64 } else { 32 } } });
+    } else {
+        if v != x.voces[i].escrito_vol or empieza {
+            let w: U32 = v & 15;
+            let env: U32 = if suya and not lleva(ref x, i, 0) { (x.obra.instrumentos[q].gb[1] & 1) << 3 | x.obra.instrumentos[q].gb[2] & 7 } else { 0 };
+            let empuje: U32 = if suya and not lleva(ref x, i, 0) and x.obra.instrumentos[q].gb[4] == 0 { x.obra.instrumentos[q].gb[0] * w / 15 } else { w };
+            gameboy.pon(mut x.gb[en], b + 2, empuje << 4 | env);
+            golpe = true;
+        }
+        if c < 2 { gameboy.pon(mut x.gb[en], b + 1, f << 6); }
+    }
+    x.voces[i].escrito_vol = v;
+    let mut largo: U32 = 0;
+    if suya and golpe and x.obra.instrumentos[q].gb[3] < 64 {
+        let n = 64 - x.obra.instrumentos[q].gb[3];
+        gameboy.pon(mut x.gb[en], b + 1, if c == 2 { n } else { (if c < 2 { f << 6 } else { 0 }) | n & 63 });
+        largo = 64;
+    }
+    if c == 3 {
+        let n = nota_va(ref x, i) - 1;
+        let m: U32 = if n < 0 { 247 } else { if n < 60 { (15 - n / 4) << 4 | 7 - n % 4 } else { if n < 67 { 67 - n } else { 0 } } };
+        let r = m | (if f & 1 != 0 { 8 } else { 0 });
+        let es: I64 = r;
+        if es != x.voces[i].escrito { gameboy.pon(mut x.gb[en], 18, r); x.voces[i].escrito = r; }
+        if golpe { gameboy.pon(mut x.gb[en], 19, 128 | largo); }
+    } else {
+        let t = periodo(ref x, i, 131072.0, 2047);
+        let p: U32 = 2048 - (if t < 1 { 1 } else { t });
+        let es: I64 = p;
+        if es != x.voces[i].escrito or golpe { gameboy.pon(mut x.gb[en], b + 3, p); gameboy.pon(mut x.gb[en], b + 4, p >> 8 & 7 | largo | (if golpe { 128 } else { 0 })); x.voces[i].escrito = p; }
+    }
+    x.voces[i].empieza = false;
+}
+
+fn en_pce(x: mut Furnace, en: U64, r: U32, v: U32) { huc6280.pon(mut x.pce[en], 2048 | (r & 15), v & 255); huc6280.vacia(mut x.pce[en]); }
+
+fn escribe_pce(x: mut Furnace, i: U64) {
+    let en = x.voces[i].en;
+    let k = x.voces[i].k;
+    en_pce(mut x, en, 0, k);
+    if not x.voces[i].abierta or x.voces[i].con_muestras { en_pce(mut x, en, 4, 0); x.voces[i].empieza = false; return (); }
+    let o = onda_va(ref x, i);
+    if o != x.voces[i].escrita_onda {
+        // Si el dibujo solo se va moviendo, se cambia sin que la onda vuelva a empezar, que haría un zumbido.
+        if x.voces[i].viva_n > 0 and not x.voces[i].empieza { for q in 0..32 { x.pce[en].voz[k].onda[q] = dibujo(ref x, i, o, q, 32, 31).to_f32() / 15.5 - 1.0; } }
+        else {
+            en_pce(mut x, en, 4, 64);
+            en_pce(mut x, en, 4, 0);
+            for q in 0..32 { let a: U32 = dibujo(ref x, i, o, q, 32, 31); en_pce(mut x, en, 6, a); }
+        }
+        x.voces[i].escrita_onda = o;
+    }
+    let p = periodo(ref x, i, 111860.8, 4095);
+    en_pce(mut x, en, 2, p);
+    en_pce(mut x, en, 3, p >> 8);
+    let l: U32 = (lado(ref x, i, false) >> 4) << 4 | lado(ref x, i, true) >> 4;
+    en_pce(mut x, en, 5, l);
+    let v: U32 = fuerza(ref x, i) & 31;
+    en_pce(mut x, en, 4, 128 | v);
+    if k > 3 {
+        let tabla: Array[U32, 12] = [4, 13, 15, 18, 21, 23, 25, 27, 29, 31, 0, 2];
+        let n: U64 = cine(nota_va(ref x, i), 0, 200) % 12;
+        let con = if lleva(ref x, i, 2) { da(ref x, i, 2) > 0 } else { x.voces[i].ruido };
+        en_pce(mut x, en, 7, if con { 128 | tabla[n] } else { 0 });
+    }
+    x.voces[i].empieza = false;
+}
+
+fn en_nes(x: mut Furnace, en: U64, a: U32, v: U32) { let t = x.nes[en].t; nes.pon(mut x.nes[en], ref x.ram, a, v & 255, t); }
+
+/// Una cuadrada de la NES o de las dos del MMC5, que son iguales y están en otro sitio.
+fn escribe_cuadrada(x: mut Furnace, i: U64, base: U32) {
+    let en = x.voces[i].en;
+    let v: U32 = if x.voces[i].abierta { fuerza(ref x, i) } else { 0 };
+    let f: U32 = forma_va(ref x, i) & 3;
+    let empieza = x.voces[i].empieza;
+    x.voces[i].empieza = false;
+    let b = base + x.voces[i].k * 4;
+    en_nes(mut x, en, b, f << 6 | 48 | v);
+    if v == 0 { x.voces[i].escrito = -1; return (); }
+    let t = periodo(ref x, i, 111860.8, 2047);
+    let p: U32 = if t > 0 { t - 1 } else { 0 };
+    let m: U32 = x.voces[i].mando;
+    if m != 0 and not empieza and x.voces[i].escrito >= 0 { return (); }
+    if base == 16384 { en_nes(mut x, en, b + 1, if m == 0 { 8 } else { m }); }
+    en_nes(mut x, en, b + 2, p);
+    let es: I64 = p >> 8;
+    if x.voces[i].escrito != es or empieza { en_nes(mut x, en, b + 3, p >> 8 & 7); x.voces[i].escrito = p >> 8; }
+}
+
+fn escribe_nes(x: mut Furnace, i: U64) {
+    let k = x.voces[i].k;
+    if k < 2 { escribe_cuadrada(mut x, i, 16384); return (); }
+    let en = x.voces[i].en;
+    let v: U32 = if x.voces[i].abierta { fuerza(ref x, i) } else { 0 };
+    x.voces[i].empieza = false;
+    if k == 2 {
+        if v == 0 { en_nes(mut x, en, 16392, 0); en_nes(mut x, en, 16405, 11); en_nes(mut x, en, 16405, 15); return (); }
+        let t = periodo(ref x, i, 111860.8, 2048);
+        let p: U32 = if t > 0 { t - 1 } else { 0 };
+        en_nes(mut x, en, 16392, 255);
+        en_nes(mut x, en, 16394, p);
+        let es: I64 = p >> 8;
+        if x.voces[i].escrito != es or x.nes[en].tri_largo == 0 or x.nes[en].tri_lineal == 0 { en_nes(mut x, en, 16395, p >> 8 & 7); x.voces[i].escrito = p >> 8; }
+    }
+    if k == 3 {
+        en_nes(mut x, en, 16396, 48 | v);
+        if v == 0 { return (); }
+        let r: U32 = (12006 - cine(nota_va(ref x, i), -60, 200)) & 15;
+        let f: U32 = forma_va(ref x, i) & 1;
+        en_nes(mut x, en, 16398, f << 7 | r);
+        en_nes(mut x, en, 16399, 0);
+    }
+}
+
+fn escribe_vrc6(x: mut Furnace, i: U64) {
+    let en = x.voces[i].en;
+    let k = x.voces[i].k;
+    let b: U32 = 36864 + k * 4096;
+    let v: U32 = if x.voces[i].abierta { fuerza(ref x, i) } else { 0 };
+    x.voces[i].empieza = false;
+    let t = periodo(ref x, i, if k == 2 { 127840.9 } else { 111860.8 }, 4096);
+    let p: U32 = if t > 0 { t - 1 } else { 0 };
+    let f: U32 = forma_va(ref x, i) & 7;
+    en_nes(mut x, en, b, if k == 2 { v & 63 } else { f << 4 | v & 15 });
+    en_nes(mut x, en, b + 1, p);
+    en_nes(mut x, en, b + 2, (if v > 0 { 128 } else { 0 }) | p >> 8 & 15);
+}
+
+fn escribe_c64(x: mut Furnace, i: U64) {
+    let en = x.voces[i].en;
+    let b = x.voces[i].k * 7;
+    let q: U64 = if x.voces[i].ins < 0 { 100000 } else { x.voces[i].ins };
+    if q >= x.obra.instrumentos.len() { return (); }
+    let ondas: U32 = if lleva(ref x, i, 3) { da(ref x, i, 3) & 15 } else { x.voces[i].forma & 15 };
+    let mando: U32 = ondas << 4 | (if x.obra.instrumentos[q].c64[11] != 0 { 4 } else { 0 }) | (if x.obra.instrumentos[q].c64[14] != 0 { 2 } else { 0 });
+    // El volumen es de todo el chip, y la lista de volumen lo mueve.
+    if lleva(ref x, i, 0) { x.general = cine((x.voces[i].vol >> 8) + da(ref x, i, 0) - 15, 0, 15); } else { if x.voces[i].abierta { x.general = x.voces[i].vol >> 8; } }
+    if lleva(ref x, i, 8) and x.voces[i].listas[8].falta == 0 {
+        // La lista del corte pone el valor o va sumando.
+        let a = da(ref x, i, 8);
+        let nuevo = cine(if x.obra.instrumentos[q].c64[12] == 1 { a } else { x.voces[i].corte + (if x.obra.ver < 187 { 0 - a * 7 } else { a }) }, 0, 2047);
+        for w in 0..x.voces.len() { if x.voces[w].clase == 6 and x.voces[w].en == en { x.voces[w].corte = nuevo; } }
+        x.voces[i].listas[8].lleva = false;
+    }
+    if lleva(ref x, i, 5) { let f = da(ref x, i, 5) & 15; for w in 0..x.voces.len() { if x.voces[w].clase == 6 and x.voces[w].en == en { x.voces[w].filtro = f; } } }
+    if lleva(ref x, i, 6) { let f = da(ref x, i, 6) & 15; for w in 0..x.voces.len() { if x.voces[w].clase == 6 and x.voces[w].en == en { x.voces[w].resuena = f; } } }
+    if not x.voces[i].abierta { sid.escribe(mut x.sid[en], b + 4, a_u8(mando)); x.voces[i].empieza = false; escribe_filtro(mut x, i); return (); }
+    if lleva(ref x, i, 2) and x.voces[i].listas[2].falta == 0 {
+        let a = da(ref x, i, 2);
+        x.voces[i].ancho = cine(if x.obra.instrumentos[q].c64[13] == 1 { a } else { x.voces[i].ancho + (if x.obra.ver < 187 { 0 - a * 4 } else { a }) }, 0, 4095);
+        x.voces[i].listas[2].lleva = false;
+    }
+    if x.voces[i].empieza or x.voces[i].cambia {
+        if x.voces[i].empieza { sid.escribe(mut x.sid[en], b + 4, a_u8(mando)); }
+        sid.escribe(mut x.sid[en], b + 5, a_u8((x.voces[i].curva[0] & 15) << 4 | x.voces[i].curva[1] & 15));
+        sid.escribe(mut x.sid[en], b + 6, a_u8((x.voces[i].curva[2] & 15) << 4 | x.voces[i].curva[3] & 15));
+        x.voces[i].cambia = false;
+    }
+    let t = cine(mates.redondea(hz_de(ref x, tono(ref x, i), 0.0) * 17.0284), 0, 65535);
+    let w = x.voces[i].ancho;
+    sid.escribe(mut x.sid[en], b, a_u8(t));
+    sid.escribe(mut x.sid[en], b + 1, a_u8(t >> 8));
+    sid.escribe(mut x.sid[en], b + 2, a_u8(w));
+    sid.escribe(mut x.sid[en], b + 3, a_u8(w >> 8));
+    sid.escribe(mut x.sid[en], b + 4, a_u8(mando | 1));
+    x.voces[i].escrito = t;
+    x.voces[i].empieza = false;
+    escribe_filtro(mut x, i);
+}
+fn escribe_filtro(x: mut Furnace, i: U64) {
+    if x.voces[i].k != 2 { return (); }
+    let en = x.voces[i].en;
+    let c = x.voces[i].corte;
+    sid.escribe(mut x.sid[en], 21, a_u8(c & 7));
+    sid.escribe(mut x.sid[en], 22, a_u8(c >> 3));
+    sid.escribe(mut x.sid[en], 23, a_u8((x.voces[i].resuena & 15) << 4 | x.filtra & 7));
+    sid.escribe(mut x.sid[en], 24, a_u8((x.voces[i].filtro & 15) << 4 | x.general & 15));
+}
+
+fn escribe_snes(x: mut Furnace, i: U64) {
+    let en = x.voces[i].en;
+    let k = x.voces[i].k;
+    let b = k * 16;
+    let bit: U32 = 1 << k;
+    let q: U64 = if x.voces[i].ins < 0 { 100000 } else { x.voces[i].ins };
+    let hay = q < x.obra.instrumentos.len();
+    let que_final: U32 = if hay { x.obra.instrumentos[q].snes[8] } else { 0 };
+    if not x.voces[i].abierta {
+        if x.voces[i].escrito_vol >= 0 {
+            // Al soltarla, o se apaga sin más, o baja con lo que diga su final.
+            let r: U32 = x.voces[i].curva[3] & 31;
+            if que_final == 0 or x.voces[i].gana_modo > 0 { x.consolas[en].suelta = x.consolas[en].suelta | bit; }
+            else { if que_final == 3 { snes.pon(mut x.snes[en], b + 6, (x.voces[i].curva[2] & 7) << 5 | r); } else { snes.pon(mut x.snes[en], b + 7, (if que_final == 1 { 128 } else { 160 }) | r); snes.pon(mut x.snes[en], b + 5, 0); } }
+            x.voces[i].escrito_vol = -1;
+        }
+        x.voces[i].empieza = false;
+        return ();
+    }
+    let empieza = x.voces[i].empieza;
+    let con_dibujo = hay and x.obra.instrumentos[q].con_dibujo;
+    let mut hz = 0.0;
+    let mut cual: U64 = 0;
+    if con_dibujo {
+        let o = onda_va(ref x, i);
+        let largo: U64 = 32;
+        if o != x.voces[i].escrita_onda {
+            let sitio: U64 = 3072 + x.voces[i].k * 72;
+            for z in 0..2 { x.snes[en].ram[sitio + z * 9] = 176 | (if z == 1 { 3 } else { 2 }); for y in 0..8 { let a: U32 = (dibujo(ref x, i, o, z * 16 + y * 2, 32, 15) - 8) & 15; let c: U32 = (dibujo(ref x, i, o, z * 16 + y * 2 + 1, 32, 15) - 8) & 15; x.snes[en].ram[sitio + z * 9 + 1 + y] = a << 4 | c; } }
+            x.voces[i].escrita_onda = o;
+        }
+        cual = 248 + x.voces[i].k;
+        hz = hz_de(ref x, tono(ref x, i), 0.0) * largo.to_f64();
+    } else {
+        cual = if hay { x.obra.instrumentos[q].muestra } else { 0 };
+        let n: U64 = cine(x.voces[i].nota, 0, 119);
+        let mut t = tono(ref x, i);
+        if hay and n < x.obra.instrumentos[q].mapa.len() { let m = x.obra.instrumentos[q].mapa[n]; cual = m / 1000; t += (m % 1000).to_f64() * 128.0 - n.to_f64() * 128.0; }
+        if cual >= x.obra.muestras.len() or cual >= x.consolas[en].sitios.len() or x.consolas[en].sitios[cual] == 0 { x.voces[i].empieza = false; x.consolas[en].suelta = x.consolas[en].suelta | bit; return (); }
+        hz = x.obra.muestras[cual].hz * mates.dos_a((t / 128.0 - 48.0) / 12.0);
+    }
+    let paso: U32 = cine(mates.redondea(hz * 0.128), 0, 16383);
+    snes.pon(mut x.snes[en], b + 2, paso);
+    snes.pon(mut x.snes[en], b + 3, paso >> 8);
+    snes.pon(mut x.snes[en], b + 4, cual);
+    let v = fuerza(ref x, i);
+    let mut iz = v * lado(ref x, i, false) / 255;
+    let mut de = v * lado(ref x, i, true) / 255;
+    let mut especial: I64 = x.voces[i].reves;
+    if lleva(ref x, i, 5) { let e = da(ref x, i, 5); especial = (e & 1) << 1 | e >> 1 & 1; }
+    if especial & 1 != 0 { iz = 0 - iz; }
+    if especial & 2 != 0 { de = 0 - de; }
+    snes.pon(mut x.snes[en], b, iz & 255);
+    snes.pon(mut x.snes[en], b + 1, de & 255);
+    let a: U32 = x.voces[i].curva[0] & 15;
+    let d: U32 = x.voces[i].curva[1] & 7;
+    let s: U32 = x.voces[i].curva[2] & 7;
+    let r: U32 = if que_final > 0 and hay { x.obra.instrumentos[q].snes[7] & 31 } else { x.voces[i].curva[3] & 31 };
+    let mut modo = x.voces[i].gana_modo;
+    let mut gana: U32 = x.voces[i].ganancia & 127;
+    if lleva(ref x, i, 6) { let g = da(ref x, i, 6) & 255; modo = 1; gana = g; if g > 127 { modo = 9; } }
+    if modo == 0 { snes.pon(mut x.snes[en], b + 5, 128 | d << 4 | a); snes.pon(mut x.snes[en], b + 6, s << 5 | r); }
+    else {
+        // Los cinco modos: fija, baja recta, baja curva, sube recta y sube doblada.
+        let marca: U32 = if modo == 1 or modo == 9 { 0 } else { if modo == 2 { 128 } else { if modo == 3 { 160 } else { if modo == 4 { 192 } else { 224 } } } };
+        snes.pon(mut x.snes[en], b + 5, 0);
+        snes.pon(mut x.snes[en], b + 7, marca | (if marca > 0 { gana & 31 } else { gana }));
+    }
+    let con_ruido = x.voces[i].ruido;
+    x.consolas[en].ruido = if con_ruido { x.consolas[en].ruido | bit } else { x.consolas[en].ruido & (255 ^ bit) };
+    if lleva(ref x, i, 2) { x.consolas[en].ruido_va = da(ref x, i, 2) & 31; }
+    if empieza { x.consolas[en].pulsa = x.consolas[en].pulsa | bit; x.consolas[en].suelta = x.consolas[en].suelta & (255 ^ bit); }
+    x.voces[i].escrito_vol = v;
+    x.voces[i].empieza = false;
+}
+
+/// Lo que es de toda la consola, después de sus ocho voces.
+fn acaba_snes(x: mut Furnace) {
+    for e in 0..x.snes.len() {
+        snes.pon(mut x.snes[e], 92, x.consolas[e].suelta);
+        snes.pon(mut x.snes[e], 77, x.consolas[e].eco);
+        snes.pon(mut x.snes[e], 61, x.consolas[e].ruido);
+        snes.pon(mut x.snes[e], 45, x.consolas[e].mueve);
+        snes.pon(mut x.snes[e], 108, x.snes[e].r[108] & 32 | x.consolas[e].ruido_va);
+        if x.consolas[e].pulsa != 0 { snes.pon(mut x.snes[e], 76, x.consolas[e].pulsa); x.consolas[e].pulsa = 0; }
+    }
+}
+
+/// Los tambores del 2608, que ya trae grabados, cuando no se le ponen muestras.
+fn escribe_ritmo(x: mut Furnace, i: U64) {
+    if x.voces[i].con_muestras { escribe_propia(mut x, i); return (); }
+    if not x.voces[i].dac or not x.voces[i].empieza { x.voces[i].empieza = false; return (); }
+    let en = x.voces[i].en;
+    let k = x.voces[i].k;
+    let l: U32 = (if lado(ref x, i, false) > 0 { 128 } else { 0 }) | (if lado(ref x, i, true) > 0 { 64 } else { 0 });
+    let v: U32 = fuerza(ref x, i) & 31;
+    opn.escribe(mut x.opn[en], 0, 17, 63);
+    opn.escribe(mut x.opn[en], 0, 24 + k, l | v);
+    opn.escribe(mut x.opn[en], 0, 16, 1 << k);
+    x.voces[i].empieza = false;
+}
+
+// ---- Los que no tienen emulador ----
+
+/// Pone el generador de un canal: su tono, su volumen y sus lados.
+fn escribe_propia(x: mut Furnace, i: U64) {
+    let c = x.voces[i].clase;
+    let id = x.obra.chips[x.voces[i].chip].id;
+    let t = tono(ref x, i);
+    let v = fuerza(ref x, i);
+    let mut f = v.to_f32() / x.voces[i].tope.to_f32();
+    // El AY8930 y los tambores van en decibelios.
+    if c == 25 or id == 170 or id == 171 { f = if v == 0 { 0.0 } else { mates.dos_a((v - x.voces[i].tope).to_f64() * (if c == 25 { 0.125 } else { 0.5 })).to_f32() }; }
+    if c == 24 or c == 12 { f = if v == 0 { 0.0 } else { mates.dos_a((v - x.voces[i].tope).to_f64() * (if c == 24 { 0.25 } else { 0.125 })).to_f32() }; }
+    x.suenan[i].iz = f * lado(ref x, i, false).to_f32() / 255.0;
+    x.suenan[i].de = f * lado(ref x, i, true).to_f32() / 255.0;
+    let empieza = x.voces[i].empieza;
+    x.voces[i].empieza = false;
+    if not x.voces[i].abierta { x.suenan[i].que = 0; return (); }
+    if x.voces[i].con_muestras and x.suenan[i].que != 2 {
+        if x.suenan[i].que != 1 { return (); }
+        let cual = x.suenan[i].cual;
+        let mut hz = x.obra.muestras[cual].hz * mates.dos_a((t / 128.0 - 48.0) / 12.0);
+        // Los tambores suenan siempre a lo mismo, y los dos chips de Oki también.
+        if c == 12 { hz = 18518.5; }
+        if id == 170 or id == 171 { hz = x.obra.muestras[cual].hz; }
+        x.suenan[i].paso = hz / x.salida;
+        return ();
+    }
+    if c == 18 or c == 19 {
+        if c == 19 and id == 150 and x.voces[i].k == 3 and x.voces[i].ruido { ruge(mut x, i, t); return (); }
+        let o = onda_va(ref x, i);
+        if o != x.voces[i].escrita_onda or empieza { carga_dibujo(mut x, i, o); x.voces[i].escrita_onda = o; }
+        x.suenan[i].que = 2;
+        x.suenan[i].paso = hz_de(ref x, t, x.voces[i].salto) * x.suenan[i].n.to_f64() / x.salida;
+        return ();
+    }
+    if c == 21 { ruge(mut x, i, t); return (); }
+    if c == 25 {
+        // La VERA: pulso, sierra, triángulo y ruido, y el ancho en 128 partes.
+        let o = if lleva(ref x, i, 3) { da(ref x, i, 3) } else { x.voces[i].onda };
+        if o & 3 == 3 { ruge(mut x, i, t); return (); }
+        let d = if lleva(ref x, i, 2) { da(ref x, i, 2) } else { x.voces[i].ancho };
+        x.suenan[i].que = if o & 3 == 0 { 3 } else { if o & 3 == 1 { 5 } else { 6 } };
+        x.suenan[i].ancho = (cine(d, 0, 63) + 1).to_f64() / 128.0;
+        x.suenan[i].paso = hz_de(ref x, t, 0.0) / x.salida;
+        return ();
+    }
+    // Pulsos. El 8930 tiene nueve anchos y la DS ocho.
+    x.suenan[i].que = 3;
+    let forma = forma_va(ref x, i);
+    if c == 24 {
+        let anchos: Array[F64, 9] = [0.03125, 0.0625, 0.125, 0.25, 0.5, 0.75, 0.875, 0.9375, 0.96875];
+        let d: U64 = if lleva(ref x, i, 6) { cine(da(ref x, i, 6), 0, 8) } else { 4 };
+        x.suenan[i].ancho = anchos[d];
+        let m = if lleva(ref x, i, 3) { da(ref x, i, 3) + 1 } else { x.voces[i].forma };
+        if m & 1 == 0 { if m & 2 != 0 { ruge(mut x, i, t); } else { x.suenan[i].que = 0; } return (); }
+    } else { x.suenan[i].ancho = ((forma & 7) + 1).to_f64() / 8.0; }
+    x.suenan[i].paso = hz_de(ref x, t, 0.0) / x.salida;
+}
+fn ruge(x: mut Furnace, i: U64, t: F64) {
+    x.suenan[i].que = 4;
+    x.suenan[i].corto = forma_va(ref x, i) & 1 == 1 and x.voces[i].clase == 19;
+    let p = hz_de(ref x, t, 0.0) * 32.0 / x.salida;
+    x.suenan[i].paso = if p > 4.0 { 4.0 } else { p };
+}
+fn carga_dibujo(x: mut Furnace, i: U64, o: I64) {
+    let hay: I64 = x.obra.dibujos.len();
+    let mut n: U64 = 32;
+    if o >= 0 and o < hay { let q: U64 = o; n = x.obra.dibujos[q].n; }
+    if n < 1 or n > 256 { n = 32; }
+    let mut suma: F32 = 0.0;
+    for k in 0..n { let v = dibujo(ref x, i, o, k, n, 1023).to_f32() / 511.5 - 1.0; x.suenan[i].onda[k] = v; suma += v; }
+    // Sin lo que no se oye: que quede centrada.
+    let media = suma / n.to_f32();
+    for k in 0..n { x.suenan[i].onda[k] -= media; }
+    x.suenan[i].n = n;
+}
+
+fn escribe(x: mut Furnace, i: U64) {
+    if x.voces[i].con_muestras and x.voces[i].clase != 17 and x.voces[i].clase != 0 { escribe_propia(mut x, i); if x.voces[i].clase == 18 { return (); } }
+    match x.voces[i].clase {
+        0 => {}, 1 => { escribe_sega(mut x, i); }, 2 => { escribe_sega(mut x, i); }, 3 => { escribe_gb(mut x, i); }, 4 => { escribe_pce(mut x, i); },
+        5 => { if x.voces[i].k < 4 and not x.voces[i].con_muestras { escribe_nes(mut x, i); } }, 6 => { escribe_c64(mut x, i); }, 7 => { escribe_ay(mut x, i); }, 8 => { escribe_opm(mut x, i); }, 9 => { escribe_opn(mut x, i); },
+        10 => { escribe_suelta(mut x, i); }, 11 => { escribe_ay(mut x, i); }, 12 => { escribe_ritmo(mut x, i); }, 13 => { escribe_opll(mut x, i); }, 14 => { escribe_opl(mut x, i); }, 15 => { escribe_tambor(mut x, i); },
+        26 => { escribe_esfm(mut x, i); }, 16 => { escribe_scc(mut x, i); }, 17 => { escribe_snes(mut x, i); }, 22 => { escribe_vrc6(mut x, i); }, 23 => { escribe_cuadrada(mut x, i, 20480); }, _ => { if not x.voces[i].con_muestras { escribe_propia(mut x, i); } },
+    }
+}
+
+/// Un pulso: si toca, una fila; y luego lo que se mueve en cada voz.
+fn pulso(x: mut Furnace) {
+    x.acum += x.obra.entre;
+    let mut guarda: U32 = 0;
+    while x.acum >= x.obra.de and guarda < 16 {
+        x.acum -= x.obra.de;
+        guarda += 1;
+        x.cuenta -= 1;
+        if x.cuenta <= 0 { anda_fila(mut x, false); }
+    }
+    for i in 0..x.voces.len() { mueve(mut x, i); let n: I64 = i; if x.solo < 0 or x.solo == n { escribe(mut x, i); } }
+    x.primero = false;
+    acaba_snes(mut x);
+}
+
+/// Deja que se oiga solo un canal. Hay que decirlo antes de empezar.
+pub fn deja_solo(x: mut Furnace, i: I64) { x.solo = i; }
+
+/// Un pulso de la partitura sin sonido, para saltar deprisa.
+pub fn solo_un_pulso(x: mut Furnace) { pulso(mut x); }
+
+// ---- El sonido ----
+
+fn suma_propias(x: mut Furnace, sale: mut List[F32], desde: U64, n: U64) requires sale.len() >= (desde + n) * 2 "cada instante lleva dos números" {
+    for i in 0..x.suenan.len() {
+        x.suenan[i].ve = 0.0;
+        let que = x.suenan[i].que;
+        if que == 0 { continue; }
+        let alto = x.obra.chips[x.voces[i].chip].alto.to_f32();
+        let fuerte: F32 = (if que == 1 { 8168.0 } else { if que == 2 { 6500.0 } else { 5000.0 } }) * alto;
+        let iz = x.suenan[i].iz * fuerte;
+        let de = x.suenan[i].de * fuerte;
+        let paso = x.suenan[i].paso;
+        let mut ve: F32 = 0.0;
+        if que == 1 {
+            let c = x.suenan[i].cual;
+            if c >= x.obra.muestras.len() { x.suenan[i].que = 0; continue; }
+            let largo = x.obra.muestras[c].pcm.len();
+            let gira = x.obra.muestras[c].desde >= 0;
+            let ini: U64 = if gira { x.obra.muestras[c].desde } else { 0 };
+            let fin: U64 = if gira { x.obra.muestras[c].hasta } else { largo };
+            let vuelta = (fin - ini).to_f64();
+            let mut va = x.suenan[i].va;
+            for q in desde..desde + n {
+                let mut p: U64 = va.to_i64();
+                if p >= fin {
+                    if not gira or vuelta < 1.0 { x.suenan[i].que = 0; break; }
+                    while va >= fin.to_f64() { va -= vuelta; }
+                    p = va.to_i64();
+                    if p >= largo { x.suenan[i].que = 0; break; }
+                }
+                let a = x.obra.muestras[c].pcm[p].to_f32();
+                let b = if p + 1 < fin { x.obra.muestras[c].pcm[p + 1].to_f32() } else { if gira { x.obra.muestras[c].pcm[ini].to_f32() } else { 0.0 } };
+                let s = (a + (b - a) * (va - p.to_f64()).to_f32()) * 0.000030517578;
+                sale[q * 2] += s * iz;
+                sale[q * 2 + 1] += s * de;
+                ve = s;
+                va += paso;
+            }
+            x.suenan[i].va = va;
+        }
+        if que == 2 {
+            let m = x.suenan[i].n;
+            let largo = m.to_f64();
+            let mut va = x.suenan[i].va;
+            for q in desde..desde + n {
+                while va >= largo { va -= largo; }
+                let p: U64 = va.to_i64();
+                let s = x.suenan[i].onda[p];
+                sale[q * 2] += s * iz;
+                sale[q * 2 + 1] += s * de;
+                ve = s;
+                va += paso;
+                if paso > largo { va = 0.0; }
+            }
+            x.suenan[i].va = va;
+        }
+        if que == 3 or que == 5 or que == 6 {
+            let mut va = x.suenan[i].va;
+            while va >= 1.0 { va -= 1.0; }
+            let w = x.suenan[i].ancho;
+            for q in desde..desde + n {
+                let s: F32 = if que == 3 { if va < w { 0.5 } else { -0.5 } } else { let r = va.to_f32(); if que == 5 { r - 0.5 } else { if va < 0.5 { r * 2.0 - 0.5 } else { 1.5 - r * 2.0 } } };
+                sale[q * 2] += s * iz;
+                sale[q * 2 + 1] += s * de;
+                ve = s;
+                va += paso;
+                if va >= 1.0 { va -= 1.0; if va >= 1.0 { va = 0.0; } }
+            }
+            x.suenan[i].va = va;
+        }
+        if que == 4 {
+            let mut va = x.suenan[i].va;
+            if va > 8.0 { va = 0.0; }
+            for q in desde..desde + n {
+                va += paso;
+                while va >= 1.0 { va -= 1.0; let z = x.suenan[i].azar; let b = (z ^ z >> (if x.suenan[i].corto { 6 } else { 1 })) & 1; x.suenan[i].azar = z >> 1 | b << 14; }
+                let s: F32 = if x.suenan[i].azar & 1 == 1 { 0.5 } else { -0.5 };
+                sale[q * 2] += s * iz;
+                sale[q * 2 + 1] += s * de;
+                ve = s;
+            }
+            if x.suenan[i].azar == 0 { x.suenan[i].azar = 1; }
+            x.suenan[i].va = va;
+        }
+        x.suenan[i].ve = ve * (if x.suenan[i].iz > x.suenan[i].de { x.suenan[i].iz } else { x.suenan[i].de }) * 0.5;
+    }
+}
+
+fn suma_snes(x: mut Furnace, e: U64, sale: mut List[F32], desde: U64, n: U64, alto: F32) requires sale.len() >= (desde + n) * 2 "cada instante lleva dos números" {
+    let paso = 32000.0 / x.salida;
+    for q in desde..desde + n {
+        x.consolas[e].fase += paso;
+        while x.consolas[e].fase >= 1.0 {
+            x.consolas[e].fase -= 1.0;
+            snes.corre(mut x.snes[e]);
+            x.consolas[e].a[0] = x.consolas[e].a[2];
+            x.consolas[e].a[1] = x.consolas[e].a[3];
+            x.consolas[e].a[2] = x.snes[e].izq.to_f32();
+            x.consolas[e].a[3] = x.snes[e].der.to_f32();
+        }
+        let f = x.consolas[e].fase.to_f32();
+        let i = x.consolas[e].a[0] + (x.consolas[e].a[2] - x.consolas[e].a[0]) * f;
+        let d = x.consolas[e].a[1] + (x.consolas[e].a[3] - x.consolas[e].a[1]) * f;
+        sale[q * 2] += i * alto;
+        sale[q * 2 + 1] += d * alto;
+    }
+}
+
+fn por_ciclos(x: mut Furnace, p: Puesto, sale: mut List[F32], desde: U64, n: U64) requires sale.len() >= (desde + n) * 2 "cada instante lleva dos números" {
+    let cada = p.reloj / x.salida;
+    let e = p.en;
+    if p.clase == 3 {
+        while x.gb[e].n < n { let q: U64 = ((n - x.gb[e].n).to_f64() * cada).to_i64(); x.gb[e].t += if q < 16 { 16 } else { q }; let t = x.gb[e].t; gameboy.avanza(mut x.gb[e], t); }
+        for i in 0..n { sale[(desde + i) * 2] += x.gb[e].izq[i] * p.alto; sale[(desde + i) * 2 + 1] += x.gb[e].der[i] * p.alto; }
+        let sobra = x.gb[e].n - n;
+        for i in 0..sobra { x.gb[e].izq[i] = x.gb[e].izq[n + i]; x.gb[e].der[i] = x.gb[e].der[n + i]; }
+        x.gb[e].n = sobra;
+    }
+    if p.clase == 5 {
+        while x.nes[e].n < n { let q: U64 = ((n - x.nes[e].n).to_f64() * cada).to_i64(); let t = x.nes[e].t + (if q < 16 { 16 } else { q }); nes.avanza(mut x.nes[e], ref x.ram, t); }
+        for i in 0..n { let v = x.nes[e].sale[i] * p.alto; sale[(desde + i) * 2] += v; sale[(desde + i) * 2 + 1] += v; }
+        let sobra = x.nes[e].n - n;
+        for i in 0..sobra { x.nes[e].sale[i] = x.nes[e].sale[n + i]; }
+        x.nes[e].n = sobra;
+    }
+    if p.clase == 6 {
+        while x.sid[e].n < n { let q: U64 = ((n - x.sid[e].n).to_f64() * cada).to_i64(); let t = x.sid[e].t + (if q < 16 { 16 } else { q }); sid.avanza(mut x.sid[e], t); }
+        for i in 0..n { let v = x.sid[e].sale[i] * p.alto; sale[(desde + i) * 2] += v; sale[(desde + i) * 2 + 1] += v; }
+        let sobra = x.sid[e].n - n;
+        for i in 0..sobra { x.sid[e].sale[i] = x.sid[e].sale[n + i]; }
+        x.sid[e].n = sobra;
+    }
+}
+
+/// Suma los `n` instantes siguientes.
+pub fn rellena(x: mut Furnace, sale: mut List[F32], n: U64) requires sale.len() >= n * 2 "cada instante lleva dos números" {
+    let mut hecho: U64 = 0;
+    while hecho < n {
+        if x.falta < 1.0 { pulso(mut x); x.falta += x.tic; }
+        let mut q: U64 = x.falta.to_i64();
+        if q < 1 { q = 1; }
+        if q > n - hecho { q = n - hecho; }
+        if q > 2048 { q = 2048; }
+        for k in 0..x.puestos.len() {
+            let p = x.puestos[k].copy();
+            let e = p.en;
+            match p.clase {
+                1 => { sn76489.suena(mut x.sn[e], mut sale, hecho, q, p.alto); }, 4 => { huc6280.suena(mut x.pce[e], mut sale, hecho, q, p.alto); },
+                7 => { ay.suena(mut x.ay[e], mut sale, hecho, q, p.alto); }, 8 => { opm.mezcla(mut x.opm[e], mut sale, hecho, q, p.alto); }, 9 => { opn.mezcla(mut x.opn[e], mut sale, hecho, q, p.alto); },
+                13 => { opl.mezcla(mut x.opll[e].chip, mut sale, hecho, q, p.alto); },
+                14 => { for z in hecho..hecho + q { let l = opl.lados(mut x.opl[e]); sale[z * 2] += l.una * p.alto; sale[z * 2 + 1] += l.otra * p.alto; } },
+                26 => { esfm.mezcla(mut x.esfm[e], mut sale, hecho, q, p.alto); },
+                16 => { scc.suena(mut x.scc[e], mut sale, hecho, q, p.alto); }, 17 => { suma_snes(mut x, e, mut sale, hecho, q, p.alto); },
+                _ => { por_ciclos(mut x, p, mut sale, hecho, q); },
+            }
+        }
+        suma_propias(mut x, mut sale, hecho, q);
+        x.falta -= q.to_f64();
+        hecho += q;
+    }
+}
+
+/// Cuánto dura, en instantes, sin tocarla. Hay que dársela recién montada, y después no sirve para sonar.
+pub fn dura(x: mut Furnace, tope: U64) -> U64 {
+    let mut n = 0.0;
+    let mut guarda: U64 = 0;
+    while not x.acabada and n < tope.to_f64() and guarda < 200000 {
+        guarda += 1;
+        anda_fila(mut x, true);
+        if not x.acabada { n += x.tic * x.cuenta.to_f64() * x.obra.de.to_f64() / x.obra.entre.to_f64(); }
+    }
+    n.to_i64()
+}
+
+/// Cuántos canales tiene.
+pub fn canales(x: ref Furnace) -> U64 { x.voces.len() }
+
+/// Lo que suena ahora un canal, de -1 a 1.
+pub fn nivel(x: ref Furnace, i: U64) -> F32 {
+    if i >= x.voces.len() { return 0.0; }
+    if x.suenan[i].que > 0 { return x.suenan[i].ve; }
+    let e = x.voces[i].en;
+    let k: U64 = x.voces[i].k;
+    match x.voces[i].clase {
+        1 => x.sn[e].ve[k & 3], 2 => x.sn[e].ve[3], 3 => x.gb[e].ve[k & 3], 4 => x.pce[e].ve[k % 6], 5 => if k < x.nes[e].ve.len() { x.nes[e].ve[k] } else { 0.0 }, 6 => x.sid[e].ve[k % 3],
+        7 => x.ay[e].ve[k % 3], 8 => x.opm[e].ve[k & 7], 9 => if k < 6 { opn.ve(ref x.opn[e], if x.opn[e].grande { k } else { k % 3 }) } else { 0.0 }, 10 => opn.ve(ref x.opn[e], 2), 16 => x.scc[e].ve[k % 5], 17 => x.snes[e].ve[k & 7], 26 => if k < 18 { x.esfm[e].ve[k] } else { 0.0 },
+        _ => if x.voces[i].abierta { x.voces[i].vol.to_f32() / 256.0 / x.voces[i].tope.to_f32() * 0.3 } else { 0.0 },
+    }
+}
+
+/// Lo que toca un canal, para la partitura.
+pub fn escucha(x: ref Furnace, i: U64) -> Oida {
+    if i >= x.voces.len() or not x.voces[i].abierta { return oida.nada(); }
+    let v = fuerza(ref x, i) * 64 / x.voces[i].tope;
+    let c = x.voces[i].clase;
+    let n: U32 = if x.voces[i].ins < 0 { 0 } else { x.voces[i].ins & 255 };
+    if c == 2 or c == 21 or c == 15 or c == 12 or (c == 3 or c == 5) and x.voces[i].k == 3 { return oida.ruido(v, n, 4294967296 - x.suenan[i].golpes); }
+    Oida { hz: hz_de(ref x, tono(ref x, i), 0.0), vol: v, timbre: n, golpe: 4294967296 - x.suenan[i].golpes }
+}
