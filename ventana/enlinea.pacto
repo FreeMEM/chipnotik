@@ -418,7 +418,7 @@ fn es_codigo(t: ref Text) -> Bool effects { alloc } {
 pub fn conecta(w: mut Web) effects { extern, alloc } {
     if w.red.len() == 0 or w.cuenta.hay or w.cuenta.pide >= 0 { return (); }
     w.cuenta.codigo = "";
-    w.cuenta.pide = red.pide_mia(ref w.red[0], ref "/api/escritorio/conecta", Con.Nadie, Some("que=linux"), 1024);
+    w.cuenta.pide = red.pide_mia(ref w.red[0], ref "/api/escritorio/conecta", Con.Nadie, Some("que=" + red.que()), 1024);
 }
 
 /// El código que hay que escribir en la web, o "" si no se espera a nadie.

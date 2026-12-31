@@ -6,6 +6,7 @@ extern "C" lib "libcurl" {
     type RedC drop pacto_red_cierra;
     fn pacto_red_abre() -> Option[RedC] effects { alloc };
     fn pacto_red_casa() -> CPtr[U8];
+    fn pacto_red_que() -> CPtr[U8];
     fn pacto_red_pide(r: ref RedC, url: ref Text, tope: I64) -> I32 effects { alloc };
     fn pacto_red_pide_mia(r: ref RedC, ruta: ref Text, con: I32, manda: Bool, cuerpo: ref Text, tope: I64) -> I32 effects { alloc };
     fn pacto_red_hay_llave(r: ref RedC) -> Bool;
@@ -44,6 +45,12 @@ pub fn abrir() -> Option[Red] effects { extern, alloc } {
 /// La dirección de la web de Chipnotik, sin la barra del final.
 pub fn casa() -> Text effects { extern, alloc } {
     let t = unsafe "da siempre una cadena, y se copia" { Text.de_c(pacto_red_casa()) };
+    t.unwrap_or("")
+}
+
+/// Qué Chipnotik es este, con el nombre que entiende la web: "linux", "amigaos4"…
+pub fn que() -> Text effects { extern, alloc } {
+    let t = unsafe "da siempre una cadena, y se copia" { Text.de_c(pacto_red_que()) };
     t.unwrap_or("")
 }
 

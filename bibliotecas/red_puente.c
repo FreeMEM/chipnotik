@@ -30,11 +30,15 @@ typedef struct PactoRed {
     char llave[LARGO_LLAVE + 1], secreto[LARGO_LLAVE + 1];
 } PactoRed;
 
+// La web de Chipnotik, o una de pruebas en este mismo ordenador: tras los dos puntos, solo el número del puerto. Otra cosa se ignora.
 static const char *casa(void) {
     const char *e = getenv("CHIPNOTIK_WEB");
-    return e && !strncmp(e, "http://127.0.0.1:", 17) ? e : "https://chipnotik.freemem.space";
+    if (e && !strncmp(e, "http://127.0.0.1:", 17) && e[17] && !e[17 + strspn(e + 17, "0123456789")]) return e;
+    return "https://chipnotik.freemem.space";
 }
 const uint8_t *pacto_red_casa(void) { return (const uint8_t *)casa(); }
+// Qué Chipnotik es, para que la cuenta lo enseñe con su nombre.
+const uint8_t *pacto_red_que(void) { return (const uint8_t *)"linux"; }
 
 PactoRed *pacto_red_abre(void) {
     if (curl_global_init(CURL_GLOBAL_DEFAULT)) return NULL;
