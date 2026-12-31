@@ -25,6 +25,8 @@ type Voz {
     vol: Array[I32, 2],
     pausa: Array[U32, 2],
     sale: I32,
+    /// Las veces que se ha vuelto a tocar.
+    golpes: U64,
 }
 
 pub type Spu {
@@ -44,7 +46,8 @@ pub type Spu {
     izq: I32, der: I32,
 }
 
-fn curva() -> List[I32] effects { alloc } {
+/// La curva con la que se unen las muestras.
+pub fn curva() -> List[I32] effects { alloc } {
     let mut t: List[F64] = [];
     for _i in 0..512 { t.push(0.0); }
     let pi = 3.141592653589793;
@@ -71,12 +74,14 @@ pub fn nueva() -> Spu effects { alloc } {
     let mut ram: List[U16] = [];
     for _i in 0..262144 { ram.push(0); }
     let mut voces: List[Voz] = [];
-    for _i in 0..24 { voces.push(Voz { d: Array.fill(0), pos: 0, a1: 0, a2: 0, sitio: 0, vuelve: 0, acaba: 0, fase: 0, nivel: 0, espera: 0, vol: [0, 0], pausa: [0, 0], sale: 0 }); }
+    for _i in 0..24 { voces.push(Voz { d: Array.fill(0), pos: 0, a1: 0, a2: 0, sitio: 0, vuelve: 0, acaba: 0, fase: 0, nivel: 0, espera: 0, vol: [0, 0], pausa: [0, 0], sale: 0, golpes: 0 }); }
     Spu { reg: reg, ram: ram, voces: voces, curva: curva(), entra: 0, ruido: 1, cuenta_ruido: 0, eco: 0, par: false, mete: [0, 0], da: [0, 0], daba: [0, 0], avisa: false, sordo: false, izq: 0, der: 0 }
 }
 
-fn con_signo(v: U32) -> I32 { let x: I32 = v & 65535; if x > 32767 { x - 65536 } else { x } }
-fn recorta(x: I32) -> I32 { if x > 32767 { 32767 } else { if x < -32768 { -32768 } else { x } } }
+/// Dos bytes, con signo.
+pub fn con_signo(v: U32) -> I32 { let x: I32 = v & 65535; if x > 32767 { x - 65536 } else { x } }
+/// Lo que cabe en dos bytes.
+pub fn recorta(x: I32) -> I32 { if x > 32767 { 32767 } else { if x < -32768 { -32768 } else { x } } }
 fn hay(s: ref Spu, r: U64, v: U64) -> Bool requires r + v / 16 < 256 "hay 256 registros" { (s.reg[r + v / 16] >> (v & 15)) & 1 == 1 }
 
 fn mira(s: mut Spu, a: U32, n: U32) {
@@ -149,6 +154,7 @@ fn empieza(s: mut Spu, k: U64) requires k < 24 "hay 24 voces" {
     s.voces[k].sitio = de;
     s.voces[k].vuelve = de;
     s.voces[k].fase = 1;
+    s.voces[k].golpes += 1;
     s.voces[k].nivel = 0;
     s.voces[k].espera = 0;
     s.voces[k].a1 = 0;
@@ -199,7 +205,7 @@ fn descifra(s: mut Spu, k: U64) requires k < 24 "hay 24 voces" {
 }
 
 /// Un paso de una envolvente: el nivel nuevo y lo que hay que esperar.
-fn escalon(nivel: I32, corre: U32, paso: U32, baja: Bool, curva: Bool) -> Array[I32, 2] {
+pub fn escalon(nivel: I32, corre: U32, paso: U32, baja: Bool, curva: Bool) -> Array[I32, 2] {
     let mut espera: I32 = if corre > 11 { 1 << (corre - 11) } else { 1 };
     let p: I32 = paso & 3;
     let mut x: I32 = if baja { p - 8 } else { 7 - p };
@@ -356,7 +362,14 @@ pub fn corre(s: mut Spu) {
 }
 
 /// Lo que suena en una voz, para la partitura.
-pub fn escucha(s: ref Spu, k: U64) -> Oida requires k < 24 "hay 24 voces" { if s.voces[k].fase == 0 or s.voces[k].nivel < 200 { oida.nada() } else { oida.ruido((s.voces[k].nivel >> 9) & 63, 4, 0) } }
+pub fn escucha(s: ref Spu, k: U64) -> Oida requires k < 24 "hay 24 voces" {
+    let nivel = s.voces[k].nivel;
+    if s.voces[k].fase == 0 or nivel < 200 { return oida.nada(); }
+    let vol = if nivel < 1024 { 2 } else { (nivel >> 9) & 63 };
+    if hay(ref s, 202, k) { return oida.ruido(vol, 1, s.voces[k].golpes); }
+    let paso = if s.reg[k * 8 + 2] > 16383 { 16384 } else { s.reg[k * 8 + 2] };
+    oida.muestra(paso.to_f64() * 44100.0 / 4096.0, vol, oida.junta(0, s.reg[k * 8 + 3]), s.voces[k].golpes)
+}
 
 /// La última muestra de una voz, de -1 a 1.
 pub fn traza(s: ref Spu, k: U64) -> F32 requires k < 24 "hay 24 voces" { s.voces[k].sale.to_f32() / 32768.0 }

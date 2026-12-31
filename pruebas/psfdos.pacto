@@ -1,0 +1,44 @@
+module pruebas.psfdos level 1
+
+use musica.fichero
+use musica.psfdos
+
+// Toca doce segundos de cada PSF2 de "lista", dice cuánta fuerza lleva cada uno y lo que han escrito los programas del juego.
+fn main(c: Key[Console], leer: Key[FsRead]) -> Result[(), Text] effects { console.print, alloc, fs.read } {
+    let lista = match leer.read_bytes("lista") { Ok(t) => t.utf8().unwrap_or(""), Err(e) => { return Err(e.to_text()); }, };
+    for ruta in lista.split("\n") {
+        if ruta == "" { continue; }
+        c.print("== " + ruta);
+        let d = match fichero.lee(ref leer, ref ruta) { Ok(b) => b, Err(e) => { c.print("no se lee: " + e.to_text()); continue; }, };
+        match psfdos.monta(ref d, 48000) {
+            None => c.print("   no arranca"),
+            Some(x) => {
+                let mut q = x;
+                q.m.charla = true;
+                let mut s: List[F32] = [];
+                for _i in 0..96000 { s.push(0.0); }
+                let mut t = "  ";
+                for _g in 0..12 {
+                    for i in 0..s.len() { s[i] = 0.0; }
+                    psfdos.rellena(mut q, mut s, 48000);
+                    let mut e = 0.0;
+                    for v in s { e += (v * v).to_f64(); }
+                    let n: I64 = (e / 96000.0).sqrt().to_i64();
+                    t = t + " " + n.to_text();
+                }
+                for x in q.m.dice { c.print("   | " + x.trim()); }
+                c.print(t);
+                c.print("   hilo " + q.m.hilo.to_text() + " de " + (q.m.hilos.len() - 1).to_text() + ", pc " + q.m.m.pc.to_text() + ", colgado " + q.m.m.colgado.to_text() + ", faltan " + q.m.faltan.len().to_text() + " " + q.m.fallo);
+                for k in 0..2 {
+                    let nn = q.m.m.dos[0].n[k].mandos;
+                    let mut l = "   nucleo " + k.to_text() + " mandos " + nn.to_text() + " mezcla " + q.m.m.dos[0].n[k].reg[204].to_text() + " eco " + q.m.m.dos[0].n[k].eco_de.to_text() + "-" + q.m.m.dos[0].n[k].eco_a.to_text() + " vol";
+                    for i in 0..10 { l = l + " " + q.m.m.dos[0].n[k].reg[448 + i].to_text(); }
+                    c.print(l);
+                    for v in 0..24 { if q.m.m.dos[0].n[k].voces[v].fase > 0 { c.print("     voz " + v.to_text() + " fase " + q.m.m.dos[0].n[k].voces[v].fase.to_text() + " nivel " + q.m.m.dos[0].n[k].voces[v].nivel.to_text() + " paso " + q.m.m.dos[0].n[k].voces[v].paso.to_text() + " desde " + q.m.m.dos[0].n[k].voces[v].desde.to_text() + " sitio " + q.m.m.dos[0].n[k].voces[v].sitio.to_text() + " vol " + q.m.m.dos[0].n[k].voces[v].vol[0].to_text() + "/" + q.m.m.dos[0].n[k].voces[v].vol[1].to_text() + " adsr " + q.m.m.dos[0].n[k].voces[v].bajo.to_text() + "," + q.m.m.dos[0].n[k].voces[v].alto.to_text()); } }
+                }
+                for i in 1..q.m.hilos.len() { c.print("     hilo " + i.to_text() + " estado " + q.m.hilos[i].estado.to_text() + " espera " + q.m.hilos[i].espera.to_text() + "/" + q.m.hilos[i].cual.to_text() + " prio " + q.m.hilos[i].prio.to_text()); }
+            },
+        }
+    }
+    Ok(())
+}
