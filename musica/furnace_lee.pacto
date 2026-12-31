@@ -907,7 +907,7 @@ fn de_nueva(x: mut Obra, p: U64, cancion: U64) -> Bool effects { alloc } {
     true
 }
 
-/// Lee la canción `cual` de un fichero ya sin comprimir.
+/// Lee la canción `cual` de un fichero ya sin comprimir. Si no hay tantas, la primera.
 pub fn lee(s: List[U8], cual: U64) -> Option[Obra] effects { alloc } {
     if not marca(ref s) { return None; }
     let ver = bytes.u16(ref s, 16);
@@ -917,6 +917,7 @@ pub fn lee(s: List[U8], cual: U64) -> Option[Obra] effects { alloc } {
         cuales: [], filas_en: [], viejos: false, canal_ancho: false, instrumentos: [], dibujos: [], muestras: [], tuning: 440.0, lineal: 0, paso: 4, resta: false, sin_primero: false, surcos: [],
     };
     let bien = if bloque(ref x.d, p, 73, 78, 70, 79) { de_vieja(mut x, p, cual) } else { if bloque(ref x.d, p, 73, 78, 70, 50) { de_nueva(mut x, p, cual) } else { false } };
+    if cual > 0 and cual >= x.canciones { return lee(x.d.copy(), 0); }
     if not bien { return None; }
     if x.hz < 1.0 or x.hz > 1000.0 { x.hz = 60.0; }
     if x.entre < 1 or x.de < 1 or x.entre > 65535 or x.de > 65535 { x.entre = 1; x.de = 1; }

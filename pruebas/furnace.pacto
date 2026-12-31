@@ -5,7 +5,7 @@ use musica.furnace
 use musica.furnace_lee
 
 // Toca un rato de cada módulo de Furnace de "lista" y dice qué ha sonado: lo que dura, lo fuerte que suena y cada canal con las notas que ha
-// tocado y su nivel. Si hay un fichero "guarda", deja además el sonido de cada uno en un WAV.
+// tocado y su nivel. Pide la canción 999, que es como el reproductor pide "la que toque". Si hay un fichero "guarda", deja además el sonido de cada uno en un WAV.
 fn dos(b: mut List[U8], v: I64) effects { alloc } { let x: U32 = v & 65535; b.push(x & 255); b.push(x >> 8); }
 fn cuatro(b: mut List[U8], v: I64) effects { alloc } { dos(mut b, v & 65535); dos(mut b, v >> 16); }
 fn letras(b: mut List[U8], t: ref Text) effects { alloc } { for c in t.bytes() { b.push(c); } }
@@ -18,8 +18,8 @@ fn main(c: Key[Console], leer: Key[FsRead], escribir: Key[FsWrite]) -> Result[()
         if ruta == "" { continue; }
         let d = match leer.read_bytes(ruta.copy()) { Ok(b) => b, Err(e) => { c.print("no se lee: " + e.to_text()); continue; }, };
         let s = furnace_lee.abre(ref d);
-        let largo = match furnace.monta(s.copy(), 0, salida) { None => { c.print("NO " + ruta); continue; }, Some(m) => { let mut y = m; furnace.dura(mut y, 48000 * 1200) }, };
-        match furnace.monta(s, 0, salida) {
+        let largo = match furnace.monta(s.copy(), 999, salida) { None => { c.print("NO " + ruta); continue; }, Some(m) => { let mut y = m; furnace.dura(mut y, 48000 * 1200) }, };
+        match furnace.monta(s, 999, salida) {
             None => {},
             Some(m) => {
                 let mut x = m;
