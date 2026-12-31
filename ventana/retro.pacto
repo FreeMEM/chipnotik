@@ -159,6 +159,10 @@ pub type App {
     en_video: Bool,
     video_va: F64,
     video_dura: F64,
+    /// Los milisegundos que se lleva escuchada la que suena, cuándo se miró, y si ya se ha avisado a la web.
+    oido: U64,
+    visto: U64,
+    contada: Bool,
     /// El tamaño que se le ha dicho al vídeo, y si el ratón está encima de él o lo aprieta.
     cabe: List[I32],
     encima: Bool,
@@ -429,6 +433,8 @@ fn pon(a: mut App, leer: ref Key[FsRead], s: ref Sonido, db: ref Db, ruta: ref T
     a.energia = 0.0;
     a.aviso = "";
     enlinea.deja(mut a.web);
+    // Pasar a otra canción del mismo fichero sigue siendo la misma escucha.
+    if cual == 999 or a.suena != ruta { a.oido = 0; a.contada = false; }
     a.suena = ruta.copy();
     if ruta.starts_with("web:d") { ve_video(mut a, ref leer, ref ruta); return (); }
     if coleccion.es_video(ref ruta) { ve_local(mut a, ref leer, ref db, ref ruta); return (); }
@@ -1857,9 +1863,31 @@ pub fn mira(a: mut App, leer: ref Key[FsRead], s: ref Sonido, db: ref Db) effect
 }
 
 
+/// Avisa a la web de que una de las suyas se ha escuchado: medio minuto sonando, o la mitad si dura menos de un minuto. De lo
+/// que solo está en la carpeta no se avisa a nadie.
+fn cuenta_oida(a: mut App) effects { extern, alloc, clock.read } {
+    let ahora = sdl.ahora();
+    let pasa: U64 = if ahora > a.visto { ahora - a.visto } else { 0 };
+    a.visto = ahora;
+    // Más de dos segundos sin mirar es que el equipo ha estado dormido.
+    if a.contada or not a.en_marcha or pasa > 2000 or not a.suena.starts_with("web:") { return (); }
+    let mut dura: F64 = 0.0;
+    if a.en_video { if a.video_va <= 0.0 { return (); } dura = a.video_dura * 1000.0; } else {
+        if a.sonando.len() == 0 { return (); }
+        dura = a.sonando[0].dura.to_f64() / 48.0;
+    }
+    a.oido += pasa;
+    let basta: F64 = if dura > 0.0 and dura < 60000.0 { dura / 2.0 } else { 30000.0 };
+    if a.oido.to_f64() < basta { return (); }
+    a.contada = true;
+    let id = fichero.desde(ref a.suena, 4);
+    enlinea.oida(mut a.web, ref id);
+}
+
 /// Atiende a la web: lo que llega, lo que se está bajando y el vídeo. Da true si hay algo nuevo que pintar.
 pub fn mira_web(a: mut App, leer: ref Key[FsRead], escribir: ref Key[FsWrite], s: ref Sonido, db: ref Db) -> Bool effects { par, extern, alloc, clock.read, fs.read, fs.write } {
     let mut nuevo = false;
+    cuenta_oida(mut a);
     let busca = if a.en_web and a.web.abierto == 0 { a.busca.copy() } else { "" };
     match enlinea.mira(mut a.web, ref busca, sdl.ahora()) {
         Novedad.Nada => {},
@@ -1952,7 +1980,7 @@ pub fn nueva(leer: ref Key[FsRead], db: ref Db, azar: U64) -> App effects { exte
     let mut a = App {
         fichas: [], nombres: [], listas: [], pestana: 0, busca: "", pregunta: false, todas: false, nombre: "", elegida: 0, primera: 0, cola: [], va: 0, ordenada: [], puestas: 0, de_lista: 0, cabeza: "", en_cola: false, detras: [], detras_elegida: 0, detras_primera: 0, movida: false, sonando: [], actual: [],
         en_marcha: true, al_azar: false, repite: false, iguala: true, partitura: true, energia: 0.0, mide: [], es_la_primera: false, vueltas: [], volumen: 0.85, faltan: [], aviso: "", rehecha: 0, costo: 0, llegan: [], llegados: 0, sonara: "", mudanza: "", pide_carpeta: false, azar: azar +% 88172645463325252,
-        completa: false, raton_x: 0, raton_y: 0, arrastra: 0, acaba: false, en_web: false, web: enlinea.nueva(), suena: "", fallidas: 0, escena: [], en_video: false, video_va: 0.0, video_dura: 0.0, vistas: [], cabe: [], encima: false, aprieta: false, movido: 0, sin_raton: false, en_vela: false, pide_completa: 0, siguen: [], hoja: [], mide_an: 0, mide_al: 0,
+        completa: false, raton_x: 0, raton_y: 0, arrastra: 0, acaba: false, en_web: false, web: enlinea.nueva(), suena: "", fallidas: 0, escena: [], en_video: false, video_va: 0.0, video_dura: 0.0, oido: 0, visto: 0, contada: false, vistas: [], cabe: [], encima: false, aprieta: false, movido: 0, sin_raton: false, en_vela: false, pide_completa: 0, siguen: [], hoja: [], mide_an: 0, mide_al: 0,
     };
     match coleccion.ajuste(ref db, ref "iguala") { Ok(v) => { a.iguala = v != "no"; }, Err(_) => {}, }
     match coleccion.ajuste(ref db, ref "partitura") { Ok(v) => { a.partitura = v != "no"; }, Err(_) => {}, }

@@ -53,6 +53,8 @@ pub type Web {
     baja: List[Bajando],
     /// La petición de una hoja, o -1.
     hoja: I32,
+    /// El aviso de que algo se ha escuchado, o -1.
+    avisa: I32,
 }
 
 /// Lo que se cuenta de un vídeo debajo de él: datos con su nombre, quién lo hizo y en qué, de qué grupo es y su sitio en la web.
@@ -79,7 +81,7 @@ pub enum Bajada {
 pub fn nueva() -> Web effects { alloc } {
     Web {
         red: [], casa: "", partes: [Parte { filtros: [], pide: -1 }, Parte { filtros: [], pide: -1 }], que: 0, abierto: 0, cambiada: 0, sucia: false, pide: -1,
-        pagina: 0, total: 0, por_pagina: 50, baja: [], hoja: -1,
+        pagina: 0, total: 0, por_pagina: 50, baja: [], hoja: -1, avisa: -1,
     }
 }
 
@@ -221,6 +223,15 @@ pub fn pide_hoja(w: mut Web, id: ref Text) effects { extern, alloc } {
     w.hoja = red.pide(ref w.red[0], ref d, 65536);
 }
 
+/// Le dice a la web que una de sus canciones, o de sus vídeos, se ha escuchado, para que la cuente. Va solo su número, y no se
+/// espera respuesta.
+pub fn oida(w: mut Web, id: ref Text) effects { extern, alloc } {
+    if w.red.len() == 0 or not es_id(ref id) { return (); }
+    if w.avisa >= 0 { red.deja(ref w.red[0], w.avisa); }
+    let d = w.casa + "/api/escritorio/oida/" + id.copy();
+    w.avisa = red.pide(ref w.red[0], ref d, 64);
+}
+
 /// La hoja, cuando llega: ninguna o una.
 pub fn mira_hoja(w: mut Web) -> List[Hoja] effects { extern, alloc } {
     if w.hoja < 0 or w.red.len() == 0 { return []; }
@@ -234,6 +245,7 @@ pub fn mira_hoja(w: mut Web) -> List[Hoja] effects { extern, alloc } {
 /// Mira lo que ha llegado y pide lo que falte. Hay que llamarla a menudo.
 pub fn mira(w: mut Web, busca: ref Text, ahora: U64) -> Novedad effects { extern, alloc } {
     if w.red.len() == 0 { return Novedad.Nada; }
+    if w.avisa >= 0 { match red.mira(ref w.red[0], w.avisa) { Va.EnMarcha => {}, _ => { w.avisa = -1; }, } }
     for i in 0..w.partes.len() {
         if w.partes[i].pide >= 0 {
             match red.mira(ref w.red[0], w.partes[i].pide) {
