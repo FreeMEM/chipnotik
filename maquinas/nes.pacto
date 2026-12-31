@@ -2,6 +2,9 @@ module maquinas.nes level 1
 
 use maquinas.oida
 use maquinas.oida.{Oida}
+use maquinas.opl
+use maquinas.opll
+use maquinas.opll.{Opll}
 
 // El sonido de la NES: dos ondas cuadradas, una triangular, un ruido y un canal de muestras, dentro de su procesador. Y los chips que
 // algunos cartuchos japoneses añadían: VRC6, MMC5, Namco 163, Sunsoft 5B y el de la unidad de discos. Hecho con los documentos de NESdev.
@@ -61,6 +64,9 @@ pub type Nes {
     nam: List[U32], nam_dir: U32, nam_sube: Bool, nam_falta: U32, nam_va: U32, nam_sale: List[F32],
     sun: List[U32], sun_dir: U32, sun_e: List[Extra],
     fds: List[Discos],
+    /// El VRC7, y el registro que tiene elegido.
+    fm: List[Opll],
+    fm_dir: U32,
     /// Hasta dónde ha sonado, y lo sumado de cada voz en este instante.
     t: U64,
     desde: U64,
@@ -101,13 +107,15 @@ pub fn nueva(chips: U32, reloj: F64, salida: U32) -> Nes effects { alloc } {
         for _i in 0..64 { tabla.push(0); }
         fds.push(Discos { onda: onda, tabla: tabla, r: [128, 0, 0, 128, 128, 0, 0, 128, 0, 0, 232, 0, 0, 0, 0, 0], fase: 0, fase_mod: 0, va_mod: 0, sitio: 0, vol: 0, gana: 0, reloj_vol: 0, reloj_gana: 0 });
     }
+    let mut fm: List[Opll] = [];
+    if chips & 2 != 0 { fm.push(opll.de_konami(salida)); }
     let paso = reloj / salida.to_f64();
     Nes {
         cuadros: cuadros, tri: [0, 0, 0, 0], tri_largo: 0, tri_lineal: 0, tri_recarga: false, tri_falta: 1, tri_paso: 0,
         rui: [48, 0, 0, 0], rui_largo: 0, rui_baja: 0, rui_reloj: 0, rui_empieza: false, rui_falta: 4, azar: 1,
         dmc: [0, 0, 0, 0], dmc_dir: 49152, dmc_quedan: 0, dmc_byte: 0, dmc_bits: 0, dmc_falta: 428, dmc_nivel: 0, dmc_suena: false, abiertos: 15,
         golpe: 7457, golpe_va: 0, cinco: false, chips: chips, vrc: vrc, vrc_e: [extra(), extra(), extra()], mmc: [0, 0, 0, 0],
-        nam: nam, nam_dir: 0, nam_sube: false, nam_falta: 15, nam_va: 0, nam_sale: nam_sale, sun: sun, sun_dir: 0, sun_e: [extra(), extra(), extra()], fds: fds,
+        nam: nam, nam_dir: 0, nam_sube: false, nam_falta: 15, nam_va: 0, nam_sale: nam_sale, sun: sun, sun_dir: 0, sun_e: [extra(), extra(), extra()], fds: fds, fm: fm, fm_dir: 0,
         t: 0, desde: 0, corte: paso, paso: paso, suma: suma, sale: sale, n: 0, ve: ve, media: 0.0, sordo: false,
     }
 }
@@ -115,7 +123,7 @@ pub fn nueva(chips: U32, reloj: F64, salida: U32) -> Nes effects { alloc } {
 /// Cuántas voces tiene, contando las de los chips de más.
 pub fn voces(s: ref Nes) -> U64 {
     let c = s.chips;
-    5 + (if c & 1 != 0 { 3 } else { 0 }) + (if c & 8 != 0 { 3 } else { 0 }) + (if c & 16 != 0 { 8 } else { 0 }) + (if c & 32 != 0 { 3 } else { 0 }) + (if c & 4 != 0 { 1 } else { 0 })
+    5 + (if c & 1 != 0 { 3 } else { 0 }) + (if c & 8 != 0 { 3 } else { 0 }) + (if c & 16 != 0 { 8 } else { 0 }) + (if c & 32 != 0 { 3 } else { 0 }) + (if c & 4 != 0 { 1 } else { 0 }) + (if c & 2 != 0 { 6 } else { 0 })
 }
 
 fn largo(v: U32) -> U32 {
@@ -144,7 +152,7 @@ pub fn suya(s: ref Nes, a: U32) -> Bool {
     let c = s.chips;
     if c == 0 { return false; }
     c & 4 != 0 and a >= 16448 and a <= 16530 or c & 8 != 0 and a >= 20480 and a <= 20501 or c & 1 != 0 and a >= 36864 and a < 49152 and a & 4095 < 4
-        or c & 16 != 0 and (a >= 18432 and a < 20480 or a >= 63488) or c & 32 != 0 and a >= 49152
+        or c & 16 != 0 and (a >= 18432 and a < 20480 or a >= 63488) or c & 32 != 0 and a >= 49152 or c & 2 != 0 and (a == 36880 or a == 36912)
 }
 
 /// Escribe en un chip en el ciclo `t`. `ram` es la memoria de la consola, de donde salen las muestras.
@@ -188,6 +196,14 @@ pub fn pon(s: mut Nes, ram: ref List[U8], a: U32, v: U32, t: U64) {
         if a < 20488 { let k: U64 = 2 + (a - 20480) / 4; let ab = s.mmc[0]; let j: U32 = k - 2; if a & 3 != 1 { pon_cuadrada(mut s.cuadros[k], a & 3, v, (ab >> j) & 1 == 1); } }
         if a == 20497 and v > 0 { s.mmc[1] = v; }
         if a == 20501 { s.mmc[0] = v & 3; for k in 0..2 { let j: U32 = k; if (v >> j) & 1 == 0 { s.cuadros[k + 2].largo = 0; } } }
+        return ();
+    }
+    if s.fm.len() > 0 and (a == 36880 or a == 36912) {
+        if a == 36880 { s.fm_dir = v & 63; return (); }
+        let r = s.fm_dir;
+        let b: U8 = v & 255;
+        // Tiene seis voces y ningún tambor: lo demás no llega a nada.
+        if r < 8 or r > 15 and r & 15 < 6 { opll.escribe(mut s.fm[0], r, b); }
         return ();
     }
     if s.chips & 1 != 0 and a < 49152 { s.vrc[((a >> 12) - 9) * 4 + (a & 3)] = v; return (); }
@@ -532,7 +548,11 @@ fn instante(s: mut Nes) {
         if s.chips & 8 != 0 { for i in 8..11 { s.ve[k] = v[i] / (if i == 10 { 255.0 } else { 15.0 }) - 0.4; k += 1; } }
         if s.chips & 16 != 0 { for i in 11..19 { s.ve[k] = v[i] / 60.0; k += 1; } }
         if s.chips & 32 != 0 { for i in 19..22 { s.ve[k] = v[i] - 0.4; k += 1; } }
-        if s.chips & 4 != 0 { s.ve[k] = v[22] / 1300.0 - 0.5; }
+        if s.chips & 4 != 0 { s.ve[k] = v[22] / 1300.0 - 0.5; k += 1; }
+        if s.fm.len() > 0 {
+            y += opl.da(mut s.fm[0].chip) * 0.000028;
+            for i in 0..6 { if k < s.ve.len() { s.ve[k] = s.fm[0].chip.ve[i]; k += 1; } }
+        }
     }
     s.media += (y - s.media) * 0.0012;
     if s.n < s.sale.len() { s.sale[s.n] = y - s.media; s.n += 1; }
@@ -545,6 +565,7 @@ pub fn huella(s: ref Nes, i: U64, basta: Bool) -> U64 requires i < 20 "veinte si
     if i < 4 { let p: U64 = s.cuadros[i].periodo; let r: U64 = s.cuadros[i].r[0]; return if basta { p } else { p | r << 16 }; }
     if i == 4 { let p: U64 = s.tri[2] | (s.tri[3] & 7) << 8; let r: U64 = s.tri[0]; return if basta { p } else { p | r << 16 }; }
     if i == 5 { let p: U64 = if basta { 0 } else { s.rui[2] | s.rui[0] << 8 | s.dmc[2] << 16 }; return p; }
+    if i > 5 and i < 12 { for f in s.fm { let j = i - 6; let p: U64 = f.bajo[j] | f.alto[j] << 8; let r: U64 = f.que[j]; return if basta { p } else { p | r << 16 }; } }
     if i < 9 { let k = (i - 6) * 4; let p: U64 = s.vrc[k + 1] | (s.vrc[k + 2] & 15) << 8; let r: U64 = s.vrc[k]; return if basta { p } else { p | r << 16 }; }
     if i < 17 { let b = 64 + (i - 9) * 8; let p: U64 = s.nam[b] | s.nam[b + 2] << 8 | (s.nam[b + 4] & 3) << 16; let r: U64 = s.nam[b + 7] & 15; return if basta { p >> 6 } else { p | r << 20 }; }
     let k = (i - 17) * 2;
@@ -593,6 +614,7 @@ pub fn escucha(s: ref Nes, i: U64, reloj: F64) -> Oida {
         }
         k -= 3;
     }
-    for f in s.fds { if k == 0 { let p = f.r[2] | ((f.r[3] & 15) << 8); return Oida { hz: reloj * p.to_f64() / 4194304.0, vol: f.vol * 2, timbre: 11, golpe: 0 }; } }
+    for f in s.fds { if k == 0 { let p = f.r[2] | ((f.r[3] & 15) << 8); return Oida { hz: reloj * p.to_f64() / 4194304.0, vol: f.vol * 2, timbre: 11, golpe: 0 }; } k -= 1; }
+    for f in s.fm { if k < 6 { return opl.escucha(ref f.chip, k); } }
     oida.nada()
 }

@@ -1,0 +1,53 @@
+module pruebas.fami_nsf level 1
+
+use musica.famitracker
+use musica.nsf
+use maquinas.bus65
+use maquinas.nes
+use maquinas.nes.{Nes}
+
+// Compara, pulso a pulso, lo que un módulo de FamiTracker escribe en el chip con lo que escribe la misma canción exportada a NSF.
+// Se le da una carpeta con a.ftm y a.nsf, y saca los registros de los dos para que los compare otro.
+
+fn linea(s: ref Nes) -> Text effects { alloc } {
+    let mut t = "";
+    for i in 0..2 { t = t + s.cuadros[i].periodo.to_text() + ":" + (s.cuadros[i].r[0] & 15).to_text() + ":" + (s.cuadros[i].r[0] >> 6).to_text() + " "; }
+    t = t + (s.tri[2] | (s.tri[3] & 7) << 8).to_text() + ":" + s.tri[0].to_text() + " ";
+    t = t + s.rui[2].to_text() + ":" + (s.rui[0] & 15).to_text() + " ";
+    t = t + s.dmc[0].to_text() + ":" + s.dmc[3].to_text() + ":" + s.dmc_quedan.to_text() + " ";
+    for i in 0..3 { t = t + (s.vrc[i * 4 + 1] | (s.vrc[i * 4 + 2] & 15) << 8).to_text() + ":" + s.vrc[i * 4].to_text() + " "; }
+    for i in 0..8 { let b = 120 - i * 8; t = t + (s.nam[b] | s.nam[b + 2] << 8 | (s.nam[b + 4] & 3) << 16).to_text() + ":" + (s.nam[b + 7] & 15).to_text() + ":" + (s.nam[b + 4] >> 2).to_text() + ":" + s.nam[b + 6].to_text() + " "; }
+    for f in s.fm { for i in 0..6 { t = t + (((f.alto[i] & 1) << 8 | f.bajo[i]) << (f.alto[i] >> 1 & 7)).to_text() + ":" + (15 - (f.que[i] & 15)).to_text() + ":" + (f.que[i] >> 4).to_text() + ":" + (f.alto[i] >> 4).to_text() + " "; } }
+    for f in s.fds { t = t + (f.r[2] | (f.r[3] & 15) << 8).to_text() + ":" + f.vol.to_text() + ":" + (f.r[6] | (f.r[7] & 15) << 8).to_text() + ":" + f.gana.to_text() + " "; }
+    t
+}
+
+fn main(c: Key[Console], disco: Key[FsRead]) -> Result[(), Text] effects { alloc, fs.read, console.print, console.read } {
+    let mut sigue = true;
+    while sigue {
+        let a = c.read_line().unwrap_or("");
+        let b = c.read_line().unwrap_or("");
+        if a.is_empty() { sigue = false; } else {
+            c.print("== " + a);
+            match disco.read_bytes(a.copy()) {
+                Err(_) => { c.print("MAL no se lee"); },
+                Ok(d) => {
+                    match famitracker.monta(ref d, 0, 48000) {
+                        None => { c.print("MAL no se abre"); },
+                        Some(m) => { let mut x = m; for _i in 0..2400 { famitracker.solo_un_pulso(mut x); c.print("F " + linea(ref x.chip)); } },
+                    }
+                },
+            }
+            match disco.read_bytes(b.copy()) {
+                Err(_) => { c.print("SIN NSF"); },
+                Ok(d) => {
+                    match nsf.monta(ref d, 0, 48000) {
+                        None => { c.print("NSF no se abre"); },
+                        Some(m) => { let mut x = m; x.bus.nes[0].sordo = true; for _i in 0..2400 { let p = x.proxima; while x.proxima == p { let t = x.cpu.t + 400; nsf.corre(mut x, t); } while not x.ocioso { let t = x.cpu.t + 100; nsf.corre(mut x, t); } bus65.avanza_nes(mut x.bus, x.cpu.t); c.print("N " + linea(ref x.bus.nes[0])); } },
+                    }
+                },
+            }
+        }
+    }
+    Ok(())
+}
