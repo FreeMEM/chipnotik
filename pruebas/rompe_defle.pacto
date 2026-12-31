@@ -1,0 +1,63 @@
+module pruebas.rompe_defle level 1
+
+use musica.deflemask
+
+// Estropea canciones de DefleMask de muchas maneras y comprueba que ninguna hace caer al reproductor: las corta, les cambia bytes al
+// azar y les pone números enormes, casi siempre después de descomprimirlas y a veces antes. Lee nombres de fichero (dentro de --root)
+// hasta una línea vacía.
+
+fn toca(s: List[U8], sale: mut List[F32]) -> Bool effects { alloc } {
+    let _f = deflemask.ficha(ref s);
+    let otra = s.copy();
+    match deflemask.monta(s, 8000) {
+        None => { return false; },
+        Some(m) => {
+            let mut x = m;
+            for _i in 0..4 { deflemask.rellena(mut x, mut sale, 2000); }
+            for i in 0..16 { let _a = deflemask.nivel(ref x, i); let _b = deflemask.escucha(ref x, i); }
+            for _i in 0..900 { deflemask.solo_un_pulso(mut x); }
+            for i in 0..16 { let _a = deflemask.nivel(ref x, i); let _b = deflemask.escucha(ref x, i); let _c = deflemask.sitio_ins(ref x, i); }
+            for i in 0..deflemask.filas(ref x) { let _c = deflemask.celda(ref x, 0, i, 0); }
+        },
+    }
+    match deflemask.monta(otra, 8000) { None => {}, Some(m) => { let mut x = m; let _d = deflemask.dura(mut x, 8000000, 8000.0); }, }
+    true
+}
+
+fn main(c: Key[Console], disco: Key[FsRead]) -> Result[(), Text] effects { alloc, fs.read, console.print, console.read } {
+    let mut sale: List[F32] = [];
+    for _i in 0..4000 { sale.push(0.0); }
+    let mut azar: U64 = 20261231;
+    let mut nombre = c.read_line().unwrap_or("");
+    while not nombre.is_empty() {
+        match disco.read_bytes(nombre) {
+            Err(_) => { c.print("no se lee " + nombre); },
+            Ok(d) => {
+                let suelto = deflemask.abre(ref d);
+                let mut abre = 0;
+                for vuelta in 0..60 {
+                    // Una de cada diez, el fichero tal como viene.
+                    let entero = vuelta % 10 == 9;
+                    let mut roto = if entero { d.copy() } else { suelto.copy() };
+                    if roto.len() < 64 { continue; }
+                    let cambios: U64 = if vuelta == 0 { 0 } else { 1 + vuelta * vuelta / 4 };
+                    let cabeza: U64 = if vuelta % 3 == 0 { 400 } else { if vuelta % 3 == 1 { 6000 } else { roto.len() } };
+                    for _i in 0..cambios {
+                        azar = ((azar & 2147483647) * 1103515245 + 12345) % 1152921504606846976;
+                        let donde = (azar >> 8) % (if roto.len() > cabeza { cabeza } else { roto.len() });
+                        // La marca y la versión se dejan, que sin ellas ni se mira.
+                        if donde < 17 { continue; }
+                        let que = azar >> 40 & 3;
+                        roto[donde] = if que == 0 { 255 } else { if que == 1 { 0 } else { if que == 2 { 128 } else { azar >> 20 & 255 } } };
+                    }
+                    if vuelta % 5 == 4 { let deja = (azar >> 9) % roto.len(); let mut corto: List[U8] = []; for i in 0..deja { let b = roto[i]; corto.push(b); } roto = corto; }
+                    let s = if entero { deflemask.abre(ref roto) } else { roto };
+                    if toca(s, mut sale) { abre += 1; }
+                }
+                c.print("aguanta " + abre.to_text() + " " + nombre);
+            },
+        }
+        nombre = c.read_line().unwrap_or("");
+    }
+    Ok(())
+}
