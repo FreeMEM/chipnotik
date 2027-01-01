@@ -1,0 +1,35 @@
+module pruebas.usf level 1
+
+use musica.fichero
+use musica.usf
+
+// Toca ocho segundos de cada USF de "lista", dice cuánta fuerza lleva cada uno y cómo va la consola por dentro.
+fn main(c: Key[Console], leer: Key[FsRead]) -> Result[(), Text] effects { console.print, alloc, fs.read } {
+    let lista = match leer.read_bytes("lista") { Ok(t) => t.utf8().unwrap_or(""), Err(e) => { return Err(e.to_text()); }, };
+    for ruta in lista.split("\n") {
+        if ruta == "" { continue; }
+        c.print("== " + ruta);
+        let d = match fichero.lee(ref leer, ref ruta) { Ok(b) => b, Err(e) => { c.print("no se lee: " + e.to_text()); continue; }, };
+        match usf.monta(ref d, 48000) {
+            None => c.print("   no arranca"),
+            Some(x) => {
+                let mut q = x;
+                c.print("   pc " + q.m.pc.to_text() + ", estado " + q.m.c0[12].to_text() + ", oye " + q.m.oye.to_text() + ", memoria " + (q.m.ram.len() / 262144).to_text() + " MB, reloj " + q.m.con_reloj.to_text());
+                let mut s: List[F32] = [];
+                for _i in 0..96000 { s.push(0.0); }
+                let mut t = "  ";
+                for _g in 0..8 {
+                    for i in 0..s.len() { s[i] = 0.0; }
+                    usf.rellena(mut q, mut s, 48000);
+                    let mut e = 0.0;
+                    for v in s { e += (v * v).to_f64(); }
+                    let n: I64 = (e / 96000.0).sqrt().to_i64();
+                    t = t + " " + n.to_text();
+                }
+                c.print(t);
+                c.print("   tareas " + q.m.tareas.to_text() + ", raras " + q.m.raras.to_text() + " (" + q.m.ultima.to_text() + "), pc " + q.m.pc.to_text() + ", vuelve " + q.m.c0[14].to_text() + ", causa " + q.m.c0[13].to_text() + ", estado " + q.m.c0[12].to_text() + ", divide " + q.m.ai_divide.to_text() + ", segundos " + (q.m.t / 46875000).to_text());
+            },
+        }
+    }
+    Ok(())
+}
