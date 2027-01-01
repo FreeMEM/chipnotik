@@ -2688,6 +2688,7 @@ pub fn canales(c: ref Cancion) -> U64 {
     if c.con_fami.len() > 0 { return c.con_fami[0].canales; }
     if c.con_defle.len() > 0 { return deflemask.canales(ref c.con_defle[0]); }
     if c.con_furnace.len() > 0 { return furnace.canales(ref c.con_furnace[0]); }
+    if c.con_kss.len() > 0 and c.con_kss[0].sega.len() > 0 { return if c.con_kss[0].pac.len() > 0 { 13 } else { 4 }; }
     if c.con_kss.len() > 0 { return if c.con_kss[0].pac.len() + c.con_kss[0].audio.len() > 0 { 12 } else { 8 }; }
     if c.con_ahx.len() > 0 { return c.con_ahx[0].voces.len(); }
     if c.con_juego.len() > 0 or c.con_fc.len() > 0 or c.con_bp.len() > 0 or c.con_puma.len() > 0 or c.con_jam.len() > 0 or c.con_sid2.len() > 0 or c.con_sonix.len() > 0 or c.con_sjs.len() > 0 or c.con_zound.len() > 0 or c.con_escultura.len() > 0 or c.con_verswyvelen.len() > 0 or c.con_shields.len() > 0 or c.con_fashion.len() > 0 or c.con_ems.len() > 0 or c.con_speedy.len() > 0 or c.con_gluemon.len() > 0 or c.con_dream.len() > 0 or c.con_robotham.len() > 0 or c.con_aprosys.len() > 0 or c.con_page.len() > 0 or c.con_digisonix.len() > 0 or c.con_enlight.len() > 0 or c.con_synthpack.len() > 0 or c.con_maximo.len() > 0 or c.con_lowe.len() > 0 or c.con_pap.len() > 0 or c.con_info.len() > 0 or c.con_quadra.len() > 0 or c.con_dss.len() > 0 { return 4; }
@@ -2880,6 +2881,11 @@ pub fn asoma(c: ref Cancion, sale: mut List[F32], donde: U64) effects { extern }
     for p in c.con_pt { for i in 0..3 { sale[donde + i] = p.ay.ve[i]; } }
     for g in c.con_ym { for i in 0..3 { sale[donde + i] = g.ay.ve[i]; } }
     for m in c.con_kss {
+        for s in m.sega {
+            for i in 0..4 { sale[donde + i] = s.ve[i]; }
+            if cuantos == 13 { for p in m.pac { for i in 0..9 { sale[donde + 4 + i] = p.chip.ve[i]; } } }
+            return ();
+        }
         for i in 0..3 { sale[donde + i] = m.ay.ve[i]; }
         if cuantos == 8 { for i in 0..5 { sale[donde + 3 + i] = m.scc.ve[i]; } }
         if cuantos == 12 {
@@ -3422,6 +3428,11 @@ pub fn escucha(c: ref Cancion, i: U64, salida: F64) -> Oida requires i < canales
     for p in c.con_midi { return midi.escucha(ref p, i); }
     for m in c.con_sap { return if i / 4 < m.bus.pokeys.len() { pokey.escucha(ref m.bus.pokeys[i / 4], i % 4, salida) } else { oida.nada() }; }
     for m in c.con_kss {
+        for s in m.sega {
+            if i < 4 { return sn76489.escucha(ref s, i, salida); }
+            for p in m.pac { if i < 13 { return opl.escucha(ref p.chip, i - 4); } }
+            return oida.nada();
+        }
         if i < 3 { return ay.escucha(ref m.ay, i, salida); }
         if canales(ref c) == 8 { return if i < 8 { scc.escucha(ref m.scc, i - 3, salida) } else { oida.nada() }; }
         for p in m.pac { let o = opl.escucha(ref p.chip, i - 3); if o.vol > 0 { return o; } }

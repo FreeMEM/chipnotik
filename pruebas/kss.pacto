@@ -1,0 +1,45 @@
+module pruebas.kss level 1
+
+use musica.fichero
+use musica.kss
+
+// De cada KSS de "lista": cuántas canciones lleva y, de las cuatro primeras, lo fuerte que suenan, los segundos en que suena algo y
+// una huella de sus primeros 20 segundos, para saber si un cambio las deja como estaban.
+fn main(c: Key[Console], leer: Key[FsRead]) -> Result[(), Text] effects { par, console.print, alloc, fs.read } {
+    let lista = match leer.read_bytes("lista") { Ok(t) => t.utf8().unwrap_or(""), Err(e) => { return Err(e.to_text()); }, };
+    for ruta in lista.split("\n") {
+        if ruta == "" { continue; }
+        match fichero.lee(ref leer, ref ruta) {
+            Err(e) => { c.print("no\t" + ruta + "\t" + e); },
+            Ok(d) => {
+                if not kss.es(ref d) { c.print("no\t" + ruta + "\tno la conoce"); continue; }
+                let valen = kss.canciones(ref d);
+                let mut dice = "si\t" + ruta + "\t" + valen.len().to_text();
+                for k in 0..valen.len() {
+                    if k >= 4 { break; }
+                    let mut m = kss.monta(ref d, valen[k], 44100);
+                    let mut huella: U64 = 1469598103934665603;
+                    let mut mayor: F32 = 0.0;
+                    let mut suenan: U64 = 0;
+                    for v in 0..20 {
+                        let _v = v;
+                        let mut s: List[F32] = [];
+                        for i in 0..88200 { let _i = i; s.push(0.0); }
+                        kss.rellena(mut m, mut s, 44100);
+                        let mut pico: F32 = 0.0;
+                        for x in s {
+                            let y: I64 = (x * 16.0).to_i64();
+                            huella = (huella ^ (y + 1000000000)) *% 1099511628211;
+                            if x > pico { pico = x; }
+                        }
+                        if pico > 200.0 { suenan += 1; }
+                        if pico > mayor { mayor = pico; }
+                    }
+                    dice = dice + "\t" + valen[k].to_text() + ":" + mayor.to_i64().to_text() + ":" + suenan.to_text() + ":" + huella.to_text();
+                }
+                c.print(dice);
+            },
+        }
+    }
+    Ok(())
+}

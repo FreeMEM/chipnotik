@@ -1,0 +1,63 @@
+module pruebas.rompe_kss level 1
+
+use musica.kss
+
+// Estropea los KSS de "lista" de muchas formas, y además hace programas al azar, y los toca un rato: ninguno debe parar el programa.
+fn otro(z: U64) -> U64 { (z *% 6364136223846793005) +% 1442695040888963407 }
+
+fn toca(d: ref List[U8], cual: U64) -> U64 effects { alloc } {
+    if not kss.es(ref d) { return 0; }
+    let mut m = kss.monta(ref d, cual, 48000);
+    let mut nada: List[F32] = [0.0, 0.0];
+    for _i in 0..150 { let _h = kss.sigue(mut m, mut nada); }
+    let mut t = kss.monta(ref d, cual, 48000);
+    let mut sale: List[F32] = [];
+    for _i in 0..1600 { sale.push(0.0); }
+    for _t in 0..60 { kss.rellena(mut t, mut sale, 800); let _g = kss.gruesas(ref t); }
+    1
+}
+
+fn main(c: Key[Console], leer: Key[FsRead]) -> Result[(), Text] effects { par, console.print, alloc, fs.read } {
+    let lista = match leer.read_bytes("lista") { Ok(t) => t.utf8().unwrap_or(""), Err(e) => { return Err(e.to_text()); }, };
+    let mut van: U64 = 0;
+    for ruta in lista.split("\n") {
+        if ruta == "" { continue; }
+        let d = match leer.read_bytes(ruta.copy()) { Ok(b) => b, Err(_) => { continue; }, };
+        if d.len() < 32 { continue; }
+        let mut bien: List[U64] = [];
+        for _i in 0..48 { bien.push(0); }
+        par for i in 0..48 with mut bien {
+            let cual: U64 = i;
+            let mut z: U64 = (cual + 7) *% 88172645463325252;
+            // Uno de cada cuatro, además, cortado.
+            let hasta: U64 = if i % 4 == 3 { 17 + (z >> 33) % (d.len() - 17) } else { d.len() };
+            let mut x: List[U8] = [];
+            for k in 0..hasta { x.push(d[k]); }
+            let cuantos: U64 = 1 << (i % 12);
+            for _k in 0..cuantos {
+                z = otro(z);
+                // Se tocan sobre todo la cabecera y el principio del programa.
+                let donde = 4 + (z >> 33) % (if i % 3 == 0 { 12 } else { x.len() - 4 });
+                z = otro(z);
+                x[donde] = (z >> 40) & 255;
+            }
+            bien[i] = toca(ref x, i);
+        }
+        for b in bien { van += b; }
+    }
+    let mut azar: List[U64] = [];
+    for _i in 0..512 { azar.push(0); }
+    par for i in 0..512 with mut azar {
+        let cual: U64 = i;
+        let mut z: U64 = (cual + 1) *% 88172645463325252;
+        let mut x: List[U8] = [75, 83, 67, 67];
+        for _k in 0..40000 { z = otro(z); x.push((z >> 40) & 255); }
+        // De Sega la mitad, y con el cartucho en trozos casi todos.
+        x[15] = if i % 2 == 0 { x[15] | 2 } else { x[15] & 253 };
+        x[14] = 0;
+        azar[i] = toca(ref x, i & 255);
+    }
+    for b in azar { van += b; }
+    c.print(van.to_text() + " tocados sin pararse");
+    Ok(())
+}

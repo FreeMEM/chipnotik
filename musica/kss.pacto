@@ -11,12 +11,15 @@ use maquinas.opll
 use maquinas.opll.{Opll}
 use maquinas.scc
 use maquinas.scc.{Scc}
+use maquinas.sn76489
+use maquinas.sn76489.{Sn}
 use maquinas.z80
 use maquinas.z80.{Cpu, Bus}
 use musica.resumen
 
 // Ficheros KSS: el programa de música original de un juego de MSX, que se ejecuta tal cual en un Z80 con el chip de
-// sonido del ordenador (PSG), el SCC de los cartuchos de Konami y las ampliaciones FM-PAC y MSX-AUDIO.
+// sonido del ordenador (PSG), el SCC de los cartuchos de Konami y las ampliaciones FM-PAC y MSX-AUDIO. Los hay también de Master
+// System y Game Gear, con el chip de Sega y, algunos, la ampliación FM japonesa.
 
 pub type Kss {
     cpu: Cpu,
@@ -27,6 +30,9 @@ pub type Kss {
     pac: List[Opll],
     audio: List[Opl],
     muestras: List[Adpcm],
+    /// El chip de las consolas de Sega. Si está, no suenan ni el PSG ni el SCC.
+    sega: List[Sn],
+    gear: Bool,
     elige: Array[U32, 2],
     /// El pulso en el que toca llamar otra vez a la música, y cada cuántos.
     proxima: U64,
@@ -47,12 +53,15 @@ pub type Kss {
     sordo: Bool,
 }
 
-/// ¿Es un KSS de MSX? Los de consola llevan otro chip y no se tocan aquí.
+/// ¿Es un KSS?
 pub fn es(d: ref List[U8]) -> Bool effects { alloc } {
     if d.len() < 17 { return false; }
     let marca = bytes.texto(ref d, 0, 4);
-    (marca == "KSCC" or marca == "KSSX") and d[15] & 2 == 0
+    marca == "KSCC" or marca == "KSSX"
 }
+
+/// ¿Es de Master System o de Game Gear?
+pub fn de_sega(d: ref List[U8]) -> Bool { d.len() > 15 and d[15] & 2 != 0 }
 
 /// Cuántas dice que trae. Los más viejos no lo dicen.
 fn dice(d: ref List[U8]) -> U64 {
@@ -207,12 +216,14 @@ pub fn monta(d: ref List[U8], cual: U64, salida: U32) -> Kss effects { alloc } {
     let mut audio: List[Opl] = [];
     let mut muestras: List[Adpcm] = [];
     if lleva & 1 != 0 { pac.push(opll.nuevo(salida)); }
-    if lleva & 8 != 0 { audio.push(opl.nuevo(salida)); muestras.push(adpcm.nuevo(salida)); b.estado = 14; }
+    let mut sega: List[Sn] = [];
+    if lleva & 2 != 0 { sega.push(sn76489.nuevo(3579545.0, salida, 9, 16)); }
+    if lleva & 10 == 8 { audio.push(opl.nuevo(salida)); muestras.push(adpcm.nuevo(salida)); b.estado = 14; }
     let europeo = bytes.u8(ref d, 15) & 64 != 0;
     let reloj = 3579545.0;
     let cuadro: U64 = if europeo { 71591 } else { 59659 };
     Kss {
-        cpu: c, bus: b, ay: ay.nuevo(reloj / 2.0, salida, true, 0), scc: scc.nuevo(reloj, salida), pac: pac, audio: audio, muestras: muestras, elige: [0, 0],
+        cpu: c, bus: b, ay: ay.nuevo(reloj / 2.0, salida, true, 0), scc: scc.nuevo(reloj, salida), pac: pac, audio: audio, muestras: muestras, sega: sega, gear: lleva & 6 == 6, elige: [0, 0],
         proxima: cuadro, cuadro: cuadro,
         toca: bytes.u16(ref d, 10), meta: 0.0, paso: reloj / salida.to_f64(), bancos: bancos, largo: largo, primero: bytes.u8(ref d, 12),
         cuantos: cuantos, debajo: debajo, puesto: [false, false], sordo: false,
@@ -242,17 +253,29 @@ fn cartucho(m: mut Kss, a: U32, v: U8) {
     }
     let ventana: U64 = if m.largo == 8192 and a >= 40960 { 1 } else { 0 };
     if not m.puesto[ventana] { m.bus.ram[a] = v; }
+    if m.sega.len() > 0 { return (); }
     if a >= 38912 and a < 39072 { scc.escribe(mut m.scc, a - 38912, v); }
     if a >= 47104 and a < 47296 { scc.escribe_i(mut m.scc, a - 47104, v); }
 }
 
 fn chips(m: mut Kss, sale: mut List[F32], desde: U64, n: U64) requires sale.len() >= (desde + n) * 2 "dos números por instante" {
     if m.sordo { return (); }
-    ay.suena(mut m.ay, mut sale, desde, n, 9000.0);
-    scc.suena(mut m.scc, mut sale, desde, n, 5600.0);
+    if m.sega.len() > 0 { sn76489.suena(mut m.sega[0], mut sale, desde, n, 9000.0); } else {
+        ay.suena(mut m.ay, mut sale, desde, n, 9000.0);
+        scc.suena(mut m.scc, mut sale, desde, n, 5600.0);
+    }
     if m.pac.len() > 0 { opl.mezcla(mut m.pac[0].chip, mut sale, desde, n, 0.7); }
     if m.audio.len() > 0 { opl.mezcla(mut m.audio[0], mut sale, desde, n, 0.7); }
     if m.muestras.len() > 0 { adpcm.mezcla(mut m.muestras[0], mut sale, desde, n, 5718.0); }
+}
+
+/// Lo que se escribe en un puerto de una consola de Sega: el chip, el reparto de la Game Gear, la ampliación FM o un trozo de cartucho.
+fn de_consola(m: mut Kss, p: U32, v: U8) requires m.sega.len() > 0 "es de consola" {
+    if p >= 64 and p < 128 { sn76489.escribe(mut m.sega[0], v); }
+    if p == 6 and m.gear { sn76489.reparte(mut m.sega[0], v); }
+    if p == 240 { m.elige[0] = v; }
+    if p == 241 and m.pac.len() > 0 { opll.escribe(mut m.pac[0], m.elige[0], v); }
+    if p == 254 and m.largo == 16384 { cambia(mut m, 0, v); }
 }
 
 /// Suma `n` instantes de sonido a `sale`, estéreo.
@@ -290,6 +313,11 @@ pub fn rellena(m: mut Kss, sale: mut List[F32], n: U64) requires sale.len() >= n
                 m.bus.hay = false;
                 let p = m.bus.puerto & 255;
                 let v = m.bus.valor;
+                if m.sega.len() > 0 {
+                    if i > hecho { chips(mut m, mut sale, hecho, i - hecho); hecho = i; }
+                    de_consola(mut m, p, v);
+                    continue;
+                }
                 if p == 160 { m.bus.elegido = v & 15; }
                 if p == 161 {
                     if i > hecho { chips(mut m, mut sale, hecho, i - hecho); hecho = i; }
@@ -327,6 +355,11 @@ pub fn sigue(m: mut Kss, nada: mut List[F32]) -> U64 requires nada.len() >= 2 "u
     for i in 0..5 { let v: U64 = m.scc.periodo[i] << 4 | m.scc.volumen[i]; h = resumen.suma(h, v); }
     let quienes: U64 = m.scc.suenan;
     h = resumen.suma(h, quienes);
+    for s in m.sega {
+        for i in 0..3 { let v: U64 = s.tono[i] | s.calla[i] << 12; h = resumen.suma(h, v); }
+        let v: U64 = s.ruido | s.calla[3] << 4;
+        h = resumen.suma(h, v);
+    }
     for p in m.pac { for i in 0..9 { let v: U64 = p.bajo[i] | p.alto[i] << 8 | p.que[i] << 16; h = resumen.suma(h, v); } }
     for o in m.audio { for i in 0..9 { let v: U64 = o.bajo[i] | o.alto[i] << 8; h = resumen.suma(h, v); } }
     h
@@ -344,6 +377,7 @@ pub fn gruesas(m: ref Kss) -> U64 {
         h = resumen.suma(h, resumen.gruesa(alto << 8 | bajo));
     }
     for i in 0..5 { h = resumen.suma(h, resumen.gruesa(m.scc.periodo[i])); }
+    for s in m.sega { for i in 0..3 { let v: U64 = s.tono[i]; h = resumen.suma(h, resumen.gruesa(v)); } }
     for p in m.pac { for i in 0..9 { let v: U64 = ((p.alto[i] & 1) << 8 | p.bajo[i]) << (p.alto[i] >> 1 & 7); h = resumen.suma(h, resumen.gruesa(v)); } }
     for o in m.audio { for i in 0..9 { let v: U64 = ((o.alto[i] & 3) << 8 | o.bajo[i]) << (o.alto[i] >> 2 & 7); h = resumen.suma(h, resumen.gruesa(v)); } }
     h
