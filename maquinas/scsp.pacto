@@ -1,6 +1,7 @@
 module maquinas.scsp level 1
 
 use comun.mates
+use maquinas.aica
 use maquinas.efectos
 use maquinas.efectos.{Efectos}
 use maquinas.oida
@@ -8,13 +9,17 @@ use maquinas.oida.{Oida}
 
 // El SCSP, el chip de sonido de la Sega Saturn y de sus recreativas: treinta y dos voces que tocan muestras o se modulan unas a otras,
 // cada una con su envolvente y su temblor, y un procesador de efectos con programa propio. Todo sale de la memoria que comparte con su 68000.
+//
+// Por dentro va como `aica.pacto`, que explica por qué: la posición de una voz en dos números de 32 bits, las calladas sin mirar y las cuentas que
+// no se pueden pasar de largo, sin comprobarlo. `pruebas/sega_huella.pacto` mira que siga sonando igual.
 
-/// Una voz. La posición y el paso llevan 18 bits detrás de la coma.
+/// Una voz. El paso lleva 18 bits detrás de la coma, y la posición los lleva aparte.
 pub type Voz {
     /// Sus doce registros, tal como se escribieron.
     r: Array[U32, 12],
-    va: I64,
-    paso: I64,
+    sitio: I32,
+    coma: I32,
+    paso: I32,
     atras: Bool,
     /// 0 sube, 1 baja deprisa, 2 baja despacio, 3 se apaga y 4 está callada. 5 es que se le ha acabado la muestra sin que la suelten: no
     /// vuelve a empezar hasta entonces.
@@ -38,6 +43,8 @@ pub type Voz {
 /// El chip entero.
 pub type Scsp {
     v: List[Voz],
+    /// Una marca por cada voz que puede estar sonando, o que ha dejado algo en la pila: las demás ni se miran.
+    vivas: U32,
     /// Todo lo que se puede escribir, de dos en dos bytes.
     reg: List[U32],
     /// Lo último que ha dado cada voz, dos vueltas: de aquí cogen las que se modulan.
@@ -49,10 +56,12 @@ pub type Scsp {
     nivel: U32,
     azar: U32,
     /// Cuánto queda del sonido según lo que falte, de 0 a 1023.
-    baja: List[I32],
+    baja: Array[I32, 1024],
     /// El procesador de efectos, y si hay que volver a mirar su programa.
     fx: Efectos,
     cambiado: Bool,
+    /// Lo fuerte que sale todo junto.
+    fuerza: F32,
     /// Lo que da cada voz, para dibujarla.
     ve: List[F32],
     /// Deja pasar el tiempo sin hacer el sonido.
@@ -64,7 +73,7 @@ pub fn por_segundo() -> F64 { 44100.0 }
 
 fn voz() -> Voz {
     Voz {
-        r: Array.fill(0), va: 0, paso: 262144, atras: false, fase: 4, falta: 1023, resto: 0, ritmo: Array.fill(0), lfo: 0, lfo_va: 0, lfo_cada: 1, izq: 0.0, der: 0.0,
+        r: Array.fill(0), sitio: 0, coma: 0, paso: 262144, atras: false, fase: 4, falta: 1023, resto: 0, ritmo: Array.fill(0), lfo: 0, lfo_va: 0, lfo_cada: 1, izq: 0.0, der: 0.0,
         efecto_izq: 0.0, efecto_der: 0.0, golpes: 1099511627776,
     }
 }
@@ -76,11 +85,11 @@ pub fn nuevo() -> Scsp effects { alloc } {
     for _i in 0..32 { v.push(voz()); ve.push(0.0); }
     let mut reg: List[U32] = [];
     for _i in 0..2048 { reg.push(0); }
-    let mut baja: List[I32] = [];
-    for i in 0..1024 { let x = mates.dos_a(0.0 - i.to_f64() / 64.0) * 32768.0; baja.push((x + 0.5).to_i64()); }
+    let mut baja: Array[I32, 1024] = Array.fill(0);
+    for i in 0..1024 { let x = mates.dos_a(0.0 - i.to_f64() / 64.0) * 32768.0; baja[i] = (x + 0.5).to_i64(); }
     Scsp {
-        v: v, reg: reg, pila: Array.fill(0), turno: 0, reloj: Array.fill(0), cuenta: 0, nivel: 0, azar: 1, baja: baja, fx: efectos.nuevo(true),
-        cambiado: false, ve: ve, sordo: false,
+        v: v, vivas: 0, reg: reg, pila: Array.fill(0), turno: 0, reloj: Array.fill(0), cuenta: 0, nivel: 0, azar: 1, baja: baja, fx: efectos.nuevo(true),
+        cambiado: false, fuerza: 0.0, ve: ve, sordo: false,
     }
 }
 
@@ -115,7 +124,7 @@ fn deprisa(v: ref Voz, cual: U32) -> U32 {
 /// Vuelve a sacar los números de una voz de sus registros.
 fn prepara(v: mut Voz, cual: U64) {
     if cual == 8 {
-        let nota: I64 = 1024 + (v.r[8] & 1023);
+        let nota: I32 = 1024 + (v.r[8] & 1023);
         v.paso = nota << (((v.r[8] >> 11) & 15) ^ 8);
     }
     if cual == 4 or cual == 5 or cual == 8 {
@@ -145,7 +154,9 @@ fn toca(s: mut Scsp) {
     for k in 0..32 {
         let pide = s.v[k].r[0] & 2048 != 0;
         if pide and (s.v[k].fase == 3 or s.v[k].fase == 4) {
-            s.v[k].va = 0;
+            s.vivas = s.vivas | 1 << (k & 31);
+            s.v[k].sitio = 0;
+            s.v[k].coma = 0;
             s.v[k].atras = false;
             s.v[k].fase = 0;
             s.v[k].resto = 0;
@@ -204,7 +215,7 @@ pub fn lee(s: ref Scsp, dir: U64) -> U32 {
     if q == 516 {
         // Cómo va la voz por la que se pregunta.
         let k: U64 = s.reg[516] >> 11 & 31;
-        let sitio: U32 = s.v[k].va >> 30 & 15;
+        let sitio: U32 = s.v[k].sitio >> 12 & 15;
         let f = if s.v[k].fase > 3 { 3 } else { s.v[k].fase };
         let falta: U32 = s.v[k].falta >> 5;
         return sitio << 7 | f << 5 | falta & 31;
@@ -241,7 +252,12 @@ pub fn pon(s: mut Scsp, dir: U64, v: U32) -> Bool {
     if q == 527 or q >= 530 and q < 533 { avisa(mut s); }
     if q == 513 { efectos.anillo(mut s.fx, v >> 7 & 3, (v & 127) * 4096); }
     if q == 523 { return v & 4096 != 0; }
-    if q >= 768 and q < 832 { s.pila[q - 768] = corto(v); }
+    if q >= 768 and q < 832 { s.pila[q - 768] = corto(v); s.vivas = s.vivas | 1 << (q & 31); }
+    if q == 512 {
+        let total = v & 15;
+        s.fuerza = if total == 0 { 0.0 } else { 1.0 / (1 << ((15 - total) >> 1)).to_f32() };
+        if total & 1 == 0 { s.fuerza = s.fuerza * 0.70794576; }
+    }
     if q >= 896 and q < 1536 { s.cambiado = true; }
     if q >= 1536 and q < 1792 {
         let i = (q - 1536) / 2;
@@ -262,31 +278,31 @@ pub fn hace_copia(s: mut Scsp, ram: mut List[U8]) { copia(mut s, mut ram); }
 /// Un número de 16 bits con signo.
 fn corto(x: U32) -> I32 { let y: I32 = x & 65535; if y > 32767 { y - 65536 } else { y } }
 
-/// La envolvente da un paso.
+/// La envolvente da `veces` pasos.
 fn envuelve(v: mut Voz, veces: U32) {
-    if v.fase > 3 { return (); }
     if v.fase == 0 and v.falta == 0 {
         // Puede esperar a llegar a la parte que se repite.
-        if v.r[5] & 16384 == 0 or v.va >> 18 >= v.r[2] { v.fase = 1; }
+        if v.r[5] & 16384 == 0 or v.sitio >= v.r[2] { v.fase = 1; }
     }
     if v.fase == 1 {
         let hasta: I32 = (v.r[5] >> 5) & 31;
         if v.falta >> 5 >= hasta { v.fase = 2; }
     }
-    let r = v.ritmo[v.fase];
+    let f = v.fase;
+    if f > 3 { return (); }
+    let r = v.ritmo[f];
     if r < 2 { return (); }
-    v.resto += (4 + (r & 3)) * veces << (r >> 2);
-    let n: I32 = v.resto >> 15;
-    v.resto = v.resto & 32767;
+    let n = aica.avance(mut v.resto, r, veces);
     if n == 0 { return (); }
-    if v.fase == 0 {
-        // Sube deprisa al principio y cada vez más despacio.
-        v.falta = if r >= 62 { 0 } else { v.falta - ((v.falta * n) >> 4) - 1 };
-        if v.falta < 0 { v.falta = 0; }
+    let falta = v.falta;
+    if f == 0 {
+        let x = if r >= 62 { 0 } else { falta -% ((falta *% n) >> 4) -% 1 };
+        v.falta = if x < 0 { 0 } else { x };
         return ();
     }
-    v.falta += n;
-    if v.falta >= 1023 { v.falta = 1023; if v.fase == 3 { v.fase = 4; } }
+    if falta +% n < 1023 { v.falta = falta +% n; return (); }
+    v.falta = 1023;
+    if f == 3 { v.fase = 4; }
 }
 
 /// Lo que vale ahora el temblor, de 0 a 255, con la forma que diga.
@@ -297,94 +313,116 @@ fn temblor(v: ref Voz, forma: U32, azar: U32) -> U32 {
     azar & 255
 }
 
+/// Pone la posición en `desde` menos `e` muestras y `f` partes de otra.
+fn atras_desde(v: mut Voz, desde: I32, e: I32, f: I32) {
+    v.sitio = if f == 0 { desde -% e } else { desde -% e -% 1 };
+    v.coma = (262144 -% f) & 262143;
+}
+
+/// Lo que sobra al dar vueltas de `n`. Casi siempre es `x`, y así no hay que dividir.
+fn sobra(x: I32, n: I32) -> I32 requires n > 0 "una vuelta mide algo" { if x < n { x } else { x % n } }
+
 /// Avanza la posición y da la vuelta donde toque.
-fn avanza(v: mut Voz, paso: I64) {
-    let modo = (v.r[0] >> 5) & 3;
-    let vuelve: I64 = v.r[2];
-    let fin: I64 = v.r[3];
-    let a = vuelve << 18;
-    let z = fin << 18;
-    let largo = z - a;
-    if v.atras { v.va -= paso; } else { v.va += paso; }
+fn avanza(v: mut Voz, paso: I32) {
+    let r0 = v.r[0];
+    let coma = if v.atras { v.coma -% paso } else { v.coma +% paso };
+    let sitio = v.sitio +% (coma >> 18);
+    let f = coma & 262143;
+    v.coma = f;
+    v.sitio = sitio;
+    let fin: I32 = v.r[3] & 65535;
+    let modo = r0 >> 5 & 3;
     if modo == 0 {
-        if v.va >= z { v.fase = 5; v.falta = 1023; }
+        if sitio >= fin { v.fase = 5; v.falta = 1023; }
         return ();
     }
-    if largo <= 0 { if v.va >= a { v.va = a; } return (); }
-    if modo == 1 { if v.va >= z { v.va = a + (v.va - a) % largo; } return (); }
-    if modo == 2 {
-        if not v.atras { if v.va >= a { v.atras = true; v.va = z - (v.va - a) % largo; } } else { if v.va < a { v.va = z - (a - v.va) % largo; } }
+    let vuelve: I32 = v.r[2] & 65535;
+    // Lo normal: ni ha llegado al final ni va hacia atrás.
+    if modo & 1 == 1 and sitio < fin and not v.atras and vuelve < fin { return (); }
+    let largo = fin -% vuelve;
+    if largo <= 0 { if sitio >= vuelve { v.sitio = vuelve; v.coma = 0; } return (); }
+    if modo == 1 { if sitio >= fin { v.sitio = vuelve +% sobra(sitio -% vuelve, largo); } return (); }
+    if not v.atras {
+        // Una da la vuelta en cuanto llega al principio, y la otra al llegar al final.
+        let desde = if modo == 2 { vuelve } else { fin };
+        if sitio >= desde { v.atras = true; atras_desde(mut v, fin, sobra(sitio -% desde, largo), f); }
         return ();
     }
-    if not v.atras { if v.va >= z { v.atras = true; v.va = z - (v.va - z) % largo; } } else { if v.va < a { v.atras = false; v.va = a + (a - v.va) % largo; } }
+    if sitio >= vuelve { return (); }
+    // Lo que se ha pasado del principio, en muestras y partes de otra.
+    let pasa = sobra(if f == 0 { vuelve -% sitio } else { vuelve -% sitio -% 1 }, largo);
+    let parte = (262144 -% f) & 262143;
+    if modo == 2 { atras_desde(mut v, fin, pasa, parte); } else { v.atras = false; v.sitio = vuelve +% pasa; v.coma = parte; }
 }
 
 /// Una muestra de la memoria. `i` cuenta desde el principio de la voz.
-fn coge(v: ref Voz, ram: ref List[U8], i: I64) -> I32 {
-    let base: I64 = (v.r[0] & 15) << 16 | v.r[1];
-    if v.r[0] & 16 != 0 {
-        let q: U64 = (base + i) & 524287;
+fn coge(r0: U32, r1: U32, ram: ref List[U8], i: I32) -> I32 {
+    let base: I32 = (r0 & 15) << 16 | r1 & 65535;
+    if r0 & 16 != 0 {
+        let q: U64 = (base +% i) & 524287;
         let x: U32 = if q < ram.len() { ram[q] } else { 0 };
         return corto(x << 8);
     }
-    let q: U64 = (base + i * 2) & 524286;
+    let q: U64 = (base +% i *% 2) & 524286;
     if q + 1 >= ram.len() { return 0; }
     let alto: U32 = ram[q];
     let bajo: U32 = ram[q + 1];
     corto(alto << 8 | bajo)
 }
 
-/// La voz `k` da una muestra.
-fn suena(s: mut Scsp, ram: ref List[U8], k: U64) -> I32 requires k < 32 "hay 32 voces" {
-    if s.v[k].fase > 3 { return 0; }
-    let r9 = s.v[k].r[9];
-    let mut paso = s.v[k].paso;
-    let mut falta = s.v[k].falta;
+/// Una voz da una muestra. `pila` es lo último que han dado todas, y `turno`, por dónde va.
+fn suena(v: mut Voz, ram: ref List[U8], baja: ref Array[I32, 1024], pila: ref Array[I32, 64], turno: U32, azar: U32) -> I32 {
+    let r0 = v.r[0];
+    let r9 = v.r[9];
+    let mut paso = v.paso;
+    let mut falta = v.falta;
     if r9 & 231 != 0 {
         // El temblor: en el tono y en el volumen.
-        s.v[k].lfo_va += 1;
-        if s.v[k].lfo_va >= s.v[k].lfo_cada { s.v[k].lfo_va = 0; s.v[k].lfo = (s.v[k].lfo + 1) & 255; }
-        if r9 & 32768 != 0 { s.v[k].lfo = 0; }
+        v.lfo_va += 1;
+        if v.lfo_va >= v.lfo_cada { v.lfo_va = 0; v.lfo = (v.lfo + 1) & 255; }
+        if r9 & 32768 != 0 { v.lfo = 0; }
         let hondo = (r9 >> 5) & 7;
         if hondo > 0 {
             // En el tono va y viene: la forma empieza en medio.
-            let x: I64 = temblor(ref s.v[k], (r9 >> 8) & 3, s.azar);
+            let x: I64 = temblor(ref v, (r9 >> 8) & 3, azar);
             let forma = (r9 >> 8) & 3;
             let y = if forma == 0 { (x ^ 128) - 128 } else { if forma == 1 { 127 - x } else { x - 128 } };
-            paso += (paso * y << hondo) >> 16;
+            let p: I64 = paso;
+            paso = p + ((p * y << hondo) >> 16);
         }
-        if r9 & 7 != 0 { let x: I32 = temblor(ref s.v[k], (r9 >> 3) & 3, s.azar); falta += x >> (7 - (r9 & 7)); }
+        if r9 & 7 != 0 { let x: I32 = temblor(ref v, (r9 >> 3) & 3, azar); falta = falta +% (x >> (7 - (r9 & 7))); }
     }
-    let mut sitio = s.v[k].va;
-    let r7 = s.v[k].r[7];
-    let honda = r7 >> 12;
+    let mut sitio = v.sitio;
+    let mut coma = v.coma;
+    let r7 = v.r[7];
+    let honda = r7 >> 12 & 15;
     if honda > 4 {
-        // La mueven otras dos voces, de lo último que han dado.
-        let x = s.pila[(s.turno + (r7 >> 6 & 63)) & 63] + s.pila[(s.turno + (r7 & 63)) & 63];
-        let y: I64 = x;
-        sitio += (y << 18) >> (17 - honda);
+        // La mueven otras dos voces, de lo último que han dado: las muestras enteras por un lado y la parte de otra por el suyo.
+        let y = pila[(turno +% (r7 >> 6 & 63)) & 63] +% pila[(turno +% (r7 & 63)) & 63];
+        coma = coma +% ((y << (honda + 1)) & 262143);
+        sitio = sitio +% (y >> (17 - honda)) +% (coma >> 18);
     }
-    let fuente = (s.v[k].r[0] >> 7) & 3;
+    let fuente = (r0 >> 7) & 3;
     let mut x: I32 = 0;
     if fuente == 0 {
-        let i = sitio >> 18;
-        let parte: I32 = (sitio >> 10) & 255;
-        let a = coge(ref s.v[k], ref ram, i);
-        x = if parte == 0 { a } else { a + (((coge(ref s.v[k], ref ram, i + 1) - a) * parte) >> 8) };
+        let parte: I32 = (coma >> 10) & 255;
+        let r1 = v.r[1];
+        let a = coge(r0, r1, ref ram, sitio);
+        x = if parte == 0 { a } else { a +% (((coge(r0, r1, ref ram, sitio +% 1) -% a) *% parte) >> 8) };
     }
-    if fuente == 1 { x = corto(s.azar << 8); }
+    if fuente == 1 { x = corto(azar << 8); }
     // Darle la vuelta a los bits, el del signo aparte.
-    let vuelta = (s.v[k].r[0] >> 9) & 3;
+    let vuelta = (r0 >> 9) & 3;
     if vuelta != 0 { x = corto((x & 65535) ^ (if vuelta & 1 != 0 { 32767 } else { 0 }) ^ (if vuelta & 2 != 0 { 32768 } else { 0 })); }
-    if s.v[k].r[6] & 256 == 0 {
-        if s.v[k].fase == 0 and s.v[k].r[4] & 32 != 0 { falta -= s.v[k].falta; }
-        let menos: I32 = (s.v[k].r[6] & 255) * 4;
-        falta += menos;
-        let i: U64 = if falta > 1023 { 1023 } else { falta };
-        x = if i >= 1023 { 0 } else { (x * s.baja[i]) >> 15 };
+    let r6 = v.r[6];
+    if r6 & 256 == 0 {
+        if v.fase == 0 and v.r[4] & 32 != 0 { falta = falta -% v.falta; }
+        let menos: I32 = (r6 & 255) * 4;
+        falta = falta +% menos;
+        x = if falta >= 1023 { 0 } else { (x *% baja[falta & 1023]) >> 15 };
     }
-    envuelve(mut s.v[k], 1);
-    avanza(mut s.v[k], paso);
+    envuelve(mut v, 1);
+    avanza(mut v, paso);
     x
 }
 
@@ -410,41 +448,60 @@ pub fn da(s: mut Scsp, ram: mut List[U8]) -> Array[F32, 2] {
     if s.sordo {
         // Sin sonido, las voces solo avanzan, de ocho en ocho muestras.
         if s.cuenta & 7 == 0 {
-            for k in 0..32 { if s.v[k].fase < 4 { envuelve(mut s.v[k], 8); let p = s.v[k].paso * 8; avanza(mut s.v[k], p); } }
+            for k in 0..32 { if s.v[k].fase < 4 { envuelve(mut s.v[k], 8); let p = s.v[k].paso *% 8; avanza(mut s.v[k], p); } }
         }
         let nada: Array[F32, 2] = [0.0, 0.0];
         return nada;
     }
     let mut izq: F32 = 0.0;
     let mut der: F32 = 0.0;
-    for k in 0..32 {
-        s.azar = s.azar >> 1 | ((s.azar >> 5 ^ s.azar) & 1) << 16;
-        let x = suena(mut s, ref ram, k);
-        if s.v[k].r[6] & 512 == 0 { s.pila[s.turno & 63] = x; }
-        s.turno += 1;
+    let turno: U32 = s.turno & 63;
+    let mut quedan = s.vivas;
+    let mut j: U32 = 0;
+    // Cuántos pasos le faltan al azar.
+    let mut debe: U32 = 32;
+    while quedan != 0 {
+        while quedan & 1 == 0 { quedan = quedan >> 1; j += 1; }
+        let k: U64 = j & 31;
+        s.azar = aica.adelanta(s.azar, debe + j - 31);
+        debe = 31 - j;
+        quedan = quedan >> 1;
+        j += 1;
+        let sitio = (turno + k) & 63;
+        if s.v[k].fase > 3 {
+            // La que se ha callado deja ceros en la pila, y luego no vuelve hasta que la toquen.
+            if s.v[k].r[6] & 512 == 0 { s.pila[sitio] = 0; }
+            s.ve[k] = 0.0;
+            if s.pila[k] == 0 and s.pila[k + 32] == 0 { s.vivas = s.vivas & (4294967295 ^ 1 << (k & 31)); }
+            continue;
+        }
+        let x = suena(mut s.v[k], ref ram, ref s.baja, ref s.pila, turno + (k & 31), s.azar);
+        if s.v[k].r[6] & 512 == 0 { s.pila[sitio] = x; }
         let y = x.to_f32() / 32768.0;
         s.ve[k] = y;
         if x != 0 {
             izq += y * s.v[k].izq;
             der += y * s.v[k].der;
-            let entra = s.v[k].r[10] & 7;
-            if entra > 0 { let i: U64 = s.v[k].r[10] >> 3 & 15; s.fx.mixs[i] = s.fx.mixs[i] + ((x * 16) >> (7 - entra)); }
+            let r10 = s.v[k].r[10];
+            let entra = r10 & 7;
+            if entra > 0 { let i = r10 >> 3 & 15; s.fx.mixs[i] = s.fx.mixs[i] +% ((x *% 16) >> (7 - entra)); }
         }
     }
+    s.azar = aica.adelanta(s.azar, debe);
+    s.turno += 32;
     if s.cambiado { mira_programa(mut s); }
     if s.fx.pasos > 0 {
         efectos.corre(mut s.fx, mut ram);
         for i in 0..16 {
-            let y = s.fx.sale[i].to_f32() / 32768.0;
-            izq += y * s.v[i].efecto_izq;
-            der += y * s.v[i].efecto_der;
+            if s.fx.sale[i] != 0 {
+                let y = s.fx.sale[i].to_f32() / 32768.0;
+                izq += y * s.v[i].efecto_izq;
+                der += y * s.v[i].efecto_der;
+            }
         }
     }
     for i in 0..16 { s.fx.mixs[i] = 0; }
-    let total = s.reg[512] & 15;
-    let mut fuerza: F32 = if total == 0 { 0.0 } else { 1.0 / (1 << ((15 - total) >> 1)).to_f32() };
-    if total & 1 == 0 { fuerza = fuerza * 0.70794576; }
-    let sale: Array[F32, 2] = [izq * fuerza, der * fuerza];
+    let sale: Array[F32, 2] = [izq * s.fuerza, der * s.fuerza];
     sale
 }
 
@@ -461,6 +518,7 @@ fn mira_programa(s: mut Scsp) {
         let coef = s.reg[896 + (d >> 9 & 63)];
         efectos.pon_paso(mut s.fx, i, a >> 8 & 127, a >> 7 & 1, a & 127, b, b >> 6 & 63, b >> 5 & 1, b & 31, c, d >> 15 & 1, coef, s.reg[960 + (d >> 2 & 31)], d & 3, a | b | c | d != 0);
     }
+    efectos.resuelve(mut s.fx);
 }
 
 /// Lo que se oye de una voz, para escribir sus notas.

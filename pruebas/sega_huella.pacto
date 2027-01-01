@@ -1,0 +1,153 @@
+module pruebas.sega_huella level 1
+
+use maquinas.aica
+use maquinas.scsp
+
+// Le da a los chips de sonido de la Dreamcast y de la Saturn memoria, voces y programas de efectos al azar, y saca una huella de lo que suena y
+// de lo que queda en la memoria. Sirve para cambiar los chips por dentro sin que cambie lo que se oye: tiene que seguir dando BIEN. Si se cambia
+// el sonido a propósito, se ponen aquí las huellas nuevas.
+fn azar(x: mut U64) -> U32 { x = (x * 1103515245 + 12345) & 2147483647; x >> 8 }
+fn junta(h: mut U64, x: I64) { h = (h ^ (x & 4294967295)) *% 1099511628211; }
+fn junta_f(h: mut U64, x: F32) { junta(mut h, (x * 1048576.0).to_i64()); }
+
+/// Un paso del programa de efectos: casi siempre algo; a veces nada, que también cuenta.
+fn palabra(z: mut U64, calla: U32) -> U32 { let x = azar(mut z); if calla == 0 { 0 } else { x & 65535 } }
+
+fn dreamcast(h: mut U64, z: mut U64) -> U64 effects { alloc } {
+    let mut suenan: U64 = 0;
+    let mut a = aica.nuevo();
+    for i in 0..a.ram.len() { a.ram[i] = azar(mut z) & 255; }
+    for vez in 0..40 {
+        a.sordo = false;
+        for k in 0..64 {
+            let b: U64 = k * 128;
+            // Dónde está la muestra, y por dónde se repite: a veces al revés o sin sitio.
+            let modo = azar(mut z) & 3;
+            let repite = azar(mut z) & 1;
+            let ruido: U32 = if azar(mut z) % 16 == 0 { 1024 } else { 0 };
+            let vuelve = azar(mut z) % 600;
+            aica.pon(mut a, b + 4, azar(mut z) & 65535);
+            aica.pon(mut a, b + 8, vuelve);
+            aica.pon(mut a, b + 12, if azar(mut z) % 9 == 0 { azar(mut z) % 600 } else { vuelve + 1 + azar(mut z) % 3000 });
+            aica.pon(mut a, b + 16, azar(mut z) & 65535);
+            aica.pon(mut a, b + 20, azar(mut z) & 65535);
+            aica.pon(mut a, b + 24, (azar(mut z) % (if vez % 5 == 4 { 7 } else { 3 }) ^ (if azar(mut z) & 1 == 1 { 14 } else { 0 })) << 11 & 30720 | azar(mut z) & 1023);
+            aica.pon(mut a, b + 28, if azar(mut z) & 1 == 1 { azar(mut z) & 65535 } else { 0 });
+            aica.pon(mut a, b + 32, azar(mut z) & 255);
+            aica.pon(mut a, b + 36, azar(mut z) & 3871);
+            // El volumen, y el filtro puesto en una de cada dos.
+            aica.pon(mut a, b + 40, (azar(mut z) & 63) << 8 | (azar(mut z) & 1) << 5 | (if azar(mut z) % 8 == 0 { 64 } else { 0 }) | azar(mut z) & 31);
+            for r in 11..18 { aica.pon(mut a, b + r * 4, if r < 16 { azar(mut z) & 8191 } else { azar(mut z) & 7967 }); }
+            let toca: U32 = if azar(mut z) % 4 != 0 { 16384 } else { 0 };
+            aica.pon(mut a, b, toca | ruido | repite << 9 | modo << 7 | azar(mut z) & 31);
+        }
+        aica.pon(mut a, 0, a.reg[0] | 32768);
+        aica.pon(mut a, 10240, 12 + azar(mut z) % 4);
+        aica.pon(mut a, 10244, (azar(mut z) & 3) << 13 | azar(mut z) & 4095);
+        for i in 0..16 { aica.pon(mut a, 8192 + i * 4, azar(mut z) & 3871); }
+        // El programa de efectos: unas veces entero, otras corto y otras a medias.
+        let hasta = if vez % 4 == 0 { 128 } else { azar(mut z) & 127 };
+        for i in 0..64 { aica.pon(mut a, 12288 + i * 4, azar(mut z) & 65535); aica.pon(mut a, 12800 + i * 4, azar(mut z) & 65535); }
+        for i in 64..128 { aica.pon(mut a, 12288 + i * 4, azar(mut z) & 65535); }
+        for i in 0..128 {
+            let calla: U32 = if i < hasta { azar(mut z) % 5 } else { 0 };
+            for j in 0..4 { aica.pon(mut a, 13312 + i * 16 + j * 4, palabra(mut z, calla)); }
+        }
+        for i in 0..1100 {
+            if i == 500 { for k in 0..64 { if azar(mut z) & 1 == 1 { aica.pon(mut a, k * 128, a.reg[k * 32] & 16383); } } aica.pon(mut a, 0, a.reg[0] | 32768); }
+            // A mitad cambia un paso suelto, o se escribe en la memoria corta.
+            if i % 97 == 50 { aica.pon(mut a, 13312 + (azar(mut z) & 2044), azar(mut z) & 65535); }
+            if i % 89 == 50 { aica.pon(mut a, 16384 + (azar(mut z) & 1020), azar(mut z) & 65535); aica.pon(mut a, 17408 + (azar(mut z) & 252), azar(mut z) & 65535); }
+            if i == 900 { a.sordo = vez & 1 == 1; }
+            let x = aica.da(mut a);
+            if x[0] != 0.0 { suenan += 1; }
+            junta_f(mut h, x[0]);
+            junta_f(mut h, x[1]);
+            if i % 64 == 0 {
+                aica.pon(mut a, 10252, (azar(mut z) & 127) << 8);
+                junta(mut h, aica.lee(mut a, 10256));
+                junta(mut h, aica.lee(mut a, 10260));
+                junta(mut h, aica.lee(mut a, 16384 + (azar(mut z) & 1020)));
+                junta(mut h, aica.lee(mut a, 17408 + (azar(mut z) & 252)));
+            }
+        }
+        for k in 0..64 { junta_f(mut h, a.ve[k]); }
+    }
+    for b in a.ram { junta(mut h, b); }
+    suenan
+}
+
+fn saturn(h: mut U64, z: mut U64) -> U64 effects { alloc } {
+    let mut suenan: U64 = 0;
+    let mut a = scsp.nuevo();
+    let mut ram: List[U8] = [];
+    for _i in 0..524288 { ram.push(azar(mut z) & 255); }
+    for vez in 0..40 {
+        a.sordo = false;
+        for k in 0..32 {
+            let b: U64 = k * 32;
+            let vuelve = azar(mut z) % 600;
+            let _a = scsp.pon(mut a, b + 2, azar(mut z) & 65535);
+            let _b = scsp.pon(mut a, b + 4, vuelve);
+            let _c = scsp.pon(mut a, b + 6, if azar(mut z) % 9 == 0 { azar(mut z) % 600 } else { vuelve + 1 + azar(mut z) % 3000 });
+            let _d = scsp.pon(mut a, b + 8, azar(mut z) & 65535);
+            let _e = scsp.pon(mut a, b + 10, azar(mut z) & 65535);
+            let _f = scsp.pon(mut a, b + 12, azar(mut z) & 63 | (if azar(mut z) % 8 == 0 { 256 } else { 0 }) | (if azar(mut z) % 8 == 0 { 512 } else { 0 }));
+            // Una de cada cuatro la mueven otras dos.
+            let _g = scsp.pon(mut a, b + 14, (if azar(mut z) & 3 == 0 { 5 + azar(mut z) % 11 } else { 0 }) << 12 | azar(mut z) & 4095);
+            let _i = scsp.pon(mut a, b + 16, (azar(mut z) % (if vez % 5 == 4 { 7 } else { 3 }) ^ (if azar(mut z) & 1 == 1 { 14 } else { 0 })) << 11 & 30720 | azar(mut z) & 1023);
+            let _j = scsp.pon(mut a, b + 18, if azar(mut z) & 1 == 1 { azar(mut z) & 65535 } else { 0 });
+            let _k = scsp.pon(mut a, b + 20, azar(mut z) & 127);
+            let _l = scsp.pon(mut a, b + 22, azar(mut z) & 65535);
+            let fuente: U32 = if azar(mut z) % 16 == 0 { azar(mut z) & 3 } else { 0 };
+            let vuelta: U32 = if azar(mut z) % 8 == 0 { azar(mut z) & 3 } else { 0 };
+            let toca: U32 = if azar(mut z) % 4 != 0 { 2048 } else { 0 };
+            let _m = scsp.pon(mut a, b, toca | vuelta << 9 | fuente << 7 | (azar(mut z) & 3) << 5 | azar(mut z) & 31);
+        }
+        let _a = scsp.pon(mut a, 0, a.reg[0] | 4096);
+        let _b = scsp.pon(mut a, 1024, 12 + azar(mut z) % 4);
+        let _c = scsp.pon(mut a, 1026, (azar(mut z) & 3) << 7 | azar(mut z) & 127);
+        let hasta = if vez % 4 == 0 { 128 } else { azar(mut z) & 127 };
+        for i in 0..96 { let _d = scsp.pon(mut a, 1792 + i * 2, azar(mut z) & 65535); }
+        for i in 0..128 {
+            let calla: U32 = if i < hasta { azar(mut z) % 5 } else { 0 };
+            for j in 0..4 { let _e = scsp.pon(mut a, 2048 + i * 8 + j * 2, palabra(mut z, calla)); }
+        }
+        for i in 0..1100 {
+            if i == 500 { for k in 0..32 { if azar(mut z) & 1 == 1 { let _f = scsp.pon(mut a, k * 32, a.reg[k * 16] & 2047); } } let _g = scsp.pon(mut a, 0, a.reg[0] | 4096); }
+            if i % 97 == 50 { let _h = scsp.pon(mut a, 2048 + (azar(mut z) & 1022), azar(mut z) & 65535); }
+            if i % 89 == 50 { let _i = scsp.pon(mut a, 3072 + (azar(mut z) & 510), azar(mut z) & 65535); let _j = scsp.pon(mut a, 3584 + (azar(mut z) & 126), azar(mut z) & 65535); }
+            if i == 900 { a.sordo = vez & 1 == 1; }
+            let x = scsp.da(mut a, mut ram);
+            if x[0] != 0.0 { suenan += 1; }
+            junta_f(mut h, x[0]);
+            junta_f(mut h, x[1]);
+            if i % 64 == 0 {
+                let _k = scsp.pon(mut a, 1032, (azar(mut z) & 31) << 11);
+                junta(mut h, scsp.lee(ref a, 1032));
+                junta(mut h, scsp.lee(ref a, 1536 + (azar(mut z) & 126)));
+                junta(mut h, scsp.lee(ref a, 3072 + (azar(mut z) & 510)));
+                junta(mut h, scsp.lee(ref a, 3584 + (azar(mut z) & 126)));
+            }
+        }
+        for k in 0..32 { junta_f(mut h, a.ve[k]); }
+    }
+    for b in ram { junta(mut h, b); }
+    suenan
+}
+
+fn dice(c: ref Key[Console], que: Text, h: U64, debe: Text, suenan: U64) effects { console.print, alloc } {
+    let da = h.to_text();
+    c.print((if da == debe { "BIEN" } else { "MAL: " + da }) + ", " + que + ", 44000 instantes, " + suenan.to_text() + " con sonido");
+}
+
+fn main(c: Key[Console]) -> Result[(), Text] effects { console.print, alloc } {
+    let mut z: U64 = 7;
+    let mut h: U64 = 1469598103934665603;
+    let d = dreamcast(mut h, mut z);
+    dice(ref c, "Dreamcast", h, "17843466918759211259", d);
+    h = 1469598103934665603;
+    let s = saturn(mut h, mut z);
+    dice(ref c, "Saturn", h, "14160741822627550854", s);
+    Ok(())
+}

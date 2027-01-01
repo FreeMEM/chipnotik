@@ -41,32 +41,51 @@ pub fn nuevo() -> Cpu {
 fn lee1(b: mut St, d: U32) -> U32 { b.t += 4; bus_st.lee(ref b, d) }
 
 fn lee2(b: mut St, d: U32) -> U32 {
-    b.t += 4;
+    b.t = b.t +% 4;
     let q: U64 = d & 16777215;
     if q + 1 < b.ram.len() {
         let alto: U32 = b.ram[q];
-        return alto * 256 + b.ram[q + 1];
+        let bajo: U32 = b.ram[q + 1];
+        return alto << 8 | bajo;
     }
     bus_st.lee(ref b, d) * 256 + bus_st.lee(ref b, d +% 1)
 }
 
-fn lee4(b: mut St, d: U32) -> U32 { let a = lee2(mut b, d); a * 65536 + lee2(mut b, d +% 2) }
+fn lee4(b: mut St, d: U32) -> U32 {
+    let q: U64 = d & 16777215;
+    if q + 3 < b.ram.len() {
+        b.t = b.t +% 8;
+        let x: U32 = b.ram[q];
+        let y: U32 = b.ram[q + 1];
+        let z: U32 = b.ram[q + 2];
+        let w: U32 = b.ram[q + 3];
+        return x << 24 | y << 16 | z << 8 | w;
+    }
+    let a = lee2(mut b, d);
+    a * 65536 + lee2(mut b, d +% 2)
+}
 
 fn pon1(b: mut St, d: U32, v: U32) {
-    b.t += 4;
+    b.t = b.t +% 4;
     let q: U64 = d & 16777215;
+    if q < b.ram.len() { b.ram[q] = v & 255; return (); }
     // Los chips del Amiga cogen siempre dos bytes: ven el mismo repetido.
-    if b.amiga.len() > 0 and q >= b.ram.len() { bus_st.pon_amiga(mut b, d, (v & 255) * 257); return (); }
-    if b.saturn.len() > 0 and q >= b.ram.len() { bus_st.pon_saturn(mut b, d, v & 255, true); return (); }
+    if b.amiga.len() > 0 { bus_st.pon_amiga(mut b, d, (v & 255) * 257); return (); }
+    if b.saturn.len() > 0 { bus_st.pon_saturn(mut b, d, v & 255, true); return (); }
     // En el Atari un byte suelto sale repetido, y el chip de sonido lo coge igual en su dirección par que en la impar.
-    if q >> 8 == 65416 and b.amiga.len() == 0 { bus_st.pon(mut b, d & 4294967294, v & 255); return (); }
+    if q >> 8 == 65416 { bus_st.pon(mut b, d & 4294967294, v & 255); return (); }
     bus_st.pon(mut b, d, v & 255);
 }
 
 /// Escribe dos bytes.
 pub fn pon2(b: mut St, d: U32, v: U32) {
-    b.t += 4;
+    b.t = b.t +% 4;
     let q: U64 = d & 16777215;
+    if q + 1 < b.ram.len() {
+        b.ram[q] = v >> 8 & 255;
+        b.ram[q + 1] = v & 255;
+        return ();
+    }
     if b.amiga.len() > 0 and q >= b.ram.len() { bus_st.pon_amiga(mut b, d, v); return (); }
     if b.saturn.len() > 0 and q >= b.ram.len() { bus_st.pon_saturn(mut b, d, v, false); return (); }
     bus_st.pon(mut b, d, (v >> 8) & 255);
@@ -105,6 +124,9 @@ fn ancho(x: U32, t: U32) -> U32 {
     if t == 2 { return if x & 32768 != 0 { x | 4294901760 } else { x & 65535 }; }
     x
 }
+
+/// Lo mismo con dos bytes, que es lo que más se usa.
+fn ancho2(x: U32) -> U32 { ((x & 65535) ^ 32768) -% 32768 }
 
 fn mascara(t: U32) -> U32 { if t == 1 { 255 } else { if t == 2 { 65535 } else { 4294967295 } } }
 
@@ -177,22 +199,25 @@ pub fn interrumpe(c: mut Cpu, b: mut St, nivel: U32, vector: U32) -> Bool {
 /// Dónde está un dato: 0 a 15, un registro; de 16 en adelante, la dirección más 16.
 fn donde(c: mut Cpu, b: mut St, modo: U32, reg: U32, t: U32) -> U64 requires reg < 8 "tres bits" {
     if modo == 0 { return reg; }
-    if modo == 1 { return reg + 8; }
-    let mut d: U32 = 0;
     let k: U64 = reg + 8;
-    let paso = if t == 1 and reg == 7 { 2 } else { t };
-    if modo == 2 { d = c.r[k]; }
-    if modo == 3 { d = c.r[k]; c.r[k] = d +% paso; }
-    if modo == 4 { d = c.r[k] -% paso; c.r[k] = d; b.t += 2; }
-    if modo == 5 { d = c.r[k] +% ancho(trae(mut c, mut b), 2); }
-    if modo == 6 { let a = c.r[k]; d = con_indice(mut c, mut b, a); }
-    if modo == 7 {
-        if reg == 0 { d = ancho(trae(mut c, mut b), 2); }
-        if reg == 1 { d = trae4(mut c, mut b); }
-        if reg == 2 { let p = c.pc; d = p +% ancho(trae(mut c, mut b), 2); }
-        if reg == 3 { let p = c.pc; d = con_indice(mut c, mut b, p); }
-        if reg == 4 { d = if t == 1 { c.pc +% 1 } else { c.pc }; c.pc = c.pc +% (if t == 4 { 4 } else { 2 }); }
-        if reg > 4 { c.rara = 1; }
+    if modo == 1 { return k; }
+    let mut d: U32 = 0;
+    match modo {
+        2 => { d = c.r[k]; },
+        3 => { d = c.r[k]; c.r[k] = d +% (if t == 1 and reg == 7 { 2 } else { t }); },
+        4 => { d = c.r[k] -% (if t == 1 and reg == 7 { 2 } else { t }); c.r[k] = d; b.t += 2; },
+        5 => { d = c.r[k] +% ancho2(trae(mut c, mut b)); },
+        6 => { let a = c.r[k]; d = con_indice(mut c, mut b, a); },
+        _ => {
+            match reg {
+                0 => { d = ancho2(trae(mut c, mut b)); },
+                1 => { d = trae4(mut c, mut b); },
+                2 => { let p = c.pc; d = p +% ancho2(trae(mut c, mut b)); },
+                3 => { let p = c.pc; d = con_indice(mut c, mut b, p); },
+                4 => { d = if t == 1 { c.pc +% 1 } else { c.pc }; c.pc = c.pc +% (if t == 4 { 4 } else { 2 }); },
+                _ => { c.rara = 1; },
+            }
+        },
     }
     let q: U64 = d;
     q + 16
@@ -223,29 +248,25 @@ fn mira(c: mut Cpu, x: U32, t: U32) {
     c.c = false;
 }
 
-/// `d` más `s`, con sus avisos. `llevo` es lo que se arrastra.
+/// `d` más `s`, con sus avisos. `llevo` es lo que se arrastra, 0 o 1. Lo que sale por arriba se ve en los bits altos de los tres.
 fn suma(c: mut Cpu, d: U32, s: U32, llevo: U32, t: U32) -> U32 {
-    let m: U64 = mascara(t);
-    let a: U64 = d;
-    let todo = a + s + llevo;
-    let r: U32 = todo & m;
-    c.c = todo > m;
+    let r = (d +% s +% llevo) & mascara(t);
+    let alto = signo(t);
+    c.c = (d & s | (d | s) & ~r) & alto != 0;
     c.x = c.c;
-    c.v = (s ^ r) & (d ^ r) & signo(t) != 0;
-    c.n = r & signo(t) != 0;
+    c.v = (s ^ r) & (d ^ r) & alto != 0;
+    c.n = r & alto != 0;
     c.z = r == 0;
     r
 }
 
 /// `d` menos `s`. No toca el aviso X.
 fn compara(c: mut Cpu, d: U32, s: U32, llevo: U32, t: U32) -> U32 {
-    let m: U64 = mascara(t);
-    let quita: U64 = s;
-    let a: U64 = d;
-    let r: U32 = (a + m + 1 - quita - llevo) & m;
-    c.c = quita + llevo > a;
-    c.v = (s ^ d) & (r ^ d) & signo(t) != 0;
-    c.n = r & signo(t) != 0;
+    let r = (d -% s -% llevo) & mascara(t);
+    let alto = signo(t);
+    c.c = (s & ~d | (s | ~d) & r) & alto != 0;
+    c.v = (s ^ d) & (r ^ d) & alto != 0;
+    c.n = r & alto != 0;
     c.z = r == 0;
     r
 }
@@ -256,17 +277,10 @@ fn resta(c: mut Cpu, d: U32, s: U32, llevo: U32, t: U32) -> U32 {
     r
 }
 
+/// Las condiciones van por parejas: la impar es lo contrario de la par.
 fn cumple(c: ref Cpu, k: U32) -> Bool {
-    let g = k >> 1;
-    let mut s = true;
-    if g == 1 { s = not c.c and not c.z; }
-    if g == 2 { s = not c.c; }
-    if g == 3 { s = not c.z; }
-    if g == 4 { s = not c.v; }
-    if g == 5 { s = not c.n; }
-    if g == 6 { s = c.n == c.v; }
-    if g == 7 { s = c.n == c.v and not c.z; }
-    if k & 1 == 1 { not s } else { s }
+    let s = match k >> 1 & 7 { 0 => true, 1 => not c.c and not c.z, 2 => not c.c, 3 => not c.z, 4 => not c.v, 5 => not c.n, 6 => c.n == c.v, _ => c.n == c.v and not c.z, };
+    s != (k & 1 == 1)
 }
 
 fn tamano(o: U32) -> U32 { let k = (o >> 6) & 3; if k == 0 { 1 } else { if k == 1 { 2 } else { 4 } } }
@@ -274,21 +288,29 @@ fn tamano(o: U32) -> U32 { let k = (o >> 6) & 3; if k == 0 { 1 } else { if k == 
 /// Hace una orden.
 pub fn paso(c: mut Cpu, b: mut St) {
     let o = trae(mut c, mut b);
-    let g = o >> 12;
-    if g >= 1 and g <= 3 { mueve(mut c, mut b, o); return (); }
-    if g == 4 { cuatro(mut c, mut b, o); return (); }
-    if g == 6 { salta(mut c, mut b, o); return (); }
-    if g == 5 { cinco(mut c, mut b, o); return (); }
-    if g == 7 { let x = ancho(o & 255, 1); c.r[(o >> 9) & 7] = x; mira(mut c, x, 4); return (); }
-    if g == 13 or g == 9 { suma_resta(mut c, mut b, o, g == 13); return (); }
-    if g == 0 { cero(mut c, mut b, o); return (); }
-    if g == 11 { once(mut c, mut b, o); return (); }
-    if g == 14 { desplaza(mut c, mut b, o); return (); }
-    if g == 12 or g == 8 { y_o(mut c, mut b, o, g == 12); return (); }
+    match o >> 12 & 15 {
+        0 => { cero(mut c, mut b, o); },
+        4 => { cuatro(mut c, mut b, o); },
+        5 => { cinco(mut c, mut b, o); },
+        6 => { salta(mut c, mut b, o); },
+        7 => { let x = ancho(o & 255, 1); c.r[(o >> 9) & 7] = x; mira(mut c, x, 4); },
+        8 => { y_o(mut c, mut b, o, false); },
+        9 => { suma_resta(mut c, mut b, o, false); },
+        11 => { once(mut c, mut b, o); },
+        12 => { y_o(mut c, mut b, o, true); },
+        13 => { suma_resta(mut c, mut b, o, true); },
+        14 => { desplaza(mut c, mut b, o); },
+        10 => { de_fuera(mut c, mut b, o, 10); },
+        15 => { de_fuera(mut c, mut b, o, 11); },
+        _ => { mueve(mut c, mut b, o); },
+    }
+}
+
+/// Las órdenes que empiezan por A y por F saltan a su vector.
+fn de_fuera(c: mut Cpu, b: mut St, o: U32, vector: U32) {
     c.rara = o;
-    // Las órdenes que empiezan por A y por F saltan a su vector.
     c.pc = c.pc -% 2;
-    excepcion(mut c, mut b, if g == 10 { 10 } else { 11 });
+    excepcion(mut c, mut b, vector);
 }
 
 fn mueve(c: mut Cpu, b: mut St, o: U32) {
