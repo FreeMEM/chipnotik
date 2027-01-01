@@ -1820,8 +1820,11 @@ fn cuantas_web(a: ref App) -> Text effects { alloc } {
     if a.web.que == 0 { canciones_n(a.web.total) } else { a.web.total.to_text() + que }
 }
 
-/// La onda de un canal. Empieza donde cruza el cero hacia arriba, para que no tiemble.
-fn pinta_onda(l: mut Lienzo, t: ref Tocador, canal: U64, atras: U64, x: I32, y: I32, an: I32, al: I32, color: U32) {
+/// La onda que hay pintada de un canal: si es una raya recta en medio, y las filas que ocupa, de `y0` a `y1`, sin contar esta.
+type Onda { recta: Bool, y0: I32, y1: I32 }
+
+/// La onda de un canal. Empieza donde cruza el cero hacia arriba, para que no tiemble. Da lo que ha pintado.
+fn pinta_onda(l: mut Lienzo, t: ref Tocador, canal: U64, atras: U64, x: I32, y: I32, an: I32, al: I32, color: U32) -> Onda {
     // Un punto cada dos píxeles: unos 50 milisegundos en la caja más ancha.
     let puntos: U64 = an / 2;
     let mut hace = atras + puntos + 160;
@@ -1843,18 +1846,30 @@ fn pinta_onda(l: mut Lienzo, t: ref Tocador, canal: U64, atras: U64, x: I32, y: 
     let escala = al.to_f32() * 0.42 / (if mitad > 0.25 { mitad } else { 0.25 });
     let medio_y = y.to_f32() + al.to_f32() * 0.5;
     let mut antes = medio_y - (tocador.traza(ref t, canal, hace) - centro) * escala;
+    let mut alta = antes;
+    let mut baja = antes;
     for k in 0..puntos {
         let ahora = medio_y - (tocador.traza(ref t, canal, hace - k) - centro) * escala;
         let i: I32 = k * 2;
         let entre = (antes + ahora) * 0.5;
         lienzo.trazo(mut l, x + i, antes, entre, 1.6, color);
         lienzo.trazo(mut l, x + i + 1, entre, ahora, 1.6, color);
+        if ahora < alta { alta = ahora; }
+        if ahora > baja { baja = ahora; }
         antes = ahora;
     }
+    Onda { recta: alta == baja and alta == medio_y, y0: (alta - 0.8).to_i64() - 1, y1: (baja + 0.8).to_i64() + 2 }
 }
 
-fn pinta_ondas(l: mut Lienzo, t: ref Tocador, atras: U64, color: U32, x: I32, y: I32, an: I32, al: I32, franja: Bool) {
-    let n: I32 = t.canales;
+/// ¿Está el canal quieto en todo lo que mira `pinta_onda`?
+fn canal_quieto(t: ref Tocador, canal: U64, atras: U64, puntos: U64) -> Bool {
+    let v = tocador.traza(ref t, canal, atras);
+    for k in 1..puntos + 162 { if tocador.traza(ref t, canal, atras + k) != v { return false; } }
+    true
+}
+
+/// Cómo se reparten las ondas de `n` canales: cuántas por fila, y lo que mide cada caja. Un ancho de 0 es que no caben.
+fn reparte_ondas(n: I32, an: I32, al: I32, franja: Bool) -> Array[I32, 3] {
     let mut columnas: I32 = 1;
     if n > 3 { columnas = 2; }
     if n > 8 { columnas = 4; }
@@ -1867,14 +1882,49 @@ fn pinta_ondas(l: mut Lienzo, t: ref Tocador, atras: U64, color: U32, x: I32, y:
     let filas = (n + columnas - 1) / columnas;
     let ancho = (an - (columnas - 1) * 8) / columnas;
     let alto = (al - (filas - 1) * 8) / filas;
-    if ancho < 20 or alto < 6 { return (); }
+    let r: Array[I32, 3] = [columnas, if ancho < 20 or alto < 6 { 0 } else { ancho }, alto];
+    r
+}
+
+fn pinta_ondas(l: mut Lienzo, t: ref Tocador, atras: U64, color: U32, x: I32, y: I32, an: I32, al: I32, franja: Bool) {
+    let n: I32 = t.canales;
+    let r = reparte_ondas(n, an, al, franja);
+    let ancho = r[1];
+    let alto = r[2];
+    if ancho == 0 { return (); }
     for c in 0..n {
-        let cx = x + (c % columnas) * (ancho + 8);
-        let cy = y + (c / columnas) * (alto + 8);
+        let cx = x + (c % r[0]) * (ancho + 8);
+        let cy = y + (c / r[0]) * (alto + 8);
         lienzo.redonda(mut l, cx, cy, ancho, alto, 8, panel(), 255);
         lienzo.recorta(mut l, cx + 6, cy + 2, ancho - 12, alto - 4);
-        pinta_onda(mut l, ref t, c, atras, cx + 6, cy, ancho - 12, alto, color);
+        let _o = pinta_onda(mut l, ref t, c, atras, cx + 6, cy, ancho - 12, alto, color);
         lienzo.entero(mut l);
+    }
+}
+
+/// Lo mismo sobre las cajas que ya hay: borra la onda de antes y pinta la de ahora, y ni eso en un canal que sigue callado. `entera` es borrar
+/// la caja entera, para lo que se vaya a poner encima.
+fn mueve_ondas(l: mut Lienzo, t: ref Tocador, atras: U64, color: U32, x: I32, y: I32, an: I32, al: I32, franja: Bool, entera: Bool, p: mut Pintado) effects { alloc } {
+    let n: I32 = t.canales;
+    let r = reparte_ondas(n, an, al, franja);
+    let ancho = r[1];
+    let alto = r[2];
+    if ancho == 0 { return (); }
+    while p.ondas.len() < t.canales { p.ondas.push(Onda { recta: false, y0: 0, y1: l.al }); }
+    for c in 0..n {
+        let canal: U64 = c;
+        if p.ondas[canal].recta and canal_quieto(ref t, canal, atras, (ancho - 12) / 2) { continue; }
+        let cx = x + (c % r[0]) * (ancho + 8) + 6;
+        let cy = y + (c / r[0]) * (alto + 8);
+        let y0 = if entera { cy } else { p.ondas[canal].y0 };
+        let y1 = if entera { cy + alto } else { p.ondas[canal].y1 };
+        lienzo.recorta(mut l, cx, cy + 2, ancho - 12, alto - 4);
+        lienzo.caja(mut l, cx, y0, ancho - 12, y1 - y0, panel());
+        p.ondas[canal] = pinta_onda(mut l, ref t, canal, atras, cx, cy, ancho - 12, alto, color);
+        lienzo.entero(mut l);
+        let desde = mayor(cy + 2, menor(y0, p.ondas[canal].y0));
+        let hasta = menor(cy + alto - 2, mayor(y1, p.ondas[canal].y1));
+        apunta_trozo(mut p, cx, desde, ancho - 12, hasta - desde);
     }
 }
 
@@ -1916,10 +1966,8 @@ fn interruptor(l: mut Lienzo, a: ref App, x: I32, y: I32, cual: U32, puesto: Boo
     if puesto { lienzo.redonda(mut l, x - 2, y + 13, 4, 4, 2, ambar(), 255); }
 }
 
-fn pinta_pie(l: mut Lienzo, t: mut Letras, a: ref App, pendientes: U64) effects { extern, alloc } {
-    let x0 = ancho_lista();
-    let arriba = l.al - alto_pie();
-    let y = l.al - 40;
+/// Por dónde va lo que suena y lo que dura, en instantes.
+fn por_donde(a: ref App, pendientes: U64) -> Array[U64, 2] {
     let mut pos: U64 = 0;
     let mut dura: U64 = 0;
     for s in a.sonando {
@@ -1930,7 +1978,21 @@ fn pinta_pie(l: mut Lienzo, t: mut Letras, a: ref App, pendientes: U64) effects 
         pos = (a.video_va * 48000.0).to_i64();
         dura = (a.video_dura * 48000.0).to_i64();
     }
-    // El tiempo.
+    let r: Array[U64, 2] = [pos, dura];
+    r
+}
+
+/// Lo que lleva hecho la barra de la canción, en puntos.
+fn hecho_barra(v: Array[U64, 2], an: I32) -> I32 { let ban = an - barra_x() - 74; if v[1] == 0 { 0 } else { (if v[0] < v[1] { v[0] } else { v[1] }) * ban / v[1] } }
+
+fn alto_barra() -> I32 { 34 }
+
+/// El tiempo que lleva, la barra y lo que dura.
+fn pinta_barra(l: mut Lienzo, t: mut Letras, a: ref App, pendientes: U64) effects { extern, alloc } {
+    let arriba = l.al - alto_pie();
+    let v = por_donde(ref a, pendientes);
+    let pos = v[0];
+    let dura = v[1];
     let bx = barra_x();
     let ban = l.an - bx - 74;
     let ty = arriba + 18;
@@ -1941,10 +2003,15 @@ fn pinta_pie(l: mut Lienzo, t: mut Letras, a: ref App, pendientes: U64) effects 
     let _b = lienzo.escribe(mut l, mut t.normal, l.an - 62, ty + 5, 60, ref final, medio());
     lienzo.redonda(mut l, bx, ty - 2, ban, 4, 2, realce(), 255);
     if dura > 0 {
-        let hecho: I32 = (if pos < dura { pos } else { dura }) * ban / dura;
+        let hecho = hecho_barra(v, l.an);
         lienzo.redonda(mut l, bx, ty - 2, hecho, 4, 2, ambar(), 255);
         lienzo.redonda(mut l, bx + hecho - 6, ty - 6, 12, 12, 6, ambar(), 255);
     }
+}
+
+fn pinta_pie(l: mut Lienzo, t: mut Letras, a: ref App, pendientes: U64) effects { extern, alloc } {
+    let y = l.al - 40;
+    pinta_barra(mut l, mut t, ref a, pendientes);
     // Los botones.
     let b0 = boton_x(0, l.an);
     let b1 = boton_x(1, l.an);
@@ -2053,6 +2120,132 @@ pub fn pinta(l: mut Lienzo, t: mut Letras, a: ref App, pendientes: U64) effects 
     pinta_pie(mut l, mut t, ref a, pendientes);
     for m in a.menu { menu.pinta(mut l, mut t, ref m); }
     if a.menu.len() == 0 and not a.pregunta and a.arrastra == 0 { pinta_ayuda(mut l, mut t, ref a); }
+}
+
+// ---- Pintar solo lo que se mueve
+
+/// Lo que ya está pintado en el lienzo, para no rehacerlo: la firma de lo que no se mueve, la de la partitura y la de la barra, y las
+/// ondas.
+pub type Pintado {
+    firma: U64,
+    cuando: U64,
+    rejilla: U64,
+    barra: U64,
+    ondas: List[Onda],
+    /// Los trozos que ha cambiado la última vez: de cuatro en cuatro, x, y, ancho y alto. Sin ninguno, la ventana sigue igual.
+    trozos: List[I32],
+}
+
+/// Nada pintado todavía.
+pub fn sin_pintar() -> Pintado { Pintado { firma: 0, cuando: 0, rejilla: 0, barra: 0, ondas: [], trozos: [] } }
+
+fn apunta_trozo(p: mut Pintado, x: I32, y: I32, an: I32, al: I32) effects { alloc } { p.trozos.push(x); p.trozos.push(y); p.trozos.push(an); p.trozos.push(al); }
+
+fn junta(h: mut U64, x: U64) { h = (h ^ x) *% 1099511628211; }
+fn junta_si(h: mut U64, x: Bool) { junta(mut h, if x { 1 } else { 0 }); }
+fn junta_texto(h: mut U64, t: ref Text) effects { alloc } { for b in t.bytes() { junta(mut h, b); } junta(mut h, 256); }
+fn junta_ficha(h: mut U64, f: ref Ficha) effects { alloc } {
+    junta_texto(mut h, ref f.ruta);
+    junta_texto(mut h, ref f.titulo);
+    junta_texto(mut h, ref f.autor);
+    junta_texto(mut h, ref f.formato);
+    junta_texto(mut h, ref f.maquina);
+    junta(mut h, f.canciones);
+    junta(mut h, f.segundos);
+    junta_si(mut h, f.favorita);
+}
+
+/// Un número que cambia si cambia algo de lo que se ve, menos las ondas, la partitura y el tiempo. Lo que aquí se olvide tarda un segundo en
+/// verse, que es cada cuánto se pinta todo.
+fn firma(a: ref App, an: I32, al: I32) -> U64 effects { alloc } {
+    let mut h: U64 = 1469598103934665603;
+    for x in [an, al, a.raton_x + 100000, a.raton_y + 100000, (a.volumen * 10000.0).to_i64()] { junta(mut h, x); }
+    for x in iconos.altos_barras(fuerza(ref a)) { junta(mut h, x); }
+    for x in [a.fichas.len(), a.pestana, a.elegida, a.primera, a.cola.len(), a.va, a.menu.len(), a.mis.len(), a.faltan.len(), a.llegan.len(), a.web.total, a.web.que, a.web.abierto, a.web.baja.len()] { junta(mut h, x); }
+    for x in [a.lista + 1, a.aqui + 1, a.nombra + 1] { junta(mut h, x & 1099511627775); }
+    for x in [a.lugar, a.orden, a.arrastra] { junta(mut h, x); }
+    for x in [a.pregunta, a.en_cola, a.en_marcha, a.al_azar, a.repite, a.partitura, a.completa, a.en_video, a.hay_musica, a.igual.sin_red, enlinea.ocupada(ref a.web), enlinea.conectada(ref a.web)] { junta_si(mut h, x); }
+    junta_texto(mut h, ref a.busca);
+    junta_texto(mut h, ref a.aviso);
+    junta_texto(mut h, ref a.fallo_web);
+    junta_texto(mut h, ref a.suena);
+    junta_texto(mut h, ref a.de_donde);
+    junta_texto(mut h, ref a.carpeta);
+    for n in a.nombres { junta_texto(mut h, ref n); }
+    for m in a.mis { junta_texto(mut h, ref m.nombre); junta(mut h, m.cuantas & 1099511627775); }
+    for f in a.actual { junta_ficha(mut h, ref f); }
+    for s in a.sonando {
+        junta_texto(mut h, ref s.c.titulo);
+        for x in [s.c.cual, s.c.canciones, s.canales, s.oido.len()] { junta(mut h, x); }
+    }
+    let filas: U64 = al / 26 + 1;
+    for k in 0..filas { if a.primera + k < a.fichas.len() { junta_ficha(mut h, ref a.fichas[a.primera + k]); } }
+    h
+}
+
+fn firma_barra(a: ref App, pendientes: U64, an: I32) -> U64 {
+    let v = por_donde(ref a, pendientes);
+    let mut h: U64 = 1469598103934665603;
+    junta(mut h, v[0] / 48000);
+    junta(mut h, v[1]);
+    junta(mut h, hecho_barra(v, an));
+    h
+}
+
+/// Lo mismo que `pinta`, pero sobre lo que ya había: si solo suena una canción, rehace las ondas, la partitura cuando cambia de fila y la
+/// barra cuando avanza. Ante la duda, y una vez por segundo, lo pinta todo. En `p.trozos` queda lo que ha cambiado. `todo` es que ha pasado
+/// algo: una tecla, el ratón, la web.
+pub fn repinta(l: mut Lienzo, t: mut Letras, a: ref App, pendientes: U64, p: mut Pintado, todo: Bool, ahora: U64) effects { extern, alloc } {
+    let f = firma(ref a, l.an, l.al);
+    let atras = pendientes / 8;
+    let sola = a.sonando.len() > 0 and a.actual.len() > 0 and not a.en_video and not a.completa and a.menu.len() == 0 and not a.pregunta and a.arrastra == 0 and not tocador_salta(ref a);
+    let x = ancho_lista() + 28;
+    let an = l.an - x - 28;
+    let hueco = l.al - alto_cabeza() - alto_pie() - 14;
+    let con_rejilla = con_partitura(ref a) and a.partitura and hueco > 220;
+    let arriba = if con_rejilla { estilo.menor(hueco / 4, 130) } else { hueco };
+    p.trozos = [];
+    if todo or not sola or f != p.firma or ahora >= p.cuando + 1000 {
+        pinta(mut l, mut t, ref a, pendientes);
+        p.firma = f;
+        p.cuando = ahora;
+        p.ondas = [];
+        p.rejilla = if sola and con_rejilla { rejilla.firma(ref a.sonando[0], atras, hueco - arriba - 8) } else { 0 };
+        p.barra = firma_barra(ref a, pendientes, l.an);
+        apunta_trozo(mut p, 0, 0, l.an, l.al);
+        return ();
+    }
+    let color = color_de(ref a.actual[0].formato);
+    // El letrero de debajo del ratón va encima de todo: se repone en lo que se rehace, que tiene que estar limpio porque transparenta.
+    let letrero = ayuda(mut t, ref a, l.an, l.al) != "";
+    mueve_ondas(mut l, ref a.sonando[0], atras, color, x, alto_cabeza(), an, arriba, con_rejilla, letrero, mut p);
+    if con_rejilla {
+        let y = alto_cabeza() + arriba + 8;
+        let r = rejilla.firma(ref a.sonando[0], atras, hueco - arriba - 8);
+        if r != p.rejilla {
+            p.rejilla = r;
+            lienzo.caja(mut l, x, y, an, hueco - arriba - 8, fondo());
+            rejilla.pinta(mut l, mut t, ref a.sonando[0], atras, color, x, y, an, hueco - arriba - 8);
+            apunta_trozo(mut p, x, y, an, hueco - arriba - 8);
+        }
+    }
+    let b = firma_barra(ref a, pendientes, l.an);
+    if b != p.barra {
+        p.barra = b;
+        let y = l.al - alto_pie();
+        lienzo.caja(mut l, ancho_lista(), y, l.an - ancho_lista(), alto_barra(), fondo());
+        pinta_barra(mut l, mut t, ref a, pendientes);
+        apunta_trozo(mut p, ancho_lista(), y, l.an - ancho_lista(), alto_barra());
+    }
+    if letrero {
+        let mut k: U64 = 0;
+        while k + 3 < p.trozos.len() {
+            lienzo.recorta(mut l, p.trozos[k], p.trozos[k + 1], p.trozos[k + 2], p.trozos[k + 3]);
+            pinta_ayuda(mut l, mut t, ref a);
+            k += 4;
+        }
+        lienzo.entero(mut l);
+    }
 }
 
 /// Qué hace el botón que hay debajo del ratón, para los que solo llevan un dibujo.

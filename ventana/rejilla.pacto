@@ -42,6 +42,25 @@ fn de_oido(s: ref Tocador, fila: U64, canal: U64) -> Casilla effects { alloc } {
     }
 }
 
+/// Un número que cambia cuando cambia lo que se ve de la partitura, en `al` de alto.
+pub fn firma(s: ref Tocador, atras: U64, al: I32) -> U64 {
+    let suya = tocador.fila(ref s, atras);
+    let mut h: U64 = (suya + 1) *% 1099511628211;
+    if s.oido.len() > 0 {
+        // De oído, lo escrito en una fila puede cambiar mientras suena.
+        let filas: U64 = estilo.mayor(al / alto_fila(), 0);
+        h = (h ^ s.oido[0].fila) *% 1099511628211;
+        for k in 0..filas + 3 {
+            if suya + 3 >= k {
+                let f = suya + 3 - k;
+                h = (h ^ (if oido.esta(ref s.oido[0], f) { f + 1 } else { 0 })) *% 1099511628211;
+                for c in 0..s.canales { h = (h ^ oido.casilla(ref s.oido[0], f, c)) *% 1099511628211; }
+            }
+        }
+    }
+    h
+}
+
 /// Dibuja la partitura. `atras` son los puntos de onda que aún no han salido por los altavoces.
 pub fn pinta(l: mut Lienzo, t: mut Letras, s: ref Tocador, atras: U64, color: U32, x: I32, y: I32, an: I32, al: I32) effects { extern, alloc } {
     let filas = (al - 26) / alto_fila();
