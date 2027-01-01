@@ -81,7 +81,7 @@ También obedece a las teclas multimedia del escritorio.
 - **Commodore 64 y VIC-20:** SID, GoatTracker (1 y 2), Sidplayer (las miles de canciones `.mus` de la revista COMPUTE!, también en estéreo para dos chips), CyberTracker, VIC-Tracker.
 - **Spectrum, CPC y SAM Coupé:** AY, VTX, de PT1 a PT3, STC, ASC, SQT, Beepola, TurboFM, Starkos, Arkos Tracker 2 y 3.
 - **Atari:** SNDH, SC68, YMST (las de Atari ST preparadas para MYST, del Amiga), YM, MusicMon 2, SidSound Designer, Magic Synth, SAP.
-- **Consolas:** NES (NSF y módulos de FamiTracker, también con los chips VRC6, VRC7, MMC5, Namco 163, Sunsoft 5B y el de discos), Super Nintendo (SPC y SNSF), Game Boy (GBS), Game Boy Advance (GSF), Nintendo DS (2SF, los que usan el programa de música de Nintendo), PC Engine (HES), PlayStation (PSF), Sega Saturn (SSF), Dreamcast (DSF), Mega Drive (VGM, VGZ y GYM), Master System, Game Gear y ColecoVision (SGC, VGM y VGZ).
+- **Consolas:** NES (NSF y módulos de FamiTracker, también con los chips VRC6, VRC7, MMC5, Namco 163, Sunsoft 5B y el de discos), Super Nintendo (SPC y SNSF), Game Boy (GBS), Game Boy Advance (GSF), Nintendo DS (2SF, los que usan el programa de música de Nintendo), PC Engine (HES), PlayStation (PSF), PlayStation 2 (PSF2), Sega Saturn (SSF), Dreamcast (DSF), Mega Drive (VGM, VGZ y GYM), Master System, Game Gear y ColecoVision (SGC, VGM y VGZ).
 - **Varias a la vez:** DefleMask, para Mega Drive, Master System, Game Boy, PC Engine, NES, Commodore 64 y las recreativas con YM2151 (las de Neo Geo, no).
 - **Recreativas:** las de Capcom con chip QSound (QSF).
 - **MSX y ordenadores japoneses:** KSS, MGSDRV, MPK, MoonBlaster, MuSICA, FAC SoundTracker, MDX, S98, PMD, FMP, EUP.

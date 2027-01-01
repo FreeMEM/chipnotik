@@ -3,10 +3,15 @@ module maquinas.psx level 1
 use comun.bytes
 use maquinas.spu
 use maquinas.spu.{Spu}
+use maquinas.spu2
+use maquinas.spu2.{Spu2}
 
 // La PlayStation, lo justo para que toque: su procesador R3000, la memoria, los relojes, los avisos y las copias. En vez de su programa de
 // fábrica, que tiene dueño, las llamadas que le hacen los juegos se atienden aquí: en los sitios de la memoria donde estaría se deja una
 // orden que el procesador no tiene, y al llegar a ella se hace lo que toque. Hecho con los documentos de Martin Korth (psx-spx).
+//
+// La PlayStation 2 lleva dentro este mismo procesador para el sonido, con tres relojes más, dos copias para la música y otro chip. Con
+// `dos` lleno, esto es esa parte de la segunda consola; lo que le piden los programas a su sistema lo atiende maquinas/iop.pacto.
 
 /// Un suceso de los que reparte el sistema.
 type Aviso { clase: U32, espec: U32, modo: U32, que: U32, estado: U32 }
@@ -25,10 +30,13 @@ pub type Psx {
     ram: List[U32], rapida: List[U32], io: List[U32],
     avisos: U32, tapa: U32,
     /// Los relojes: sus mandos, hasta dónde cuentan, cuándo estaban a cero y cuándo avisan.
-    modo: Array[U32, 3], meta: Array[U32, 3], cero: Array[U64, 3], toca: Array[U64, 3],
+    modo: Array[U32, 6], meta: Array[U32, 6], cero: Array[U64, 6], toca: Array[U64, 6],
     pantalla: U64, por_pantalla: U64, copia: U64, suceso: U64,
     parpadeo: U32,
     spu: Spu,
+    /// Lo de la segunda consola: su chip de sonido, cuándo acaban sus copias, cuáles han acabado, lo que se toca según llega (dónde está y cuántos
+    /// instantes quedan), lo que le piden al sistema, y cuándo hay algo que atender fuera de aquí.
+    dos: List[Spu2], copia_dos: U64, acabadas: U32, tira: Array[U32, 2], quedan: Array[U64, 2], llama: U32, externo: U64,
     /// Los instantes de sonido hechos, y los que esperan a que se los lleven.
     hechos: U64,
     izq: List[F32], der: List[F32], n: U64,
@@ -74,9 +82,9 @@ pub fn nueva() -> Psx effects { alloc } {
     for _i in 0..8192 { izq.push(0.0); der.push(0.0); }
     Psx {
         r: Array.fill(0), hi: 0, lo: 0, pc: 0, sig: 4, sr: 1073742849, causa: 0, epc: 0, t: 1073741824, ram: ram, rapida: ceros(256), io: ceros(1024), avisos: 0, tapa: 0,
-        modo: [0, 0, 0], meta: [0, 0, 0], cero: [1073741824, 1073741824, 1073741824], toca: [9223372036854775807, 9223372036854775807, 9223372036854775807],
+        modo: Array.fill(0), meta: Array.fill(0), cero: Array.fill(1073741824), toca: Array.fill(9223372036854775807),
         pantalla: 1074306869, por_pantalla: 565045, copia: 9223372036854775807, suceso: 1073741824, parpadeo: 0,
-        spu: spu.nueva(), hechos: 0, izq: izq, der: der, n: 0, sucesos: [], cadenas: [0, 0, 0, 0], gancho: 0, solo: [true, true, true, true], guardado: Array.fill(0),
+        spu: spu.nueva(), dos: [], copia_dos: 9223372036854775807, acabadas: 0, tira: [0, 0], quedan: [0, 0], llama: 0, externo: 9223372036854775807, hechos: 0, izq: izq, der: der, n: 0, sucesos: [], cadenas: [0, 0, 0, 0], gancho: 0, solo: [true, true, true, true], guardado: Array.fill(0),
         dentro: false, repartido: false, vuelve: false, llamadas: [], luego: 0, hilos: [Array.fill(0)], hilo: 0, monton: 0, azar: 1, duerme: false, colgado: false, marca: 0, copia_r: Array.fill(0), toco: false,
     }
 }
@@ -110,32 +118,46 @@ pub fn sesenta(m: mut Psx) { m.por_pantalla = 565045; }
 
 // ---- La memoria ----
 
-fn pon8(m: mut Psx, a: U32, v: U32) {
+/// Escribe un byte en la memoria.
+pub fn pon8(m: mut Psx, a: U32, v: U32) {
     let k = (a & 2097151) >> 2;
     let c = (a & 3) * 8;
     m.ram[k] = m.ram[k] & (4294967295 ^ (255 << c)) | (v & 255) << c;
 }
 fn ram8(m: ref Psx, a: U32) -> U32 { (m.ram[(a & 2097151) >> 2] >> ((a & 3) * 8)) & 255 }
 
-fn lee32(m: mut Psx, a: U32) -> U32 {
+/// Lee cuatro bytes de donde sea.
+pub fn lee32(m: mut Psx, a: U32) -> U32 {
     let f = a & 536870911;
     if f < 8388608 { return m.ram[(f & 2097151) >> 2]; }
     if f >= 528482304 and f < 528483328 { return m.rapida[(f & 1023) >> 2]; }
     if f >= 528486400 and f < 528490496 { return lee_io(mut m, f & 4092) & 65535 | (lee_io(mut m, f & 4092 | 2) & 65535) << 16; }
+    if f >= 529530880 and f < 529532928 { return lee_dos(mut m, f & 2044) | lee_dos(mut m, f & 2044 | 2) << 16; }
     0
 }
-fn lee16(m: mut Psx, a: U32) -> U32 {
+fn lee_dos(m: mut Psx, b: U32) -> U32 {
+    m.toco = true;
+    if m.dos.len() == 0 { return 0; }
+    suena(mut m);
+    if b & 1023 == 428 { return spu2.saca(mut m.dos[0], b >> 10); }
+    spu2.lee(ref m.dos[0], b)
+}
+/// Lee dos bytes.
+pub fn lee16(m: mut Psx, a: U32) -> U32 {
     let f = a & 536870911;
     if f >= 528486400 and f < 528490496 { return lee_io(mut m, f & 4094) & 65535; }
+    if f >= 529530880 and f < 529532928 { return lee_dos(mut m, f & 2046); }
     (lee32(mut m, a) >> ((a & 2) * 8)) & 65535
 }
-fn lee8(m: mut Psx, a: U32) -> U32 {
+/// Lee un byte.
+pub fn lee8(m: mut Psx, a: U32) -> U32 {
     let f = a & 536870911;
     if f >= 528486400 and f < 528490496 { return (lee_io(mut m, f & 4094) >> ((a & 1) * 8)) & 255; }
     (lee32(mut m, a) >> ((a & 3) * 8)) & 255
 }
 
-fn pon(m: mut Psx, a: U32, v: U32, ancho: U32) {
+/// Escribe uno, dos o cuatro bytes donde sea.
+pub fn pon(m: mut Psx, a: U32, v: U32, ancho: U32) {
     m.toco = true;
     let f = a & 536870911;
     if f < 8388608 {
@@ -164,6 +186,12 @@ fn pon(m: mut Psx, a: U32, v: U32, ancho: U32) {
             return ();
         }
         pon_io(mut m, b & 4094, v, ancho);
+        return ();
+    }
+    if f >= 529530880 and f < 529532928 and m.dos.len() > 0 {
+        suena(mut m);
+        spu2.pon(mut m.dos[0], f & 2046, v);
+        if ancho == 4 { spu2.pon(mut m.dos[0], f & 2044 | 2, v >> 16); }
     }
 }
 
@@ -186,6 +214,14 @@ fn lee_io(m: mut Psx, b: U32) -> U32 requires b < 4096 "hay cuatro kilobytes" {
         if q == 4 { let v = m.modo[k]; m.modo[k] = v & 59391; return v; }
         return if q == 8 { m.meta[k] } else { 0 };
     }
+    if b >= 1152 and b < 1200 and m.dos.len() > 0 {
+        let k = 3 + ((b - 1152) >> 4);
+        let q = b & 12;
+        if k > 5 { return 0; }
+        if q == 0 { return cuenta(ref m, k) >> alto; }
+        if q == 4 { let v = m.modo[k]; m.modo[k] = v & 59391; return v >> alto; }
+        return if q == 8 { m.meta[k] >> alto } else { 0 };
+    }
     // La pantalla: siempre lista, y cambiando de campo cada vez que se mira.
     if b >= 2068 and b < 2072 { if alto == 16 { m.parpadeo = m.parpadeo ^ 32768; } return if alto == 16 { 7170 | m.parpadeo } else { 0 }; }
     if b == 68 { return 7; }
@@ -207,6 +243,16 @@ fn pon_io(m: mut Psx, b: U32, v: U32, ancho: U32) requires b < 4096 "hay cuatro 
         if q < 12 { cita(mut m, k); }
         return ();
     }
+    if b >= 1152 and b < 1200 and m.dos.len() > 0 {
+        let k = 3 + ((b - 1152) >> 4);
+        let q = b & 12;
+        if k > 5 or c != 0 { return (); }
+        if q == 0 { m.cero[k] = m.t - cada(ref m, k) * v; }
+        if q == 4 { m.modo[k] = v & 65535 | 1024; m.cero[k] = m.t; }
+        if q == 8 { m.meta[k] = v; }
+        if q < 12 { cita(mut m, k); }
+        return ();
+    }
     if b == 244 {
         // Los avisos de las copias: los de arriba se quitan escribiendo un uno.
         let antes = m.io[61];
@@ -218,6 +264,11 @@ fn pon_io(m: mut Psx, b: U32, v: U32, ancho: U32) requires b < 4096 "hay cuatro 
     let k = b >> 2;
     let tapa: U32 = if ancho == 4 { 4294967295 } else { 65535 << c };
     m.io[k] = if ancho == 4 { v } else { m.io[k] & (4294967295 ^ tapa) | (v & 65535) << c };
+    if m.dos.len() > 0 {
+        if (b == 200 or b == 202) and m.io[50] & 16777216 != 0 { copia_dos(mut m, 0, 48); }
+        if (b == 1288 or b == 1290) and m.io[322] & 16777216 != 0 { copia_dos(mut m, 1, 320); }
+        return ();
+    }
     if b >= 128 and b < 240 and b & 12 == 8 and m.io[k] & 16777216 != 0 { copia_nueva(mut m, (b - 128) >> 4); }
 }
 
@@ -255,6 +306,37 @@ fn copia_nueva(m: mut Psx, k: U32) requires k < 7 "hay siete copias" {
     termina(mut m, k);
 }
 
+/// Una copia entre la memoria y un núcleo del chip de la segunda consola. Si el núcleo la pide según la toca, no va a su memoria: dura lo que
+/// suena, en trozos de 256 instantes de un lado y 256 del otro.
+fn copia_dos(m: mut Psx, k: U64, i: U64) requires k < 2 and i < 400 and m.dos.len() > 0 "hay dos núcleos" {
+    suena(mut m);
+    let trozo: U64 = if m.io[i + 1] & 65535 == 0 { 65536 } else { m.io[i + 1] & 65535 };
+    let veces: U64 = if m.io[i + 1] >> 16 == 0 { 1 } else { m.io[i + 1] >> 16 };
+    let n: U64 = (trozo * veces) & 1048575;
+    let mut a = m.io[i] & 2097148;
+    let j: U32 = k;
+    let sigue = if k < m.dos[0].n.len() { m.dos[0].n[k].reg[216 % m.dos[0].n[k].reg.len()] & 1 << j != 0 } else { false };
+    let mut tarda: U64 = n * 4 + 64;
+    if sigue and m.io[i + 2] & 1 == 1 {
+        m.tira[k] = a;
+        m.quedan[k] = n / 256 * 256;
+        tarda = m.quedan[k] * 768 + 64;
+    } else {
+        for _j in 0..n {
+            if k < m.dos[0].n.len() {
+                if m.io[i + 2] & 1 == 1 { let v = m.ram[a >> 2]; spu2.mete(mut m.dos[0], k, v & 65535); spu2.mete(mut m.dos[0], k, v >> 16); } else {
+                    let bajo = spu2.saca(mut m.dos[0], k);
+                    m.ram[a >> 2] = bajo | spu2.saca(mut m.dos[0], k) << 16;
+                }
+            }
+            a = (a + 4) & 2097148;
+        }
+        m.io[i] = a;
+    }
+    if k == 0 { m.copia = m.t + tarda; } else { m.copia_dos = m.t + tarda; }
+    siguiente(mut m);
+}
+
 fn termina(m: mut Psx, k: U32) requires k < 7 "hay siete copias" {
     if m.io[61] & 65536 << k != 0 { m.io[61] = m.io[61] | 16777216 << k; }
     junta_copias(mut m);
@@ -271,22 +353,24 @@ fn mira_spu(m: mut Psx) { if m.spu.avisa and not m.spu.sordo { m.avisos = m.avis
 
 // ---- Los relojes ----
 
-fn cada(m: ref Psx, k: U64) -> U64 requires k < 3 "hay tres relojes" {
+fn cada(m: ref Psx, k: U64) -> U64 requires k < 6 "hay seis relojes" {
     let v = m.modo[k];
     if k == 2 { return if v & 512 != 0 { 8 } else { 1 }; }
+    if k > 3 { let q: Array[U64, 4] = [1, 8, 16, 256]; return q[(v >> 13) & 3]; }
     if v & 256 == 0 { return 1; }
-    if k == 0 { 5 } else { 2153 }
+    if k == 0 { 5 } else { if m.dos.len() > 0 { 2343 } else { 2153 } }
 }
-fn largo(m: ref Psx, k: U64) -> U64 requires k < 3 "hay tres relojes" { if m.modo[k] & 8 != 0 and m.meta[k] > 0 { m.meta[k] } else { 65536 } }
-fn cuenta(m: ref Psx, k: U64) -> U32 requires k < 3 "hay tres relojes" { if m.t < m.cero[k] { return 0; } ((m.t - m.cero[k]) / cada(ref m, k) % largo(ref m, k)) & 65535 }
+fn largo(m: ref Psx, k: U64) -> U64 requires k < 6 "hay seis relojes" { if m.modo[k] & 8 != 0 and m.meta[k] > 0 { m.meta[k] } else { if k > 2 { 4294967296 } else { 65536 } } }
+/// Por dónde va un reloj.
+pub fn cuenta(m: ref Psx, k: U64) -> U32 requires k < 6 "hay seis relojes" { if m.t < m.cero[k] { return 0; } ((m.t - m.cero[k]) / cada(ref m, k) % largo(ref m, k)) & 4294967295 }
 
 /// Calcula cuándo avisará un reloj la próxima vez.
-fn cita(m: mut Psx, k: U64) requires k < 3 "hay tres relojes" {
+pub fn cita(m: mut Psx, k: U64) requires k < 6 "hay seis relojes" {
     let v = m.modo[k];
     m.toca[k] = 9223372036854775807;
     if v & 48 != 0 {
         let vuelta = largo(ref m, k) * cada(ref m, k);
-        let punto: U64 = if v & 16 != 0 and m.meta[k] > 0 { cada(ref m, k) * m.meta[k] } else { 65535 * cada(ref m, k) };
+        let punto: U64 = if v & 16 != 0 and m.meta[k] > 0 { cada(ref m, k) * m.meta[k] } else { (if k > 2 { 4294967295 } else { 65535 }) * cada(ref m, k) };
         let mut x = m.cero[k] + punto;
         if x <= m.t { x += ((m.t - x) / vuelta + 1) * vuelta; }
         m.toca[k] = x;
@@ -294,9 +378,12 @@ fn cita(m: mut Psx, k: U64) requires k < 3 "hay tres relojes" {
     siguiente(mut m);
 }
 
-fn siguiente(m: mut Psx) {
+/// Apunta cuándo pasa lo próximo.
+pub fn siguiente(m: mut Psx) {
     let mut s = if m.pantalla < m.copia { m.pantalla } else { m.copia };
-    for k in 0..3 { if m.toca[k] < s { s = m.toca[k]; } }
+    if m.copia_dos < s { s = m.copia_dos; }
+    if m.externo < s { s = m.externo; }
+    for k in 0..6 { if m.toca[k] < s { s = m.toca[k]; } }
     m.suceso = s;
 }
 
@@ -317,18 +404,39 @@ fn sucede(m: mut Psx) {
 // ---- El sonido ----
 
 /// Hace sonar todo hasta ahora. Cada instante son 768 ciclos.
-fn suena(m: mut Psx) {
+pub fn suena(m: mut Psx) {
     let hasta = (m.t - 1073741824) / 768;
     while m.hechos < hasta {
+        if m.dos.len() > 0 {
+            for k in 0..2 { if m.quedan[k] > 0 { llega(mut m, k); } }
+            spu2.corre(mut m.dos[0]);
+            if m.n < m.izq.len() { m.izq[m.n] = m.dos[0].izq.to_f32(); m.der[m.n] = m.dos[0].der.to_f32(); m.n += 1; }
+            m.hechos += 1;
+            continue;
+        }
         spu.corre(mut m.spu);
         if m.n < m.izq.len() { m.izq[m.n] = m.spu.izq.to_f32(); m.der[m.n] = m.spu.der.to_f32(); m.n += 1; }
         m.hechos += 1;
     }
 }
 
+/// El instante siguiente de una copia que se toca según llega.
+fn llega(m: mut Psx, k: U64) requires k < 2 and m.dos.len() > 0 "hay dos núcleos" {
+    let i: U32 = (256 - (m.quedan[k] & 255)) & 255;
+    let a = m.tira[k] + i * 2;
+    let x = m.ram[(a & 2097151) >> 2] >> ((a & 2) * 8);
+    let b = a + 512;
+    let y = m.ram[(b & 2097151) >> 2] >> ((b & 2) * 8);
+    m.quedan[k] -= 1;
+    if i == 255 { m.tira[k] = m.tira[k] + 1024; }
+    let calla = m.quedan[k] == 0;
+    if k < m.dos[0].n.len() { m.dos[0].n[k].llega = [if calla { 0 } else { spu.con_signo(x) }, if calla { 0 } else { spu.con_signo(y) }]; }
+}
+
 // ---- El sistema ----
 
-fn guarda(m: ref Psx, pc: U32) -> Array[U32, 36] {
+/// Los registros, para volver luego: los treinta y dos, los dos de multiplicar, por dónde va y las interrupciones.
+pub fn guarda(m: ref Psx, pc: U32) -> Array[U32, 36] {
     let mut a: Array[U32, 36] = Array.fill(0);
     for i in 0..32 { a[i] = m.r[i]; }
     a[32] = m.hi;
@@ -337,14 +445,16 @@ fn guarda(m: ref Psx, pc: U32) -> Array[U32, 36] {
     a[35] = m.sr;
     a
 }
-fn repon(m: mut Psx, a: ref Array[U32, 36]) {
+/// Vuelve a unos registros guardados.
+pub fn repon(m: mut Psx, a: ref Array[U32, 36]) {
     for i in 1..32 { m.r[i] = a[i]; }
     m.hi = a[32];
     m.lo = a[33];
     ve(mut m, a[34]);
     m.sr = a[35];
 }
-fn ve(m: mut Psx, a: U32) { m.pc = a & 4294967292; m.sig = m.pc +% 4; }
+/// Sigue por otro sitio.
+pub fn ve(m: mut Psx, a: U32) { m.pc = a & 4294967292; m.sig = m.pc +% 4; }
 
 /// Vuelve de una interrupción adonde se estaba.
 fn regresa(m: mut Psx) {
@@ -440,14 +550,18 @@ fn reparte(m: mut Psx, clase: U32, espec: U32, apunta: Bool) effects { alloc } {
     if va != 0 { ve(mut m, va); }
 }
 
-fn texto_largo(m: ref Psx, a: U32) -> U32 { let mut n: U32 = 0; while n < 65536 and ram8(ref m, a +% n) != 0 { n += 1; } n }
-fn mueve(m: mut Psx, d: U32, s: U32, cuantos: U32) {
+/// Lo que mide un texto acabado en cero.
+pub fn texto_largo(m: ref Psx, a: U32) -> U32 { let mut n: U32 = 0; while n < 65536 and ram8(ref m, a +% n) != 0 { n += 1; } n }
+/// Copia bytes de un sitio a otro, aunque se pisen.
+pub fn mueve(m: mut Psx, d: U32, s: U32, cuantos: U32) {
     let n = if cuantos > 2097152 { 0 } else { cuantos };
     if d > s and d < s +% n { let mut i = n; while i > 0 { i -= 1; let v = lee8(mut m, s +% i); pon(mut m, d +% i, v, 1); } } else { for i in 0..n { let v = lee8(mut m, s +% i); pon(mut m, d +% i, v, 1); } }
     m.t += n;
 }
-fn rellena(m: mut Psx, d: U32, v: U32, cuantos: U32) { let n = if cuantos > 2097152 { 0 } else { cuantos }; for i in 0..n { pon(mut m, d +% i, v, 1); } m.t += n; }
-fn compara(m: mut Psx, a: U32, b: U32, n: U32, texto: Bool) -> U32 {
+/// Llena un trozo con el mismo byte.
+pub fn rellena(m: mut Psx, d: U32, v: U32, cuantos: U32) { let n = if cuantos > 2097152 { 0 } else { cuantos }; for i in 0..n { pon(mut m, d +% i, v, 1); } m.t += n; }
+/// La resta de los primeros bytes distintos, o 0. Con `texto`, para en el cero.
+pub fn compara(m: mut Psx, a: U32, b: U32, n: U32, texto: Bool) -> U32 {
     let mut i: U32 = 0;
     while i < n and i < 2097152 {
         let x = lee8(mut m, a +% i);
@@ -592,6 +706,7 @@ fn sistema(m: mut Psx, lista: U32, f: U32) -> Bool effects { alloc } {
 
 /// Una de las puertas del sistema.
 fn puerta(m: mut Psx, n: U32) effects { alloc } {
+    if m.dos.len() > 0 { m.llama = n; return (); }
     if n == 4 { atiende(mut m); return (); }
     if n == 5 { if m.dentro { prosigue(mut m); } else { m.duerme = true; ve(mut m, 2147483904); } return (); }
     if n > 0 and n < 4 { m.t += 40; let f = m.r[9] & 255; if sistema(mut m, n - 1, f) { let a = m.r[31]; ve(mut m, a); } return (); }
@@ -606,7 +721,8 @@ fn sin(x: I64) -> U32 { x & 4294967295 }
 fn negativo(v: U32) -> Bool { v > 2147483647 }
 fn corre_der(v: U32, n: U32) -> U32 { if n == 0 { return v; } if negativo(v) { v >> n | (4294967295 << (32 - n)) & 4294967295 } else { v >> n } }
 
-fn orden(m: mut Psx, w: U32) effects { alloc } {
+/// Hace una orden.
+pub fn orden(m: mut Psx, w: U32) effects { alloc } {
     let op = w >> 26;
     let s = m.r[(w >> 21) & 31];
     let jt = (w >> 16) & 31;
@@ -721,7 +837,7 @@ fn orden(m: mut Psx, w: U32) effects { alloc } {
 }
 
 /// Un salto atrás corto. Si se llega dos veces con todo igual, el juego solo espera: no pasará nada hasta lo próximo.
-fn gira(m: mut Psx) -> Bool {
+pub fn gira(m: mut Psx) -> Bool {
     let mut igual = not m.toco and m.marca == m.sig;
     if igual { for i in 1..32 { if m.r[i] != m.copia_r[i] { igual = false; } } }
     if not igual { m.marca = m.sig; m.toco = false; for i in 1..32 { m.copia_r[i] = m.r[i]; } }

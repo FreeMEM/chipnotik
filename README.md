@@ -81,7 +81,7 @@ It also answers to the media keys of your desktop.
 - **Commodore 64 and VIC-20:** SID, GoatTracker (1 and 2), Sidplayer (the thousands of `.mus` songs of COMPUTE!, also in stereo for two chips), CyberTracker, VIC-Tracker.
 - **Spectrum, CPC and SAM Coupé:** AY, VTX, PT1 to PT3, STC, ASC, SQT, Beepola, TurboFM, Starkos, Arkos Tracker 2 and 3.
 - **Atari:** SNDH, SC68, YMST (Atari ST tunes prepared for MYST on the Amiga), YM, MusicMon 2, SidSound Designer, Magic Synth, SAP.
-- **Consoles:** NES (NSF and FamiTracker modules, also with the VRC6, VRC7, MMC5, Namco 163, Sunsoft 5B and disk system chips), Super Nintendo (SPC and SNSF), Game Boy (GBS), Game Boy Advance (GSF), Nintendo DS (2SF, those that use Nintendo's own music driver), PC Engine (HES), PlayStation (PSF), Sega Saturn (SSF), Dreamcast (DSF), Mega Drive (VGM, VGZ and GYM), Master System, Game Gear and ColecoVision (SGC, VGM and VGZ).
+- **Consoles:** NES (NSF and FamiTracker modules, also with the VRC6, VRC7, MMC5, Namco 163, Sunsoft 5B and disk system chips), Super Nintendo (SPC and SNSF), Game Boy (GBS), Game Boy Advance (GSF), Nintendo DS (2SF, those that use Nintendo's own music driver), PC Engine (HES), PlayStation (PSF), PlayStation 2 (PSF2), Sega Saturn (SSF), Dreamcast (DSF), Mega Drive (VGM, VGZ and GYM), Master System, Game Gear and ColecoVision (SGC, VGM and VGZ).
 - **Several at once:** DefleMask, for Mega Drive, Master System, Game Boy, PC Engine, NES, Commodore 64 and arcade boards with the YM2151 (not the Neo Geo ones).
 - **Arcade:** Capcom boards with the QSound chip (QSF).
 - **MSX and Japanese computers:** KSS, MGSDRV, MPK, MoonBlaster, MuSICA, FAC SoundTracker, MDX, S98, PMD, FMP, EUP.
