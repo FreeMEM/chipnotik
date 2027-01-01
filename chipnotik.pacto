@@ -2,6 +2,7 @@ module chipnotik level 1
 
 use bibliotecas.mando
 use bibliotecas.sdl
+use bibliotecas.sistema
 use ventana.lienzo
 use ventana.retro
 use ventana.estilo
@@ -12,7 +13,8 @@ use ventana.estilo
 // Mayús, las flechas cambian de canción dentro del fichero; con Control, de fichero y de volumen. Control+F marca como
 // favorita, Control+S pone al azar, Control+R repite, Control+G quita o pone que todas suenen igual de fuerte, F11 llena la
 // pantalla, Control+O elige otra carpeta de música, Control+E pasa a la web o vuelve y Control+Q sale. Lo que se arrastra a la
-// ventana se añade y suena. Control+K enseña la cola, y Control+N o el botón derecho añaden a ella la elegida.
+// ventana se añade y suena. Control+K enseña la cola, y Control+N añade a ella la elegida. El botón derecho abre un menú con lo
+// que se puede hacer con una canción.
 
 fn main(salida: Key[Console], leer: Key[FsRead], escribir: Key[FsWrite], tiempo: Key[Clock]) -> Result[(), Text] effects { par, extern, console.print, alloc, clock.read, fs.read, fs.write } {
     let db = retro.abre_coleccion(ref leer, ref escribir)?;
@@ -21,6 +23,7 @@ fn main(salida: Key[Console], leer: Key[FsRead], escribir: Key[FsWrite], tiempo:
     let mut t = estilo.abre_letras()?;
     let mut a = retro.nueva(ref leer, ref db, sdl.ahora());
     retro.pon_volumen(mut a, ref s, 0.85);
+    sistema.empieza();
     let mut l = lienzo.nuevo(1120, 720);
     // Sin escritorio que escuche, se queda vacío.
     let escritorio = mando.abrir(ref "chipnotik", ref "Chipnotik");

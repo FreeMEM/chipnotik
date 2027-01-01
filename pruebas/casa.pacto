@@ -1,0 +1,8 @@
+module pruebas.casa level 1
+
+use bibliotecas.red
+
+// Con qué web hablaría y cómo se presenta. CHIPNOTIK_WEB solo vale para un puerto de este ordenador:
+//   for w in http://127.0.0.1:3470 http://127.0.0.1:1@otra.web https://otra.web http://127.0.0.1:; do CHIPNOTIK_WEB=$w ./casa; done
+
+fn main(c: Key[Console]) -> () effects { extern, alloc, console.print } { c.print(red.que() + " " + red.casa()); }

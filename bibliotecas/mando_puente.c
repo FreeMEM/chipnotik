@@ -220,6 +220,47 @@ static bool cambia_texto(char **a, const uint8_t *b) {
     return true;
 }
 
+// ---- El aviso de que ha cambiado la canción, si la persona lo quiere y no tiene la ventana delante
+
+__attribute__((weak)) bool pacto_sdl_a_la_vista(void);
+static bool avisa;
+static uint32_t aviso;
+
+void pacto_mando_avisa(bool si) { avisa = si; }
+
+// El número que le ha dado el escritorio: el siguiente lo cambia, en vez de salir otro debajo.
+static int avisado(sd_bus_message *q, void *d, sd_bus_error *e) {
+    (void)d; (void)e;
+    uint32_t n = 0;
+    if (!sd_bus_message_is_method_error(q, NULL) && sd_bus_message_read(q, "u", &n) > 0) aviso = n;
+    return 0;
+}
+
+// El cuerpo de un aviso puede llevar etiquetas: lo que venga en un fichero, no.
+static void sin_etiquetas(char *a, size_t cabe, const char *b) {
+    size_t n = 0;
+    for (; *b; b++) {
+        const char *x = *b == '&' ? "&amp;" : *b == '<' ? "&lt;" : *b == '>' ? "&gt;" : NULL;
+        size_t k = x ? strlen(x) : 1;
+        if (n + k >= cabe) break;
+        memcpy(a + n, x ? x : b, k);
+        n += k;
+    }
+    // Si se ha cortado a mitad de una letra, fuera el trozo.
+    if (*b) while (n && (a[n - 1] & 0xC0) == 0x80) n--;
+    if (*b && n && (a[n - 1] & 0xC0) == 0xC0) n--;
+    a[n] = 0;
+}
+
+static void da_aviso(PactoMando *m) {
+    char cuerpo[600];
+    if (!avisa || !m->b || !*m->titulo || (pacto_sdl_a_la_vista && pacto_sdl_a_la_vista())) return;
+    sin_etiquetas(cuerpo, sizeof cuerpo, m->autor);
+    // Si nadie escucha los avisos, no pasa nada.
+    sd_bus_call_method_async(m->b, NULL, "org.freedesktop.Notifications", "/org/freedesktop/Notifications", "org.freedesktop.Notifications", "Notify", avisado, NULL,
+        "susssasa{sv}i", "Chipnotik", aviso, "chipnotik", m->titulo, cuerpo, 0, 2, "transient", "b", 1, "desktop-entry", "s", "chipnotik", 5000);
+}
+
 // Cuenta al escritorio lo que suena. Solo avisa de lo que ha cambiado.
 void pacto_mando_pon(PactoMando *m, int32_t estado, const uint8_t *titulo, const uint8_t *autor, double dura, double va, double volumen) {
     if (!m->b) return;
@@ -240,5 +281,5 @@ void pacto_mando_pon(PactoMando *m, int32_t estado, const uint8_t *titulo, const
     if (r >= 0 && volumenes) r = sd_bus_emit_properties_changed(m->b, SITIO, TOCADOR, "Volume", NULL);
     if (r >= 0 && podia != (estado && dura > 0)) r = sd_bus_emit_properties_changed(m->b, SITIO, TOCADOR, "CanSeek", NULL);
     if (r >= 0 && estado && !otra && (va - toca > 1 || toca - va > 1)) r = sd_bus_emit_signal(m->b, SITIO, TOCADOR, "Seeked", "x", micros(va));
-    vivo(m, r);
+    if (vivo(m, r) && estado == 1 && (otro_titulo || otro_autor)) da_aviso(m);
 }

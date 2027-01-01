@@ -6,7 +6,14 @@ extern "C" lib "libcurl" {
     type RedC drop pacto_red_cierra;
     fn pacto_red_abre() -> Option[RedC] effects { alloc };
     fn pacto_red_casa() -> CPtr[U8];
+    fn pacto_red_que() -> CPtr[U8];
     fn pacto_red_pide(r: ref RedC, url: ref Text, tope: I64) -> I32 effects { alloc };
+    fn pacto_red_pide_mia(r: ref RedC, ruta: ref Text, con: I32, manda: Bool, cuerpo: ref Text, tope: I64) -> I32 effects { alloc };
+    fn pacto_red_hay_llave(r: ref RedC) -> Bool;
+    fn pacto_red_lee_llave(r: ref RedC) -> Bool effects { fs.read };
+    fn pacto_red_pon_llave(r: ref RedC, llave: ref Text) -> Bool effects { fs.write };
+    fn pacto_red_olvida_llave(r: ref RedC) effects { fs.write };
+    fn pacto_red_pon_secreto(r: ref RedC, secreto: ref Text) -> Bool;
     fn pacto_red_mira(r: ref RedC, i: I32) -> I32 effects { alloc };
     fn pacto_red_largo(r: ref RedC, i: I32) -> I64;
     fn pacto_red_copia(r: ref RedC, i: I32, de: I64, a: mut Array[U8, 4096]) -> I32;
@@ -18,7 +25,17 @@ extern "C" lib "libcurl" {
 pub type Red { r: RedC }
 
 /// Cómo va una petición.
-pub enum Va { EnMarcha, Llego(datos: List[U8]), NoEsta, Falla }
+pub enum Va {
+    EnMarcha,
+    Llego(datos: List[U8]),
+    NoEsta,
+    Falla,
+    /// La cuenta ya no reconoce a este programa: la han desconectado desde la web.
+    NoVale,
+}
+
+/// Con qué se presenta el programa al pedir algo de la cuenta.
+pub enum Con { Nadie, Llave, Secreto }
 
 /// Prepara la red. No se conecta a nada hasta que se pide algo.
 pub fn abrir() -> Option[Red] effects { extern, alloc } {
@@ -31,12 +48,52 @@ pub fn casa() -> Text effects { extern, alloc } {
     t.unwrap_or("")
 }
 
+/// Qué Chipnotik es este, con el nombre que entiende la web: "linux", "amigaos4"…
+pub fn que() -> Text effects { extern, alloc } {
+    let t = unsafe "da siempre una cadena, y se copia" { Text.de_c(pacto_red_que()) };
+    t.unwrap_or("")
+}
+
 /// Empieza a bajar una dirección. Da el número de la petición, o -1 si hay demasiadas a la vez: se pide otra vez luego.
 pub fn pide(r: ref Red, url: ref Text, tope: I64) -> I32 effects { extern, alloc } requires tope > 0 "algo ocupará" {
     match url.con_cero() {
         None => -1,
         Some(z) => unsafe "z acaba en cero, y curl la copia" { pacto_red_pide(ref r.r, ref z, tope) },
     }
+}
+
+/// Pide algo a la web de Chipnotik en nombre de la cuenta. `ruta` empieza por "/api/escritorio/": la llave no sale a ningún otro
+/// sitio. Con `cuerpo`, se le manda; aunque vaya vacío.
+pub fn pide_mia(r: ref Red, ruta: ref Text, con: Con, cuerpo: Option[Text], tope: I64) -> I32 effects { extern, alloc } requires tope > 0 "algo ocupará" {
+    let que: I32 = match con { Con.Nadie => 0, Con.Llave => 1, Con.Secreto => 2 };
+    let manda = cuerpo.is_some();
+    let c = cuerpo.unwrap_or("");
+    match ruta.con_cero() {
+        None => -1,
+        Some(z) => match c.con_cero() {
+            None => -1,
+            Some(d) => unsafe "las dos acaban en cero, y curl las copia" { pacto_red_pide_mia(ref r.r, ref z, que, manda, ref d, tope) },
+        },
+    }
+}
+
+/// ¿Está conectado este programa a una cuenta?
+pub fn hay_llave(r: ref Red) -> Bool effects { extern } { unsafe "solo mira" { pacto_red_hay_llave(ref r.r) } }
+
+/// Recupera la llave guardada la última vez.
+pub fn lee_llave(r: ref Red) -> Bool effects { extern, fs.read } { unsafe "lee un fichero suyo, con tope" { pacto_red_lee_llave(ref r.r) } }
+
+/// Se queda con la llave de una cuenta. Da falso si no la ha podido guardar en el disco.
+pub fn pon_llave(r: ref Red, llave: ref Text) -> Bool effects { extern, alloc, fs.write } {
+    match llave.con_cero() { None => false, Some(z) => unsafe "z acaba en cero, y su largo se comprueba" { pacto_red_pon_llave(ref r.r, ref z) } }
+}
+
+/// Olvida la llave, también en el disco.
+pub fn olvida_llave(r: ref Red) effects { extern, fs.write } { unsafe "borra solo su fichero" { pacto_red_olvida_llave(ref r.r) } }
+
+/// El secreto con el que se pregunta si ya han dicho que sí.
+pub fn pon_secreto(r: ref Red, secreto: ref Text) -> Bool effects { extern, alloc } {
+    match secreto.con_cero() { None => false, Some(z) => unsafe "z acaba en cero, y su largo se comprueba" { pacto_red_pon_secreto(ref r.r, ref z) } }
 }
 
 /// Mira si ha llegado. Si ya no está en marcha, la petición se acaba y su número queda libre.
@@ -57,6 +114,7 @@ pub fn mira(r: ref Red, cual: I32) -> Va effects { extern, alloc } {
     deja(ref r, cual);
     if e == 1 { return Va.Llego(d); }
     if e == 2 { return Va.NoEsta; }
+    if e == 4 { return Va.NoVale; }
     Va.Falla
 }
 

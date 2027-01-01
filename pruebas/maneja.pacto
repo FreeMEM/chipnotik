@@ -2,6 +2,7 @@ module pruebas.maneja level 1
 
 use bibliotecas.sdl
 use bibliotecas.sdl.{Evento, Tecla}
+use bibliotecas.sistema
 use ventana.lienzo
 use ventana.retro
 use ventana.estilo
@@ -26,6 +27,7 @@ fn main(c: Key[Console], leer: Key[FsRead], escribir: Key[FsWrite], tiempo: Key[
     let mut t = estilo.abre_letras()?;
     let mut a = retro.nueva(ref leer, ref db, 1);
     let mut l = lienzo.nuevo(1120, 720);
+    sistema.empieza();
     while a.faltan.len() > 0 { retro.mira(mut a, ref leer, ref s, ref db); }
     let mut hay = true;
     while hay {

@@ -1,7 +1,7 @@
 module ventana.enlinea level 1
 
 use bibliotecas.red
-use bibliotecas.red.{Red, Va}
+use bibliotecas.red.{Con, Red, Va}
 use musica.coleccion.{Ficha}
 use musica.fichero
 use musica.fichero.{Estante}
@@ -11,6 +11,9 @@ use musica.fichero.{Estante}
 //
 // Nada de lo que llega es de fiar: hay un tope para cada cosa, los números se comprueban, y un nombre de fichero que se salga
 // de su carpeta no se usa. Lo bajado va a "de la web", dentro de la carpeta de la música, y nunca pisa otro fichero.
+//
+// También se puede conectar a la cuenta de la web, para ver y cambiar las favoritas y las listas. Aquí no se escribe ninguna
+// contraseña: el programa enseña un código, la persona dice que sí en la web, y llega una llave que guarda bibliotecas/red.
 
 pub type Valor { clave: Text, nombre: Text, cuantas: Text }
 
@@ -34,12 +37,29 @@ type Bajando {
     ocupa: U64,
 }
 
+/// Un cambio en la cuenta que está por mandar: adónde, con qué, lo que hay que decir si sale bien y si no, y cómo deshacerlo.
+type Cambio { ruta: Text, cuerpo: Text, bien: Text, mal: Text, id: Text, era: Bool, de_listas: Bool }
+
+/// La cuenta de la web.
+type Cuenta {
+    hay: Bool,
+    nombre: Text,
+    /// El código que hay que escribir en la web, o "" si no se espera a nadie.
+    codigo: Text,
+    /// Cuándo se vuelve a preguntar, y hasta cuándo vale el código.
+    toca: U64,
+    hasta: U64,
+    pide: I32,
+    cambios: List[Cambio],
+    manda: I32,
+}
+
 pub type Web {
     /// Vacía si no hay manera de usar la red.
     red: List[Red],
     casa: Text,
     partes: List[Parte],
-    /// 0, canciones; 1, demos.
+    /// 0, canciones; 1, demos; 2, lo de la cuenta.
     que: U64,
     /// El filtro que se está eligiendo, más uno; 0, ninguno.
     abierto: U64,
@@ -55,6 +75,20 @@ pub type Web {
     hoja: I32,
     /// El aviso de que algo se ha escuchado, o -1.
     avisa: I32,
+    cuenta: Cuenta,
+}
+
+/// Lo que ha pasado con la cuenta desde la última vez.
+pub enum Suceso {
+    Nada,
+    /// Hay código: se abre esta dirección en el navegador.
+    Abre(url: Text),
+    Conectada(nombre: Text),
+    /// La han desconectado desde la web.
+    Fuera,
+    Dice(que: Text),
+    /// No ha podido ser: `id` vuelve a ser favorita, o a no serlo, si `id` no está vacío.
+    NoHecho(que: Text, id: Text, era: Bool),
 }
 
 /// Lo que se cuenta de un vídeo debajo de él: datos con su nombre, quién lo hizo y en qué, de qué grupo es y su sitio en la web.
@@ -67,6 +101,8 @@ pub enum Novedad {
     /// Una página de la lista; `sigue` si va detrás de las que ya había.
     Lista(fichas: List[Ficha], sigue: Bool),
     NoContesta,
+    /// La cuenta ya no reconoce a este programa.
+    SinCuenta,
 }
 
 /// Cómo va lo que se está bajando.
@@ -80,40 +116,60 @@ pub enum Bajada {
 /// La parte de la web, sin haber pedido nada todavía.
 pub fn nueva() -> Web effects { alloc } {
     Web {
-        red: [], casa: "", partes: [Parte { filtros: [], pide: -1 }, Parte { filtros: [], pide: -1 }], que: 0, abierto: 0, cambiada: 0, sucia: false, pide: -1,
+        red: [], casa: "", partes: [Parte { filtros: [], pide: -1 }, Parte { filtros: [], pide: -1 }, Parte { filtros: [], pide: -1 }], que: 0, abierto: 0, cambiada: 0, sucia: false, pide: -1,
         pagina: 0, total: 0, por_pagina: 50, baja: [], hoja: -1, avisa: -1,
+        cuenta: Cuenta { hay: false, nombre: "", codigo: "", toca: 0, hasta: 0, pide: -1, cambios: [], manda: -1 },
     }
 }
 
-fn nombre_de(que: U64) -> Text { if que == 0 { "canciones" } else { "demos" } }
+fn nombre_de(que: U64) -> Text { if que == 0 { "canciones" } else { if que == 1 { "demos" } else { "mias" } } }
 
 /// ¿Está esperando algo?
 pub fn ocupada(w: ref Web) -> Bool {
-    if w.sucia or w.pide >= 0 or w.hoja >= 0 or w.baja.len() > 0 { return true; }
+    if w.sucia or w.pide >= 0 or w.hoja >= 0 or w.baja.len() > 0 or w.cuenta.pide >= 0 or w.cuenta.cambios.len() > 0 { return true; }
     for p in w.partes { if p.pide >= 0 { return true; } }
     false
 }
 
-/// Entra en la web, o cambia entre canciones y demos.
-pub fn entra(w: mut Web, que: U64, ahora: U64) -> Bool effects { extern, alloc } requires que < 2 "hay canciones y demos" {
-    if w.red.len() == 0 {
-        match red.abrir() { Some(r) => { w.red.push(r); }, None => { return false; }, }
-        w.casa = red.casa();
-    }
+/// Prepara la red, si no lo está, y mira si ya había una cuenta conectada.
+fn conecta_red(w: mut Web) -> Bool effects { extern, alloc, fs.read } {
+    if w.red.len() > 0 { return true; }
+    match red.abrir() { Some(r) => { w.red.push(r); }, None => { return false; }, }
+    w.casa = red.casa();
+    w.cuenta.hay = red.lee_llave(ref w.red[0]);
+    if w.cuenta.hay { pide_filtros(mut w, 2); }
+    true
+}
+
+fn pide_filtros(w: mut Web, que: U64) effects { extern, alloc } requires que < 3 "hay tres partes" {
+    if w.partes[que].pide >= 0 { return (); }
+    let d = "/api/escritorio/filtros/" + nombre_de(que);
+    w.partes[que].pide = red.pide_mia(ref w.red[0], ref d, if que == 2 { Con.Llave } else { Con.Nadie }, None, 262144);
+}
+
+/// Entra en la web, o cambia entre canciones, demos y lo de la cuenta.
+pub fn entra(w: mut Web, que: U64, ahora: U64) -> Bool effects { extern, alloc, fs.read } requires que < 3 "hay tres partes" {
+    if not conecta_red(mut w) { return false; }
     w.que = que;
     w.abierto = 0;
-    let d = w.casa + "/api/escritorio/filtros/" + nombre_de(que);
-    if w.partes[que].filtros.len() == 0 and w.partes[que].pide < 0 { w.partes[que].pide = red.pide(ref w.red[0], ref d, 262144); }
+    // Las listas de la cuenta se piden cada vez: pueden haber cambiado en la web o en otro sitio.
+    if que == 2 { if w.cuenta.hay { pide_filtros(mut w, 2); } } else { if w.partes[que].filtros.len() == 0 { pide_filtros(mut w, que); } }
     cambia(mut w, ahora);
     true
 }
+
+/// ¿Está este programa conectado a una cuenta?
+pub fn conectada(w: ref Web) -> Bool { w.cuenta.hay }
+/// ¿Se está viendo lo de la cuenta sin tener ninguna?
+pub fn sin_cuenta(w: ref Web) -> Bool { w.que == 2 and not w.cuenta.hay }
 
 /// Ha cambiado lo que se busca.
 pub fn cambia(w: mut Web, ahora: U64) effects { extern } {
     if w.pide >= 0 and w.red.len() > 0 { red.deja(ref w.red[0], w.pide); }
     w.pide = -1;
     w.pagina = 0;
-    w.sucia = true;
+    w.total = 0;
+    w.sucia = not sin_cuenta(ref w);
     w.cambiada = ahora;
 }
 
@@ -123,8 +179,11 @@ pub fn sigue(w: mut Web, tengo: U64) {
 }
 
 fn direccion(w: ref Web, busca: ref Text) -> Text effects { alloc } {
-    let mut d = w.casa + "/api/escritorio/" + nombre_de(w.que) + "?p=" + (w.pagina + 1).to_text();
-    if busca != "" { d = d + "&q=" + red.escapa(ref busca, false); }
+    let mut d = "/api/escritorio/" + nombre_de(w.que) + "?p=" + (w.pagina + 1).to_text();
+    // Una búsqueda larguísima se corta por palabras: no cabría en la dirección.
+    let mut q = "";
+    for x in busca.split(" ") { if q.byte_len() + x.byte_len() < 300 { q = if q == "" { x.copy() } else { q + " " + x }; } }
+    if q != "" { d = d + "&q=" + red.escapa(ref q, false); }
     for f in w.partes[w.que].filtros {
         let v = ref f.valores[f.va].clave;
         if v != "" { d = d + "&" + f.clave + "=" + red.escapa(ref v, false); }
@@ -184,9 +243,9 @@ fn lee_lista(w: mut Web, d: List[U8]) -> List[Ficha] effects { alloc } {
             w.por_pagina = cuenta(ref p[1]);
             primera = false;
         } else {
-            let p = trozos(ref x, 6);
+            let p = trozos(ref x, 7);
             if es_id(ref p[0]) and l.len() < 200 {
-                l.push(Ficha { ruta: "web:" + p[0], titulo: p[1].copy(), autor: p[2].copy(), formato: p[3].copy(), maquina: p[4].copy(), canciones: 1, segundos: 0, favorita: false });
+                l.push(Ficha { ruta: "web:" + p[0], titulo: p[1].copy(), autor: p[2].copy(), formato: p[3].copy(), maquina: p[4].copy(), canciones: 1, segundos: 0, favorita: p[6] == "1" });
             }
         }
     }
@@ -250,7 +309,13 @@ pub fn mira(w: mut Web, busca: ref Text, ahora: U64) -> Novedad effects { extern
         if w.partes[i].pide >= 0 {
             match red.mira(ref w.red[0], w.partes[i].pide) {
                 Va.EnMarcha => {},
-                Va.Llego(d) => { w.partes[i].pide = -1; w.partes[i].filtros = lee_filtros(d.copy()); return Novedad.Filtros; },
+                Va.Llego(d) => {
+                    w.partes[i].pide = -1;
+                    let nuevos = lee_filtros(d.copy());
+                    pon_filtros(mut w, i, nuevos);
+                    return Novedad.Filtros;
+                },
+                Va.NoVale => { w.partes[i].pide = -1; return Novedad.SinCuenta; },
                 _ => { w.partes[i].pide = -1; },
             }
         }
@@ -265,12 +330,15 @@ pub fn mira(w: mut Web, busca: ref Text, ahora: U64) -> Novedad effects { extern
                 let l = lee_lista(mut w, d.copy());
                 return Novedad.Lista(l, va > 1);
             },
+            Va.NoVale => { w.pide = -1; return Novedad.SinCuenta; },
+            // La lista que se veía ya no está: se vuelve a las favoritas.
+            Va.NoEsta => { w.pide = -1; sin_filtros(mut w); if w.que == 2 { pide_filtros(mut w, 2); } return Novedad.NoContesta; },
             _ => { w.pide = -1; return Novedad.NoContesta; },
         }
     }
     if w.sucia and w.pide < 0 and ahora - w.cambiada >= 250 {
         let d = direccion(ref w, ref busca);
-        w.pide = red.pide(ref w.red[0], ref d, 1048576);
+        w.pide = red.pide_mia(ref w.red[0], ref d, Con.Llave, None, 1048576);
         w.sucia = w.pide < 0;
     }
     Novedad.Nada
@@ -278,13 +346,18 @@ pub fn mira(w: mut Web, busca: ref Text, ahora: U64) -> Novedad effects { extern
 
 /// Las pestañas de la web: qué se ve, y los filtros con lo que hay elegido.
 pub fn pestanas(w: ref Web) -> List[Text] effects { alloc } {
-    let mut l: List[Text] = ["canciones", "demos"];
+    let mut l: List[Text] = ["canciones", "demos", "mi cuenta"];
+    if sin_cuenta(ref w) { return l; }
     for f in w.partes[w.que].filtros { l.push(f.nombre + ": " + f.valores[f.va].nombre + " ▾"); }
     l
 }
 
 /// ¿Está puesto el filtro de esa pestaña?
-pub fn puesto(w: ref Web, pestana: U64) -> Bool { pestana >= 2 and pestana - 2 < w.partes[w.que].filtros.len() and w.partes[w.que].filtros[pestana - 2].va > 0 }
+pub fn puesto(w: ref Web, pestana: U64) -> Bool { pestana >= 3 and pestana - 3 < w.partes[w.que].filtros.len() and w.partes[w.que].filtros[pestana - 3].va > 0 }
+/// La pestaña del filtro que se está eligiendo. Si no hay ninguno, la que se ve.
+pub fn abierta(w: ref Web) -> U64 { if w.abierto > 0 { w.abierto + 2 } else { w.que } }
+/// Abre el filtro de una pestaña, o lo cierra si ya lo estaba.
+pub fn abre_filtro(w: mut Web, pestana: U64) requires pestana >= 3 "las tres primeras no son filtros" { w.abierto = if w.abierto == pestana - 2 { 0 } else { pestana - 2 }; }
 
 /// Lo que se puede elegir en el filtro abierto, como si fueran canciones.
 pub fn opciones(w: ref Web, busca: ref Text) -> List[Ficha] effects { alloc } {
@@ -297,11 +370,15 @@ pub fn opciones(w: ref Web, busca: ref Text) -> List[Ficha] effects { alloc } {
             l.push(Ficha { ruta: "opcion:" + i.to_text(), titulo: v.nombre.copy(), autor: "", formato: "", maquina: v.cuantas.copy(), canciones: 1, segundos: 0, favorita: false });
         }
     }
+    if w.que == 2 and w.abierto == 1 and busca == "" {
+        l.push(Ficha { ruta: "opcion:sal", titulo: "Desconectar este Chipnotik", autor: "", formato: "", maquina: "", canciones: 1, segundos: 0, favorita: false });
+    }
     l
 }
 
 /// Elige una de las `opciones`, por su ruta, y cierra el filtro.
-pub fn elige(w: mut Web, opcion: ref Text, ahora: U64) effects { extern, alloc } {
+pub fn elige(w: mut Web, opcion: ref Text, ahora: U64) effects { extern, alloc, fs.write } {
+    if opcion == "opcion:sal" { w.abierto = 0; sal(mut w, ahora); return (); }
     if w.abierto == 0 or w.abierto > w.partes[w.que].filtros.len() or not opcion.starts_with("opcion:") { return (); }
     let n = fichero.desde(ref opcion, 7);
     let i = cuenta(ref n);
@@ -312,6 +389,205 @@ pub fn elige(w: mut Web, opcion: ref Text, ahora: U64) effects { extern, alloc }
 
 /// Quita todos los filtros de lo que se está viendo.
 pub fn sin_filtros(w: mut Web) { for i in 0..w.partes[w.que].filtros.len() { w.partes[w.que].filtros[i].va = 0; } }
+
+// ---- La cuenta
+
+/// Pone los filtros que han llegado, con lo que hubiera elegido antes si sigue estando.
+fn pon_filtros(w: mut Web, que: U64, nuevos: List[Filtro]) effects { alloc } requires que < 3 "hay tres partes" {
+    let mut l: List[Filtro] = [];
+    for f in nuevos {
+        if f.clave == "cuenta" { w.cuenta.nombre = f.valores[0].nombre.copy(); } else {
+            let mut g = f.copy();
+            for v in w.partes[que].filtros {
+                if v.clave == g.clave and v.va > 0 { for i in 0..g.valores.len() { if g.valores[i].clave == v.valores[v.va].clave { g.va = i; } } }
+            }
+            l.push(g);
+        }
+    }
+    w.partes[que].filtros = l;
+}
+
+/// ¿Es un código como los que da la web? Se enseña y va en una dirección.
+fn es_codigo(t: ref Text) -> Bool effects { alloc } {
+    if t.byte_len() < 4 or t.byte_len() > 12 { return false; }
+    for x in t.bytes() { if not ((x >= 65 and x <= 90) or (x >= 48 and x <= 57) or x == 45) { return false; } }
+    true
+}
+
+/// Pide un código para conectarse. Se sigue en `mira_cuenta`.
+pub fn conecta(w: mut Web) effects { extern, alloc } {
+    if w.red.len() == 0 or w.cuenta.hay or w.cuenta.pide >= 0 { return (); }
+    w.cuenta.codigo = "";
+    w.cuenta.pide = red.pide_mia(ref w.red[0], ref "/api/escritorio/conecta", Con.Nadie, Some("que=" + red.que()), 1024);
+}
+
+/// El código que hay que escribir en la web, o "" si no se espera a nadie.
+pub fn codigo(w: ref Web) -> Text effects { alloc } { w.cuenta.codigo.copy() }
+/// ¿Se está pidiendo el código?
+pub fn pidiendo(w: ref Web) -> Bool { w.cuenta.pide >= 0 and w.cuenta.codigo == "" }
+/// De quién es la cuenta.
+pub fn de_quien(w: ref Web) -> Text effects { alloc } { w.cuenta.nombre.copy() }
+/// Dónde se escribe el código, con él puesto.
+pub fn donde(w: ref Web) -> Text effects { alloc } { w.casa + "/conectar?codigo=" + w.cuenta.codigo }
+
+/// Deja de esperar.
+pub fn no_conecta(w: mut Web) effects { extern } {
+    if w.cuenta.pide >= 0 and w.red.len() > 0 { red.deja(ref w.red[0], w.cuenta.pide); }
+    w.cuenta.pide = -1;
+    w.cuenta.codigo = "";
+}
+
+/// Olvida la cuenta en este programa. Lo de la cuenta se queda como estaba.
+pub fn olvida(w: mut Web, ahora: U64) effects { extern, fs.write } {
+    if w.red.len() == 0 { return (); }
+    red.olvida_llave(ref w.red[0]);
+    if w.partes[2].pide >= 0 { red.deja(ref w.red[0], w.partes[2].pide); }
+    if w.cuenta.manda >= 0 { red.deja(ref w.red[0], w.cuenta.manda); }
+    w.partes[2] = Parte { filtros: [], pide: -1 };
+    w.cuenta = Cuenta { hay: false, nombre: "", codigo: "", toca: 0, hasta: 0, pide: -1, cambios: [], manda: -1 };
+    w.abierto = 0;
+    if w.que == 2 { cambia(mut w, ahora); }
+}
+
+/// Se desconecta, y se lo dice a la web para que la llave deje de valer.
+fn sal(w: mut Web, ahora: U64) effects { extern, alloc, fs.write } {
+    if w.red.len() == 0 { return (); }
+    if w.avisa >= 0 { red.deja(ref w.red[0], w.avisa); }
+    w.avisa = red.pide_mia(ref w.red[0], ref "/api/escritorio/sal", Con.Llave, Some(""), 64);
+    olvida(mut w, ahora);
+}
+
+/// Marca o desmarca una favorita de la cuenta.
+pub fn favorita(w: mut Web, id: ref Text, pon: Bool) effects { alloc } {
+    if not w.cuenta.hay or not es_id(ref id) or w.cuenta.cambios.len() > 50 { return (); }
+    w.cuenta.cambios.push(Cambio { ruta: "/api/escritorio/favorita/" + id + "?pon=" + (if pon { "1" } else { "0" }), cuerpo: "", bien: "", mal: "No he podido cambiar tus favoritas", id: id.copy(), era: not pon, de_listas: false });
+}
+
+/// La lista de la cuenta que se está viendo: "" si son las favoritas.
+pub fn lista(w: ref Web) -> Text effects { alloc } {
+    for f in w.partes[2].filtros { if f.clave == "lista" { return f.valores[f.va].clave.copy(); } }
+    ""
+}
+
+/// ¿Se ve una lista tal como está hecha? Solo entonces tiene sentido cambiar algo de sitio.
+pub fn como_esta(w: ref Web) -> Bool effects { alloc } {
+    for f in w.partes[2].filtros { if f.clave == "orden" and f.va > 0 { return false; } }
+    lista(ref w) != ""
+}
+
+/// ¿Es el código de una lista? Va en una dirección.
+fn es_lista(t: ref Text) -> Bool effects { alloc } {
+    if t.byte_len() == 0 or t.byte_len() > 40 { return false; }
+    for x in t.bytes() { if not ((x >= 97 and x <= 122) or (x >= 48 and x <= 57)) { return false; } }
+    true
+}
+
+/// Las listas de la cuenta, sin las favoritas: su código y su nombre.
+pub fn mis_listas(w: ref Web) -> List[Valor] effects { alloc } {
+    let mut l: List[Valor] = [];
+    for f in w.partes[2].filtros { if f.clave == "lista" { for v in f.valores { if es_lista(ref v.clave) { l.push(v.copy()); } } } }
+    l
+}
+
+/// Mete una canción o un vídeo en una de esas listas.
+pub fn mete(w: mut Web, codigo: ref Text, nombre: ref Text, id: ref Text) effects { alloc } {
+    if not w.cuenta.hay or not es_id(ref id) or not es_lista(ref codigo) or w.cuenta.cambios.len() > 50 { return (); }
+    w.cuenta.cambios.push(Cambio { ruta: "/api/escritorio/lista/" + codigo + "/pon/" + id, cuerpo: "", bien: "Guardada en " + nombre, mal: "No he podido guardarla en " + nombre, id: "", era: false, de_listas: true });
+}
+
+/// Mete una canción o un vídeo en una lista de la cuenta, por su nombre. Si no hay ninguna que se llame así, la crea.
+pub fn a_lista(w: mut Web, nombre: ref Text, id: ref Text) -> Text effects { alloc } {
+    if not w.cuenta.hay or not es_id(ref id) { return "Conéctate antes a tu cuenta, en \"mi cuenta\""; }
+    if w.partes[2].filtros.len() == 0 { return "Todavía no han llegado tus listas. Prueba otra vez"; }
+    let bien = "Guardada en " + nombre;
+    let mal = "No he podido guardarla en " + nombre;
+    let mut esa: List[Text] = [];
+    for f in w.partes[2].filtros {
+        if f.clave == "lista" { for v in f.valores { if esa.len() == 0 and v.nombre.to_upper() == nombre.to_upper() { esa.push(v.clave.copy()); } } }
+    }
+    if esa.len() > 0 {
+        if esa[0] == "" { favorita(mut w, ref id, true); return bien; }
+        mete(mut w, ref esa[0], ref nombre, ref id);
+        return "";
+    }
+    w.cuenta.cambios.push(Cambio { ruta: "/api/escritorio/lista", cuerpo: "titulo=" + red.escapa(ref nombre, false) + "&cancion=" + id, bien: "Guardada en " + nombre + ", que es nueva", mal: mal, id: "", era: false, de_listas: true });
+    ""
+}
+
+/// Quita una de la lista que se ve, o la mueve: `que` es "quita", "sube" o "baja".
+pub fn en_lista(w: mut Web, que: Text, id: ref Text) effects { alloc } {
+    let l = lista(ref w);
+    if not w.cuenta.hay or not es_id(ref id) or not es_lista(ref l) or w.cuenta.cambios.len() > 50 { return (); }
+    w.cuenta.cambios.push(Cambio { ruta: "/api/escritorio/lista/" + l + "/" + que + "/" + id, cuerpo: "", bien: "", mal: "No he podido cambiar la lista", id: "", era: false, de_listas: que == "quita" });
+}
+
+/// Sigue con lo de la cuenta: si han dicho que sí, y los cambios, que se mandan de uno en uno y en orden.
+pub fn mira_cuenta(w: mut Web, ahora: U64) -> Suceso effects { extern, alloc, fs.write } {
+    if w.red.len() == 0 { return Suceso.Nada; }
+    if w.cuenta.pide >= 0 {
+        let espera = w.cuenta.codigo != "";
+        match red.mira(ref w.red[0], w.cuenta.pide) {
+            Va.EnMarcha => {},
+            Va.Llego(d) => {
+                w.cuenta.pide = -1;
+                let t = d.copy().utf8().unwrap_or("");
+                let mut linea = "";
+                for x in t.lines() { if linea == "" { linea = x.copy(); } }
+                let p = trozos(ref linea, 4);
+                if espera { return acepta(mut w, ref p, ahora); }
+                if not es_codigo(ref p[0]) or not red.pon_secreto(ref w.red[0], ref p[1]) { return Suceso.Dice("La web ha contestado algo que no entiendo"); }
+                let vale = cuenta(ref p[2]);
+                w.cuenta.codigo = p[0].copy();
+                w.cuenta.toca = ahora + 3000;
+                w.cuenta.hasta = ahora + (if vale > 3600 { 3600 } else { vale }) * 1000;
+                return Suceso.Abre(donde(ref w));
+            },
+            Va.NoEsta => { no_conecta(mut w); return Suceso.Dice("No se ha conectado. Puedes pedir otro código"); },
+            // Si la red falla un momento, se sigue preguntando mientras valga el código.
+            _ => { w.cuenta.pide = -1; if not espera { return Suceso.Dice("La web no contesta. Prueba otra vez en un momento"); } w.cuenta.toca = ahora + 6000; },
+        }
+    }
+    if w.cuenta.codigo != "" and w.cuenta.pide < 0 {
+        if ahora > w.cuenta.hasta { no_conecta(mut w); return Suceso.Dice("El código ha caducado. Pide otro"); }
+        if ahora >= w.cuenta.toca { w.cuenta.pide = red.pide_mia(ref w.red[0], ref "/api/escritorio/conecta/mira", Con.Secreto, Some(""), 1024); }
+    }
+    if w.cuenta.cambios.len() == 0 { return Suceso.Nada; }
+    if w.cuenta.manda < 0 {
+        let c = w.cuenta.cambios[0].copy();
+        w.cuenta.manda = red.pide_mia(ref w.red[0], ref c.ruta, Con.Llave, Some(c.cuerpo.copy()), 1024);
+        return Suceso.Nada;
+    }
+    let va = red.mira(ref w.red[0], w.cuenta.manda);
+    let mut bien = false;
+    match va {
+        Va.EnMarcha => { return Suceso.Nada; },
+        Va.Llego(_) => { bien = true; },
+        Va.NoVale => { return Suceso.Fuera; },
+        _ => {},
+    }
+    w.cuenta.manda = -1;
+    let c = w.cuenta.cambios[0].copy();
+    let mut quedan: List[Cambio] = [];
+    for i in 1..w.cuenta.cambios.len() { quedan.push(w.cuenta.cambios[i].copy()); }
+    w.cuenta.cambios = quedan;
+    if not bien { return Suceso.NoHecho(c.mal.copy(), c.id.copy(), c.era); }
+    if c.de_listas { pide_filtros(mut w, 2); }
+    if c.bien == "" { Suceso.Nada } else { Suceso.Dice(c.bien.copy()) }
+}
+
+/// Lo que contesta la web mientras se espera: que siga esperando, o la llave y el nombre de la cuenta.
+fn acepta(w: mut Web, p: ref List[Text], ahora: U64) -> Suceso effects { extern, alloc, fs.write } requires p.len() > 2 "son tres datos" {
+    if p[0] != "llave" { w.cuenta.toca = ahora + 3000; return Suceso.Nada; }
+    let guardada = red.pon_llave(ref w.red[0], ref p[1]);
+    w.cuenta.codigo = "";
+    if not red.hay_llave(ref w.red[0]) { return Suceso.Dice("La web ha contestado algo que no entiendo"); }
+    w.cuenta.hay = true;
+    w.cuenta.nombre = p[2].copy();
+    pide_filtros(mut w, 2);
+    // Lo que se esté viendo se vuelve a pedir, ahora con sus favoritas marcadas.
+    cambia(mut w, ahora);
+    if guardada { Suceso.Conectada(p[2].copy()) } else { Suceso.Dice("Conectado, pero no he podido guardarlo: tendrás que repetirlo la próxima vez") }
+}
 
 // ---- Bajar una canción
 
@@ -332,12 +608,9 @@ pub fn deja(w: mut Web) effects { extern } {
 }
 
 /// Empieza a bajar una canción por su número.
-pub fn baja(w: mut Web, id: ref Text) -> Bool effects { extern, alloc } {
+pub fn baja(w: mut Web, id: ref Text) -> Bool effects { extern, alloc, fs.read } {
     deja(mut w);
-    if w.red.len() == 0 {
-        match red.abrir() { Some(r) => { w.red.push(r); }, None => { return false; }, }
-        w.casa = red.casa();
-    }
+    if not conecta_red(mut w) { return false; }
     if not es_id(ref id) { return false; }
     let d = w.casa + "/api/escritorio/c/" + id;
     let n = red.pide(ref w.red[0], ref d, 4194304);
