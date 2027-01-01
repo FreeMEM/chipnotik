@@ -1,0 +1,210 @@
+module maquinas.esfm level 1
+
+use comun.mates
+use maquinas.opl
+use maquinas.opl.{Lados}
+
+// El sintetizador de las tarjetas de sonido de ESS (ESFM) en su modo propio: dieciocho voces de cuatro ondas cada una. Las ondas son las del
+// OPL3, pero aquí van siempre en fila: cada una puede torcer a la siguiente y oírse a la vez, con su propio nivel para cada cosa, su propio
+// tono, sus dos lados y un retraso antes de empezar. La cuarta sabe hacer ruido.
+// Nadie publicó cómo era; se sabe por quien lo ha estudiado, y lo que hace cada mando está en el manual de Furnace.
+
+/// Una de las cuatro ondas de una voz: lo que se le manda y por dónde va.
+pub type Onda {
+    /// El número de la nota, de 0 a 1023, y la octava.
+    nota: I32, octava: U32,
+    /// Lo que multiplica, el nivel, lo que baja en los agudos, los cuatro ritmos con su fondo, y la forma.
+    por: U32, nivel: I32, agudo: U32, sube: U32, baja: U32, fondo: I32, suelta: U32, forma: U32,
+    /// Si aguanta, si va más deprisa en los agudos, si tiembla y si vibra, y si lo hacen a fondo.
+    aguanta: Bool, corre: Bool, tiembla: Bool, vibra: Bool, muy_tiembla: Bool, muy_vibra: Bool,
+    /// Lo que sale, de 0 a 7, lo que la tuerce la de antes, los lados y el retraso.
+    sale: U32, entra: U32, iz: Bool, de: Bool, retraso: U32,
+    fase: U32, calla: I32, parte: U32, espera: U32, ahora: I32, antes: I32,
+}
+
+pub type Esfm {
+    ondas: List[Onda],
+    /// El ruido de la cuarta onda de cada voz: 0 no, 1 caja, 2 charles y 3 platillo.
+    ruidosa: Array[U32, 18],
+    azar: U32,
+    seno: List[I32],
+    potencia: List[I32],
+    t: U32,
+    tiembla: I32,
+    tiembla_va: I32,
+    viejo: Lados,
+    nuevo: Lados,
+    entre: F64,
+    paso: F64,
+    /// Lo que suena en cada voz, para dibujarlo.
+    ve: Array[F32, 18],
+}
+
+/// Un chip en silencio.
+pub fn nuevo(salida: U32) -> Esfm effects { alloc } requires salida > 0 "instantes por segundo" {
+    let mut ondas: List[Onda] = [];
+    for _i in 0..72 {
+        ondas.push(Onda {
+            nota: 0, octava: 0, por: 1, nivel: 63, agudo: 0, sube: 0, baja: 0, fondo: 0, suelta: 15, forma: 0, aguanta: false, corre: false, tiembla: false, vibra: false, muy_tiembla: false,
+            muy_vibra: false, sale: 0, entra: 0, iz: true, de: true, retraso: 0, fase: 0, calla: 1023, parte: 3, espera: 0, ahora: 0, antes: 0,
+        });
+    }
+    let mut seno: List[I32] = [];
+    let mut potencia: List[I32] = [];
+    for i in 0..256 {
+        let x = i.to_f64();
+        seno.push(mates.redondea(0.0 - mates.log2(mates.seno((x + 0.5) * mates.pi() / 512.0)) * 256.0));
+        potencia.push(mates.redondea(mates.dos_a((255.0 - x) / 256.0) * 1024.0) * 2);
+    }
+    Esfm {
+        ondas: ondas, ruidosa: Array.fill(0), azar: 1, seno: seno, potencia: potencia, t: 0, tiembla: 0, tiembla_va: 0, viejo: Lados { una: 0.0, otra: 0.0 }, nuevo: Lados { una: 0.0, otra: 0.0 },
+        entre: 0.0, paso: 49715.9 / salida.to_f64(), ve: Array.fill(0.0),
+    }
+}
+
+/// Pone el tono de una onda, en hercios.
+pub fn tono(e: mut Esfm, q: U64, hz: F64) requires q < 72 "hay 72 ondas" requires e.ondas.len() == 72 "hay 72 ondas" {
+    let t = opl.tono(hz);
+    e.ondas[q].nota = t & 1023;
+    e.ondas[q].octava = t >> 10 & 7;
+}
+
+/// Pulsa las cuatro ondas de una voz: cada una empieza cuando pasa su retraso.
+pub fn pulsa(e: mut Esfm, voz: U64) requires voz < 18 "hay dieciocho voces" requires e.ondas.len() == 72 "hay 72 ondas" {
+    for k in 0..4 {
+        let q = voz * 4 + k;
+        let r = e.ondas[q].retraso;
+        // Cada unidad de retraso dura el doble que la anterior, hasta 659 milésimas.
+        e.ondas[q].espera = if r == 0 { 0 } else { 256 << r };
+        if r > 0 { e.ondas[q].calla = 1023; e.ondas[q].parte = 3; } else { arranca(mut e, q); }
+    }
+}
+
+/// Suelta las cuatro ondas de una voz.
+pub fn suelta(e: mut Esfm, voz: U64) requires voz < 18 "hay dieciocho voces" requires e.ondas.len() == 72 "hay 72 ondas" { for k in 0..4 { e.ondas[voz * 4 + k].parte = 3; e.ondas[voz * 4 + k].espera = 0; } }
+
+fn arranca(e: mut Esfm, q: U64) requires q < e.ondas.len() "hay 72 ondas" {
+    e.ondas[q].parte = 0;
+    e.ondas[q].fase = 0;
+    if ritmo(ref e.ondas[q], e.ondas[q].sube) >= 60 { e.ondas[q].calla = 0; e.ondas[q].parte = 1; }
+}
+
+fn ritmo(o: ref Onda, r: U32) -> U32 {
+    if r == 0 { return 0; }
+    let k = o.octava << 1 | o.nota >> 9;
+    let x = r * 4 + (if o.corre { k } else { k >> 2 });
+    if x > 63 { 63 } else { x }
+}
+
+fn anda_volumen(e: mut Esfm, q: U64) requires q < e.ondas.len() "hay 72 ondas" {
+    if e.ondas[q].espera > 0 {
+        e.ondas[q].espera -= 1;
+        if e.ondas[q].espera == 0 { arranca(mut e, q); }
+        return ();
+    }
+    let parte = e.ondas[q].parte;
+    if parte == 0 {
+        let c = opl.cuanto(ritmo(ref e.ondas[q], e.ondas[q].sube), e.t);
+        let a = e.ondas[q].calla;
+        if c > 0 { e.ondas[q].calla = a + (((-a - 1) * c) >> 4); }
+        if e.ondas[q].calla <= 0 { e.ondas[q].calla = 0; e.ondas[q].parte = 1; }
+        return ();
+    }
+    if parte == 2 and e.ondas[q].aguanta { return (); }
+    let r = if parte == 1 { e.ondas[q].baja } else { e.ondas[q].suelta };
+    e.ondas[q].calla += opl.cuanto(ritmo(ref e.ondas[q], r), e.t);
+    if e.ondas[q].calla > 1023 { e.ondas[q].calla = 1023; }
+    if parte == 1 { let s = e.ondas[q].fondo; if e.ondas[q].calla >= (if s >= 15 { 992 } else { s * 32 }) { e.ondas[q].parte = 2; } }
+}
+
+fn anda_fase(e: mut Esfm, q: U64) requires q < e.ondas.len() "hay 72 ondas" {
+    let mut nota = e.ondas[q].nota;
+    if e.ondas[q].vibra {
+        let pos = e.t >> 10 & 7;
+        let mut d = nota >> 7 & 7;
+        if pos & 3 == 0 { d = 0; } else { if pos & 1 == 1 { d = d >> 1; } }
+        if not e.ondas[q].muy_vibra { d = d >> 1; }
+        nota += if pos & 4 != 0 { -d } else { d };
+    }
+    let veces: Array[U32, 16] = [1, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 20, 24, 24, 30, 30];
+    let base: U32 = if nota < 0 { 0 } else { nota };
+    e.ondas[q].fase = (e.ondas[q].fase + ((((base << e.ondas[q].octava) >> 1) * veces[e.ondas[q].por & 15]) >> 1)) & 524287;
+}
+
+/// El valor de una onda en la fase `f`.
+fn suena(e: ref Esfm, q: U64, f: I32) -> I32 requires q < e.ondas.len() "hay 72 ondas" {
+    let x = ref e.ondas[q];
+    if x.calla >= 1023 { return 0; }
+    let baja: Array[I32, 16] = [0, 32, 40, 45, 48, 51, 53, 55, 56, 58, 59, 60, 61, 62, 63, 64];
+    let octava: I32 = x.octava;
+    let mut k = baja[x.nota >> 6 & 15] * 4 - (8 - octava) * 32;
+    if k < 0 { k = 0; }
+    let agudo = if x.agudo == 0 { 0 } else { if x.agudo == 1 { k >> 1 } else { if x.agudo == 2 { k >> 2 } else { k } } };
+    let mut calla = (x.calla >> 1) + x.nivel * 4 + agudo;
+    if x.tiembla { calla += if x.muy_tiembla { e.tiembla >> 2 } else { e.tiembla >> 4 }; }
+    if calla > 511 { return 0; }
+    let p = f & 1023;
+    let forma = x.forma & 7;
+    if (forma == 1 or forma == 4 or forma == 5) and p >= 512 or forma == 3 and p & 256 != 0 { return 0; }
+    let lee = if forma == 4 or forma == 5 { p * 2 } else { p };
+    let i = if lee & 256 != 0 { 255 - (lee & 255) } else { lee & 255 };
+    let onda = if forma == 6 { 0 } else { if forma == 7 { (if p >= 512 { 1023 - p } else { p }) * 8 } else { e.seno[i] } };
+    let total = onda + calla * 8;
+    if total > 4095 { return 0; }
+    let v = e.potencia[total & 255] >> (total >> 8);
+    let abajo = if forma == 4 { p & 256 != 0 } else { (forma == 0 or forma > 5) and p >= 512 };
+    if abajo { -v } else { v }
+}
+
+fn tic(e: mut Esfm) -> Lados {
+    e.t = (e.t + 1) & 268435455;
+    if e.t & 63 == 0 { e.tiembla_va = (e.tiembla_va + 1) % 210; e.tiembla = if e.tiembla_va < 105 { e.tiembla_va } else { 210 - e.tiembla_va }; }
+    e.azar = e.azar >> 1 | ((e.azar >> 14 ^ e.azar) & 1) << 22;
+    let mut iz: I32 = 0;
+    let mut de: I32 = 0;
+    for v in 0..18 {
+        let a = v * 4;
+        let mut quieta = true;
+        for k in 0..4 { let x = ref e.ondas[a + k]; if x.parte != 3 or x.calla < 1023 or x.espera > 0 { quieta = false; } }
+        if quieta { e.ve[v] = 0.0; continue; }
+        let mut antes: I32 = 0;
+        let mut junto: I32 = 0;
+        for k in 0..4 {
+            let q = a + k;
+            anda_volumen(mut e, q);
+            let entra = e.ondas[q].entra & 7;
+            // La primera se tuerce a sí misma; las demás, con la anterior.
+            let tuerce = if entra == 0 { 0 } else { if k == 0 { (e.ondas[q].ahora + e.ondas[q].antes) >> (9 - entra) } else { antes >> (7 - entra) } };
+            let mut f: I32 = e.ondas[q].fase >> 9 & 1023;
+            if k == 3 and e.ruidosa[v] > 0 {
+                let h = e.ondas[a + 2].fase >> 9;
+                let c = e.ondas[q].fase >> 9;
+                let azar = e.azar & 1;
+                let mezcla = ((h >> 2 ^ h >> 7) | (h >> 3 ^ c >> 5) | (c >> 3 ^ c >> 5)) & 1;
+                if e.ruidosa[v] == 1 { f = (c >> 8 & 1) << 9 | ((c >> 8 & 1) ^ azar) << 8; }
+                if e.ruidosa[v] == 2 { f = mezcla << 9 | (if mezcla ^ azar == 1 { 208 } else { 52 }); }
+                if e.ruidosa[v] == 3 { f = mezcla << 9 | 128; }
+            }
+            let w = suena(ref e, q, f + tuerce);
+            e.ondas[q].antes = e.ondas[q].ahora;
+            e.ondas[q].ahora = w;
+            let s = e.ondas[q].sale & 7;
+            if s > 0 { let z = w >> (7 - s); junto += z; if e.ondas[q].iz { iz += z; } if e.ondas[q].de { de += z; } }
+            antes = w;
+            anda_fase(mut e, q);
+        }
+        e.ve[v] = junto.to_f32() / 8192.0;
+    }
+    Lados { una: iz.to_f32(), otra: de.to_f32() }
+}
+
+/// Suma `n` instantes a `sale`, desde el instante `donde`. Cada onda llega como mucho a 4084.
+pub fn mezcla(e: mut Esfm, sale: mut List[F32], donde: U64, n: U64, fuerza: F32) requires sale.len() >= (donde + n) * 2 "dos números por instante" {
+    for i in donde..donde + n {
+        e.entre += e.paso;
+        while e.entre >= 1.0 { e.entre -= 1.0; e.viejo = e.nuevo.copy(); e.nuevo = tic(mut e); }
+        let f = e.entre.to_f32();
+        sale[i * 2] += (e.viejo.una + (e.nuevo.una - e.viejo.una) * f) * fuerza;
+        sale[i * 2 + 1] += (e.viejo.otra + (e.nuevo.otra - e.viejo.otra) * f) * fuerza;
+    }
+}

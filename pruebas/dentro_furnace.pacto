@@ -1,0 +1,34 @@
+module pruebas.dentro_furnace level 1
+
+use musica.furnace_lee
+
+// Enseña lo que lleva por dentro el primer módulo de "lista": sus chips, cómo es cada instrumento y las primeras filas de cada canal.
+fn main(c: Key[Console], leer: Key[FsRead]) -> Result[(), Text] effects { console.print, alloc, fs.read } {
+    let lista = match leer.read_bytes("lista") { Ok(t) => t.utf8().unwrap_or(""), Err(e) => { return Err(e.to_text()); }, };
+    for ruta in lista.split("\n") {
+        if ruta == "" { continue; }
+        let d = match leer.read_bytes(ruta.copy()) { Ok(b) => b, Err(_e) => { continue; }, };
+        match furnace_lee.lee(furnace_lee.abre(ref d), 0) {
+            None => {},
+            Some(x) => {
+                c.print(ruta + " versión " + x.ver.to_text());
+                for k in x.chips { c.print("  chip " + k.id.to_text() + " alto " + k.alto.to_text() + " lado " + k.lado.to_text()); }
+                let mut n: U64 = 0;
+                for i in x.instrumentos {
+                    let mut t = "  ins " + n.to_text() + " tipo " + i.tipo.to_text() + " mue " + i.con_muestra.to_text() + ":" + i.muestra.to_text() + " dib " + i.con_dibujo.to_text() + " snes";
+                    for k in 0..9 { t = t + " " + i.snes[k].to_text(); }
+                    for l in i.listas { t = t + " [" + l.codigo.to_text() + " n" + l.n.to_text() + " v" + l.vuelve.to_text() + " e" + l.espera.to_text() + " c" + l.clase.to_text() + " m" + l.mide.to_text() + ":"; for q in 0..l.n { if q > 11 { break; } t = t + " " + x.d[if l.p + q * (if l.mide == 4 { 4 } else { if l.mide == 3 { 2 } else { 1 } }) < x.d.len() { l.p + q * (if l.mide == 4 { 4 } else { if l.mide == 3 { 2 } else { 1 } }) } else { 0 }].to_text(); } t = t + "]"; }
+                    c.print(t);
+                    n += 1;
+                }
+                for m in x.muestras { c.print("  muestra " + m.pcm.len().to_text() + " a " + m.hz.to_text() + " vuelta " + m.desde.to_text() + "-" + m.hasta.to_text()); }
+                for f in 0..8 {
+                    let mut t = "  ";
+                    for i in 0..x.canales { let e = furnace_lee.celda(ref x, i, 0, f); t = t + e.nota.to_text() + "/" + e.ins.to_text() + "/" + e.vol.to_text() + "/" + e.orden[0].to_text() + ":" + e.dato[0].to_text() + "  "; }
+                    c.print(t);
+                }
+            },
+        }
+    }
+    Ok(())
+}

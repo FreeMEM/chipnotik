@@ -1,0 +1,42 @@
+module pruebas.sid_a_saltos level 1
+
+use maquinas.sid
+use maquinas.sid.{Sid}
+
+// Lleva dos chips con las mismas órdenes al azar, uno haciendo el sonido y otro a saltos, y comprueba que acaban en el mismo sitio.
+fn azar(x: mut U64) -> U64 { x = (x * 1103515245 + 12345) & 2147483647; x >> 8 }
+
+fn main(c: Key[Console]) -> Result[(), Text] effects { console.print, alloc } {
+    let mut z: U64 = 7;
+    let mut mal: U64 = 0;
+    let mut vistos: U64 = 0;
+    for vez in 0..60 {
+        let mut a = sid.nuevo(vez % 2 == 0, 985248.0, 48000);
+        let mut b = sid.nuevo(vez % 2 == 0, 985248.0, 48000);
+        b.sordo = true;
+        for _k in 0..120 {
+            for _o in 0..1 + azar(mut z) % 6 {
+                let voz = azar(mut z) % 3 * 7;
+                let cual: U32 = voz + 4 + azar(mut z) % 3;
+                let v = azar(mut z);
+                // Sin reinicios ni sincronía entre voces, que a saltos no se siguen.
+                let da: U8 = if cual % 7 == 4 { v & 241 } else { v & 255 };
+                sid.escribe(mut a, cual, da);
+                sid.escribe(mut b, cual, da);
+            }
+            let hasta = a.t + 1 + azar(mut z) % (if azar(mut z) % 4 == 0 { 60000 } else { 900 });
+            sid.avanza(mut a, hasta);
+            sid.avanza(mut b, hasta);
+            a.n = 0;
+            for i in 0..3 {
+                vistos += 1;
+                if a.env[i] != b.env[i] or a.fase[i] != b.fase[i] or a.parada[i] != b.parada[i] or a.reloj_env[i] != b.reloj_env[i] or a.reloj_exp[i] != b.reloj_exp[i] or a.acu[i] != b.acu[i] {
+                    if mal < 5 { c.print("distinto en la vez " + vez.to_text() + ": " + a.env[i].to_text() + " y " + b.env[i].to_text() + ", reloj " + a.reloj_env[i].to_text() + " y " + b.reloj_env[i].to_text() + ", curva " + a.reloj_exp[i].to_text() + " y " + b.reloj_exp[i].to_text() + ", fase " + a.fase[i].to_text()); }
+                    mal += 1;
+                }
+            }
+        }
+    }
+    c.print(vistos.to_text() + " comparados, " + mal.to_text() + " distintos");
+    Ok(())
+}

@@ -28,6 +28,9 @@ pub type Onda {
     /// El volumen que da vueltas, como el de los chips de tres tonos: cómo gira, y si ahora va del revés.
     gira: U32,
     reves: Bool,
+    /// Solo en el YM2414: cuál de sus ocho formas de onda, y cuántas veces se parte por dos lo que baja su volumen.
+    forma: U32,
+    encoge: U32,
 }
 
 pub type Tablas { seno: List[I32], potencia: List[I32] }
@@ -49,7 +52,7 @@ pub fn ondas() -> List[Onda] effects { alloc } {
     let mut l: List[Onda] = [];
     for _i in 0..32 {
         l.push(Onda {
-            r: [0, 0, 0, 0, 0, 0], fase: 0, paso: 0, calla: 1023, parte: 3, pulsada: false, ritmo: [0, 0, 0, 0], fondo: 0, antes: 0, ahora: 0, gira: 0, reves: false,
+            r: [0, 0, 0, 0, 0, 0], fase: 0, paso: 0, calla: 1023, parte: 3, pulsada: false, ritmo: [0, 0, 0, 0], fondo: 0, antes: 0, ahora: 0, gira: 0, reves: false, forma: 0, encoge: 0,
         });
     }
     l
@@ -157,9 +160,21 @@ pub fn anda_volumen(x: mut Onda, t: U32) requires x.parte < 4 "cuatro partes" {
 /// Lo que se calla en total, contando el nivel y lo que baja la onda lenta.
 pub fn callada(x: ref Onda, baja: I32) -> I32 {
     let nivel: I32 = x.r[1] & 127;
-    let mut calla = (if x.reves { (512 - x.calla) & 1023 } else { x.calla }) + nivel * 8;
+    let mut calla = ((if x.reves { (512 - x.calla) & 1023 } else { x.calla }) >> x.encoge) + nivel * 8;
     if x.r[3] & 128 != 0 { calla += baja; }
     if calla > 1023 { 1023 } else { calla }
+}
+
+/// Las otras siete ondas del YM2414: el seno al cuadrado, medio seno, y el seno al doble de velocidad en la primera mitad, con sus cuadrados.
+fn con_forma(t: ref Tablas, forma: U32, fase: I32, calla: I32) -> I32 {
+    let mut p = fase;
+    if forma > 1 and p >= 512 { return 0; }
+    if forma > 3 { p = p * 2; }
+    let i = if p & 256 != 0 { 255 - (p & 255) } else { p & 255 };
+    let total = t.seno[i] * (if forma & 1 == 1 { 2 } else { 1 }) + calla * 4;
+    if total > 7935 { return 0; }
+    let v = t.potencia[total & 255] >> (total >> 8);
+    if p & 512 != 0 and forma < 6 { -v } else { v }
 }
 
 /// El valor de una onda, torcida por `tuerce`. Llega como mucho a 8168.
@@ -168,6 +183,7 @@ fn suena(x: ref Onda, t: ref Tablas, tuerce: I32, baja: I32) -> I32 {
     let calla = callada(ref x, baja);
     let f: I32 = x.fase >> 10;
     let p = (f + tuerce) & 1023;
+    if x.forma > 0 { return con_forma(ref t, x.forma, p, calla); }
     let i = if p & 256 != 0 { 255 - (p & 255) } else { p & 255 };
     let total = t.seno[i] + calla * 4;
     let v = t.potencia[total & 255] >> (total >> 8);

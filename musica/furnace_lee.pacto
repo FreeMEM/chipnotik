@@ -1,0 +1,949 @@
+module musica.furnace_lee level 1
+
+use comun.bytes
+use comun.deflate
+
+// El fichero de Furnace (tildearrow, 2021), el tracker que toca decenas de chips. Va comprimido con zlib y es un montón de bloques
+// sueltos: la ficha dice qué chips lleva la canción y dónde está cada bloque (instrumentos, dibujos de onda, muestras y compases).
+//
+// Sale de la descripción del formato que publica su autor. Cambia mucho de una versión a otra: hasta la 126 los instrumentos llevan
+// siempre todos los campos, y desde la 127 solo los que usan; hasta la 156 los compases van sin comprimir; y desde la 240 la ficha es
+// otra. Todos acaban aquí en lo mismo. Los números de fuera no son de fiar: leer más allá del final da cero.
+
+/// Los valores que un instrumento va siguiendo: dónde están, cuántos son, cuánto mide cada uno (1 byte, 2 un byte con signo, 3 dos bytes, 4
+/// cuatro), adónde vuelve y dónde espera a que se suelte la nota (-1, no).
+pub type Lista { codigo: U64, p: U64, n: U64, mide: U32, vuelve: I64, espera: I64, clase: U32, modo: U32, tarda: I64, cada: I64, salta: Bool, fija: Bool }
+
+pub type Instrumento {
+    tipo: U32,
+    /// De FM: unión, vuelta, vibrato y trémolo, cuántas ondas y el sonido grabado; y veinte números de cada onda.
+    une: U32, vuelta: U32, vibra: U32, tiembla: U32, cuantas: U32, grabado: U32,
+    fm: List[U32],
+    listas: List[Lista],
+    /// Volumen, dirección, largo y lo que dura, de la Game Boy, y si el volumen lo lleva la lista.
+    gb: Array[U32, 5],
+    /// Ondas, ataque, caída, sostén, final, ancho, corte, resonancia, filtro, y banderas del Commodore 64.
+    c64: Array[I64, 16],
+    /// Ataque, caída, sostén, final, si usa esa curva, modo de ganancia, ganancia, segunda caída y qué hace al soltar.
+    snes: Array[U32, 9],
+    con_snes: Bool,
+    /// Su muestra, si la usa, si usa un dibujo, y la muestra y la nota de cada nota (la muestra por mil, más la nota), si tiene mapa.
+    muestra: U64, con_muestra: Bool, con_dibujo: Bool,
+    mapa: List[U64],
+    onda: I64,
+    /// Cómo se mueve su dibujo de onda: si se mueve, la segunda onda, cada cuántos pulsos, el efecto, si sigue de una nota a otra, la prisa y cuánto.
+    sinte: Array[I64, 7],
+    /// Del ESFM: el ruido de la cuarta onda, y de cada una lo que sale, lo que entra, los lados, el retraso, si el tono es fijo, y dos números con el tono.
+    esfm: Array[I64, 29],
+}
+
+pub type Muestra { pcm: List[I32], hz: F64, desde: I64, hasta: I64, ida: U32 }
+pub type Dibujo { n: U64, alto: I64, v: List[I32] }
+/// Un chip: su número, sus canales, lo fuerte que suena y dónde están sus ajustes.
+pub type Chip { id: U32, canales: U64, alto: F64, lado: F64, ajustes: U64 }
+
+pub type Obra {
+    d: List[U8],
+    ver: U32,
+    titulo: Text, autor: Text,
+    chips: List[Chip],
+    canales: U64,
+    canciones: U64,
+    hz: F64, filas: U64, largo: U64, base: I64,
+    prisas: List[I64],
+    entre: I64, de: I64,
+    orden: List[U32],
+    columnas: List[U64],
+    /// De cada canal y número de compás, cuál es, más uno; y de cada compás, dónde empieza cada fila.
+    cuales: List[U32],
+    filas_en: List[U32],
+    viejos: Bool,
+    /// El canal de cada compás va en dos bytes.
+    canal_ancho: Bool,
+    instrumentos: List[Instrumento],
+    dibujos: List[Dibujo],
+    muestras: List[Muestra],
+    tuning: F64,
+    /// 0, el tono se mueve en lo que use cada chip; 2, en partes de semitono. Y lo que valen sus pasos.
+    lineal: U32,
+    paso: I64,
+    /// El volumen de las listas se resta en los chips que van en decibelios.
+    resta: Bool,
+    sin_primero: Bool,
+    surcos: List[List[I64]],
+}
+
+fn marca(s: ref List[U8]) -> Bool effects { alloc } { bytes.pone(ref s, 0, ref "-Furnace module-") and s.len() > 64 }
+
+/// ¿Es un módulo de Furnace? Puede venir comprimido.
+pub fn es(d: ref List[U8]) -> Bool effects { alloc } {
+    if marca(ref d) { return true; }
+    if bytes.u8(ref d, 0) != 120 or bytes.u16b(ref d, 0) % 31 != 0 { return false; }
+    let cabeza = deflate.suelta(ref d, 2, 32);
+    bytes.pone(ref cabeza, 0, ref "-Furnace module-")
+}
+
+/// El fichero sin comprimir. Vacío si no es de Furnace.
+pub fn abre(d: ref List[U8]) -> List[U8] effects { alloc } {
+    let nada: List[U8] = [];
+    if marca(ref d) { return d.copy(); }
+    if bytes.u8(ref d, 0) != 120 or bytes.u16b(ref d, 0) % 31 != 0 { return nada; }
+    let cabeza = deflate.suelta(ref d, 2, 32);
+    if not bytes.pone(ref cabeza, 0, ref "-Furnace module-") { return nada; }
+    let s = deflate.suelta(ref d, 2, 67108864);
+    if marca(ref s) { s } else { nada }
+}
+
+type Lector { p: U64 }
+fn uno(d: ref List[U8], l: mut Lector) -> U32 { let v: U32 = bytes.u8(ref d, l.p); l.p += 1; v }
+fn dos(d: ref List[U8], l: mut Lector) -> U32 { let v = bytes.u16(ref d, l.p); l.p += 2; v }
+fn cuatro(d: ref List[U8], l: mut Lector) -> U64 { let v: U64 = bytes.u32(ref d, l.p); l.p += 4; v }
+fn firma(v: U64) -> I64 { let x: I64 = v; if x > 2147483647 { x - 4294967296 } else { x } }
+fn con_signo(d: ref List[U8], l: mut Lector) -> I64 { firma(cuatro(ref d, mut l)) }
+
+/// Un número con decimales de cuatro bytes.
+fn quebrado(d: ref List[U8], l: mut Lector) -> F64 {
+    let v = cuatro(ref d, mut l);
+    let e: I64 = v >> 23 & 255;
+    let m: U64 = v & 8388607;
+    if e == 0 or e == 255 { return 0.0; }
+    let mut x = 1.0 + m.to_f64() / 8388608.0;
+    let mut k = e - 127;
+    while k > 0 { x = x * 2.0; k -= 1; }
+    while k < 0 { x = x / 2.0; k += 1; }
+    if v >> 31 & 1 == 1 { 0.0 - x } else { x }
+}
+
+/// Un texto acabado en cero.
+fn palabra(d: ref List[U8], l: mut Lector) -> Text effects { alloc } {
+    let p = l.p;
+    let mut n: U64 = 0;
+    while p + n < d.len() and d[p + n] != 0 { n += 1; }
+    l.p = p + n + 1;
+    if n == 0 { return ""; }
+    // Van en UTF-8. Si no lo es, letra a letra.
+    let mut b: List[U8] = [];
+    for k in 0..n { if k > 400 { break; } let v = d[p + k]; b.push(if v < 32 { 32 } else { v }); }
+    let t = b.utf8().unwrap_or("");
+    if t == "" { return bytes.texto(ref d, p, if n > 200 { 200 } else { n }); }
+    t.trim().copy()
+}
+fn pasa_palabra(d: ref List[U8], l: mut Lector) { while l.p < d.len() and d[l.p] != 0 { l.p += 1; } l.p += 1; }
+
+/// ¿Empieza aquí un bloque con ese nombre?
+fn bloque(d: ref List[U8], p: U64, a: U32, b: U32, c: U32, e: U32) -> Bool {
+    bytes.u8(ref d, p) == a and bytes.u8(ref d, p + 1) == b and bytes.u8(ref d, p + 2) == c and bytes.u8(ref d, p + 3) == e
+}
+
+/// Los canales de cada chip en los ficheros que no lo dicen. 0, no se conoce.
+fn canales_de(id: U32) -> U64 {
+    match id {
+        1 => 17, 3 => 4, 4 => 4, 5 => 6, 6 => 5, 7 => 3, 9 => 13, 16 => 7, 17 => 17, 18 => 15, 19 => 17, 20 => 6, 21 => 11, 22 => 21, 23 => 19, 24 => 21, 25 => 10, 71 => 3, 73 => 16,
+        128 => 3, 129 => 4, 130 => 8, 131 => 6, 132 => 2, 133 => 4, 134 => 1, 135 => 8, 136 => 3, 137 => 9, 138 => 1, 139 => 3, 140 => 8, 141 => 6, 142 => 16, 143 => 9, 144 => 9,
+        145 => 18, 146 => 28, 147 => 1, 148 => 4, 149 => 8, 150 => 4, 151 => 6, 152 => 8, 153 => 1, 154 => 3, 155 => 16, 156 => 6, 157 => 6, 158 => 16, 159 => 6, 160 => 9, 161 => 5,
+        162 => 11, 163 => 11, 164 => 20, 165 => 14, 166 => 17, 167 => 11, 168 => 4, 169 => 5, 170 => 4, 171 => 1, 172 => 17, 173 => 2, 174 => 42, 175 => 44, 176 => 16, 177 => 32,
+        178 => 10, 179 => 12, 180 => 5, 181 => 8, 182 => 9, 183 => 19, 184 => 8, 185 => 3, 186 => 8, 187 => 8, 188 => 8, 189 => 11, 190 => 7, 191 => 4, 192 => 1, 193 => 10, 194 => 18,
+        195 => 10, 196 => 20, 197 => 20, 198 => 2, 199 => 4, 200 => 3, 202 => 5, 203 => 3, 204 => 4, 205 => 2, 206 => 24, 207 => 16, 209 => 18, 212 => 4, 213 => 6, 214 => 16,
+        215 => 2, 216 => 16, 217 => 4, 221 => 1, 222 => 19, 224 => 19, 226 => 4, 227 => 4, 228 => 8, 229 => 4, 231 => 1, 233 => 8, 240 => 3, 241 => 5, 245 => 7, 252 => 1, 253 => 8,
+        _ => 0,
+    }
+}
+
+/// Los que eran dos en uno, como la Mega Drive: el segundo, y los canales del primero.
+fn pareja(id: U32) -> Array[U32, 3] {
+    let mut v: Array[U32, 3] = [0, 0, 0];
+    if id == 2 { v = [131, 3, 6]; }
+    if id == 66 { v = [160, 3, 9]; }
+    if id == 8 { v = [130, 155, 8]; }
+    if id == 67 { v = [3, 137, 4]; }
+    if id == 70 { v = [6, 157, 5]; }
+    v
+}
+
+// ---- Los instrumentos ----
+
+fn vacio(tipo: U32) -> Instrumento effects { alloc } {
+    let mut fm: List[U32] = [];
+    for _i in 0..80 { fm.push(0); }
+    Instrumento {
+        tipo: tipo, une: 0, vuelta: 0, vibra: 0, tiembla: 0, cuantas: 4, grabado: 0, fm: fm, listas: [], gb: [15, 0, 2, 64, 0], c64: [2, 0, 8, 0, 0, 2048, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        snes: [15, 7, 7, 0, 1, 0, 127, 0, 0], con_snes: false, muestra: 0, con_muestra: tipo == 4, con_dibujo: false, mapa: [], onda: -1, sinte: [0, 0, 1, 0, 0, 1, 0], esfm: Array.fill(0),
+    }
+}
+
+/// Las listas con la forma de una curva o de una onda guardan dieciocho números, y desde la 245 sus velocidades van en otra escala.
+/// Aquí se dejan como están y las traduce quien las sigue.
+fn listas_nuevas(d: ref List[U8], x: mut Instrumento, p: U64, fin: U64, mas: U64, ver: U32) effects { alloc } {
+    let mut l = Lector { p: p };
+    let cabeza: U64 = dos(ref d, mut l);
+    let mut guarda: U32 = 0;
+    while l.p < fin and guarda < 64 {
+        guarda += 1;
+        let q = l.p;
+        let codigo: U64 = uno(ref d, mut l);
+        if codigo == 255 { return (); }
+        let n: U64 = uno(ref d, mut l);
+        let vuelve: I64 = uno(ref d, mut l);
+        let espera: I64 = uno(ref d, mut l);
+        let modo = uno(ref d, mut l);
+        let como = uno(ref d, mut l);
+        let tarda: I64 = uno(ref d, mut l);
+        let cada: I64 = uno(ref d, mut l);
+        if cabeza > 8 { l.p = q + cabeza; }
+        let clase = como >> 1 & 3;
+        let mide = (como >> 6 & 3) + 1;
+        let ocupa: U64 = if mide < 3 { 1 } else { if mide == 3 { 2 } else { 4 } };
+        let suyos = n;
+        if codigo < 22 and suyos > 0 {
+            x.listas.push(Lista { codigo: codigo + mas, p: l.p, n: suyos, mide: mide, vuelve: if vuelve < 255 { vuelve } else { -1 }, espera: if espera < 255 { espera } else { -1 },
+                clase: clase, modo: modo, tarda: tarda, cada: if cada < 1 { 1 } else { cada }, salta: como & 8 != 0 and ver > 181, fija: false });
+        }
+        l.p += suyos * ocupa;
+    }
+}
+
+fn nuevo(d: ref List[U8], p: U64) -> Instrumento effects { alloc } {
+    let fin = p + 8 + (bytes.u32(ref d, p + 4));
+    let ver = bytes.u16(ref d, p + 8);
+    let mut x = vacio(bytes.u16(ref d, p + 10));
+    let mut l = Lector { p: p + 12 };
+    let mut guarda: U32 = 0;
+    while l.p + 4 <= fin and l.p < d.len() and guarda < 200 {
+        guarda += 1;
+        let a = uno(ref d, mut l);
+        let b = uno(ref d, mut l);
+        let n: U64 = dos(ref d, mut l);
+        let q = l.p;
+        l.p += n;
+        let que = a * 256 + b;
+        // EN: ya está.
+        if que == 17742 { break; }
+        if que == 17997 {
+            // FM
+            let como: U32 = bytes.u8(ref d, q);
+            x.cuantas = como & 15;
+            let uv: U32 = bytes.u8(ref d, q + 1);
+            let vt: U32 = bytes.u8(ref d, q + 2);
+            let gr: U32 = bytes.u8(ref d, q + 3);
+            x.une = uv >> 4 & 7;
+            x.vuelta = uv & 7;
+            x.vibra = vt & 7;
+            x.tiembla = vt >> 3 & 3;
+            x.grabado = gr & 31;
+            let en = q + (if ver > 223 { 5 } else { 4 });
+            for k in 0..4 {
+                if k >= x.cuantas { break; }
+                let o: U64 = k;
+                let mut b8: Array[U32, 8] = [0, 0, 0, 0, 0, 0, 0, 0];
+                for j in 0..8 { b8[j] = bytes.u8(ref d, en + o * 8 + j); }
+                let w = o * 20;
+                x.fm[w + 19] = b8[0] >> 7; x.fm[w + 9] = b8[0] >> 4 & 7; x.fm[w + 3] = b8[0] & 15;
+                x.fm[w + 16] = b8[1] >> 7; x.fm[w + 6] = b8[1] & 127;
+                x.fm[w + 8] = b8[2] >> 6; x.fm[w + 17] = b8[2] >> 5 & 1; x.fm[w + 1] = b8[2] & 31;
+                x.fm[w] = b8[3] >> 7; x.fm[w + 15] = b8[3] >> 5 & 3; x.fm[w + 2] = b8[3] & 31;
+                x.fm[w + 14] = b8[4] >> 7; x.fm[w + 10] = b8[4] & 31;
+                x.fm[w + 5] = b8[5] >> 4; x.fm[w + 4] = b8[5] & 15;
+                x.fm[w + 13] = b8[6] >> 4; x.fm[w + 11] = b8[6] & 15;
+                x.fm[w + 12] = b8[7] >> 5; x.fm[w + 7] = b8[7] >> 3 & 3; x.fm[w + 18] = b8[7] & 7;
+            }
+        }
+        // MA, y las de cada onda: O1 a O4.
+        if que == 19777 { listas_nuevas(ref d, mut x, q, q + n, 0, ver); }
+        if a == 79 and b > 48 and b < 53 { let o: U64 = b - 49; listas_nuevas(ref d, mut x, q, q + n, 22 + o * 20, ver); }
+        if que == 18242 {
+            // GB
+            let e: U32 = bytes.u8(ref d, q);
+            let s: U32 = bytes.u8(ref d, q + 1);
+            let f: U32 = bytes.u8(ref d, q + 2);
+            x.gb[0] = e & 15; x.gb[1] = e >> 4 & 1; x.gb[2] = e >> 5; x.gb[3] = if f & 8 != 0 { 64 } else { s }; x.gb[4] = f & 1;
+        }
+        if que == 13876 {
+            // 64
+            let f: U32 = bytes.u8(ref d, q);
+            let g: U32 = bytes.u8(ref d, q + 1);
+            let ad: U32 = bytes.u8(ref d, q + 2);
+            let sr: U32 = bytes.u8(ref d, q + 3);
+            let duty: U32 = bytes.u16(ref d, q + 4);
+            let cr: U32 = bytes.u16(ref d, q + 6);
+            x.c64[0] = f & 15; x.c64[1] = ad >> 4; x.c64[2] = ad & 15; x.c64[3] = sr >> 4; x.c64[4] = sr & 15; x.c64[5] = duty & 4095; x.c64[6] = cr & 2047; x.c64[7] = cr >> 12;
+            // El filtro como lo quiere el chip: grave, banda, agudo y la tercera voz callada.
+            x.c64[8] = (g & 1) | (g >> 1 & 2) | (g << 1 & 4) | (g & 8);
+            x.c64[9] = f >> 6 & 1; x.c64[10] = f >> 4 & 1; x.c64[11] = f >> 7; x.c64[12] = g >> 4 & 1; x.c64[13] = g >> 7; x.c64[14] = g >> 6 & 1;
+            x.c64[15] = if ver < 187 { f >> 5 & 1 } else { 0 };
+        }
+        if que == 21325 {
+            // SM
+            let cual: U64 = bytes.u16(ref d, q);
+            let f: U32 = bytes.u8(ref d, q + 2);
+            x.muestra = cual;
+            x.con_muestra = x.tipo == 4 or f & 2 != 0;
+            x.con_dibujo = f & 4 != 0;
+            if f & 1 != 0 {
+                let abajo: U64 = if ver > 245 { 60 } else { 0 };
+                for k in 0..120 {
+                    let mut nota: U64 = bytes.u16(ref d, q + 4 + (k + abajo) * 4);
+                    let cu: U64 = bytes.u16(ref d, q + 6 + (k + abajo) * 4);
+                    if ver > 245 { nota = if nota < 60 { 0 } else { nota - 60 }; }
+                    if ver < 152 or nota > 119 { nota = k; }
+                    x.mapa.push(cu * 1000 + nota);
+                }
+            }
+        }
+        if que == 21326 {
+            // SN
+            let ad: U32 = bytes.u8(ref d, q);
+            let sr: U32 = bytes.u8(ref d, q + 1);
+            let f: U32 = bytes.u8(ref d, q + 2);
+            let g: U32 = bytes.u8(ref d, q + 3);
+            let e: U32 = if ver > 130 { bytes.u8(ref d, q + 4) } else { 0 };
+            x.snes = [ad & 15, ad >> 4 & 7, sr >> 5, sr & 31, f >> 4 & 1, f & 7, g, e & 31, if ver > 130 { e >> 5 & 3 } else { f >> 3 & 1 }];
+            x.con_snes = true;
+        }
+        // FD: la Virtual Boy y el disco de la Famicom llevan aquí la tabla con la que se mueven, que no se usa.
+        // N1 y WS: la onda con la que empieza.
+        if que == 20017 { x.onda = bytes.u32(ref d, q); }
+        if que == 17734 {
+            // EF. No está en su documentación: se ha sacado mirando instrumentos.
+            x.esfm[0] = bytes.u8(ref d, q) & 3;
+            for k in 0..4 {
+                let a: I64 = bytes.u8(ref d, q + 1 + k * 4);
+                let b: I64 = bytes.u8(ref d, q + 2 + k * 4);
+                let c: I64 = bytes.u8(ref d, q + 3 + k * 4);
+                let e: I64 = bytes.u8(ref d, q + 4 + k * 4);
+                let s: Array[I64, 7] = [a >> 2 & 7, b & 7, a & 3, a >> 5 & 7, b >> 3 & 1, if c > 127 { c - 256 } else { c }, if e > 127 { e - 256 } else { e }];
+                for j in 0..7 { x.esfm[1 + k * 7 + j] = s[j]; }
+            }
+        }
+        if que == 22355 and bytes.u8(ref d, q + 10) != 0 {
+            x.onda = bytes.u32(ref d, q);
+            let otra: I64 = bytes.u32(ref d, q + 4);
+            let cada: I64 = bytes.u8(ref d, q + 8);
+            let que_hace: I64 = bytes.u8(ref d, q + 9);
+            let sigue: I64 = bytes.u8(ref d, q + 11);
+            let prisa: I64 = bytes.u8(ref d, q + 12);
+            let cuanto: I64 = bytes.u8(ref d, q + 13);
+            let fuerza: I64 = bytes.u8(ref d, q + 14);
+            x.sinte = [if que_hace == 0 or que_hace == 128 { 0 } else { 1 }, otra, if cada < 1 { 1 } else { cada }, que_hace, sigue, prisa + 1, cuanto * 256 + fuerza];
+        }
+    }
+    x
+}
+
+/// De un grupo de listas viejas: los largos, las vueltas y las esperas van juntos, y los valores después.
+type Vieja { codigo: U64, n: U64, vuelve: I64, espera: I64, p: U64 }
+
+fn guarda_vieja(x: mut Instrumento, v: ref Vieja, mide: U32, fija: Bool) effects { alloc } {
+    if v.n == 0 { return (); }
+    let largo: I64 = v.n;
+    let w: I64 = v.vuelve;
+    let e: I64 = v.espera;
+    x.listas.push(Lista { codigo: v.codigo, p: v.p, n: v.n, mide: mide, vuelve: if w >= 0 and w < largo { w } else { -1 }, espera: if e >= 0 and e < largo { e } else { -1 }, clase: 0, modo: 0, tarda: 0, cada: 1, salta: false, fija: fija });
+}
+
+fn viejo(d: ref List[U8], p: U64) -> Instrumento effects { alloc } {
+    let ver = bytes.u16(ref d, p + 8);
+    let mut x = vacio(bytes.u8(ref d, p + 10));
+    let mut l = Lector { p: p + 12 };
+    pasa_palabra(ref d, mut l);
+    x.une = uno(ref d, mut l) & 7; x.vuelta = uno(ref d, mut l) & 7; x.vibra = uno(ref d, mut l) & 7; x.tiembla = uno(ref d, mut l) & 3;
+    x.cuantas = if uno(ref d, mut l) == 4 { 4 } else { 2 };
+    x.grabado = uno(ref d, mut l) & 31;
+    l.p += 2;
+    for o in 0..4 {
+        for k in 0..20 {
+            let mut v = uno(ref d, mut l);
+            // Lo que de verdad pone en el bit 4 es si esa curva está encendida: apagada no cuenta.
+            if k == 11 { v = if v & 16 != 0 { 8 | v & 7 } else { v & 15 }; }
+            x.fm[o * 20 + k] = v;
+        }
+        l.p += 12;
+    }
+    for k in 0..4 { let v = uno(ref d, mut l); x.gb[k] = v; }
+    let mut c: Array[U32, 8] = [0, 0, 0, 0, 0, 0, 0, 0];
+    for k in 0..8 { let v = uno(ref d, mut l); c[k] = v; }
+    x.c64[0] = (c[0] & 1) | (c[1] & 1) << 1 | (c[2] & 1) << 2 | (c[3] & 1) << 3;
+    x.c64[1] = c[4] & 15; x.c64[2] = c[5] & 15; x.c64[3] = c[6] & 15; x.c64[4] = c[7] & 15;
+    x.c64[5] = dos(ref d, mut l) & 4095;
+    x.c64[14] = uno(ref d, mut l) & 1; x.c64[13] = uno(ref d, mut l) & 1; x.c64[10] = uno(ref d, mut l) & 1; x.c64[9] = uno(ref d, mut l) & 1; x.c64[15] = uno(ref d, mut l) & 1;
+    x.c64[7] = uno(ref d, mut l) & 15;
+    let grave = uno(ref d, mut l) & 1; let banda = uno(ref d, mut l) & 1; let agudo = uno(ref d, mut l) & 1; let calla = uno(ref d, mut l) & 1;
+    x.c64[8] = grave | banda << 1 | agudo << 2 | calla << 3;
+    x.c64[6] = dos(ref d, mut l) & 2047;
+    x.c64[11] = uno(ref d, mut l) & 1; x.c64[12] = uno(ref d, mut l) & 1;
+    x.muestra = dos(ref d, mut l);
+    let ondas = uno(ref d, mut l);
+    x.con_dibujo = x.tipo == 4 and ver > 81 and ondas == 1;
+    l.p += 13;
+    // Las ocho listas de siempre.
+    let mut v: List[Vieja] = [];
+    let hay: U64 = if ver > 16 { 8 } else { 4 };
+    for k in 0..hay { let n = cuatro(ref d, mut l); v.push(Vieja { codigo: k, n: if n > 256 { 0 } else { n }, vuelve: -1, espera: -1, p: 0 }); }
+    for k in 0..hay { let w = con_signo(ref d, mut l); v[k].vuelve = w; }
+    let fija = uno(ref d, mut l) == 1 and ver < 112;
+    l.p += 3;
+    for k in 0..hay { v[k].p = l.p; let n = v[k].n; l.p += n * 4; }
+    let mut suyas: List[Vieja] = [];
+    if ver > 28 {
+        for k in 0..4 { let n = cuatro(ref d, mut l); v.push(Vieja { codigo: 8 + k, n: if n > 256 { 0 } else { n }, vuelve: -1, espera: -1, p: 0 }); }
+        for k in 0..4 { let w = con_signo(ref d, mut l); v[8 + k].vuelve = w; }
+        l.p += 12;
+        for k in 8..12 { v[k].p = l.p; let n = v[k].n; l.p += n * 4; }
+        for o in 0..4 {
+            for k in 0..12 { let n = cuatro(ref d, mut l); suyas.push(Vieja { codigo: 22 + o * 20 + k, n: if n > 256 { 0 } else { n }, vuelve: -1, espera: -1, p: 0 }); }
+            for k in 0..12 { let w = con_signo(ref d, mut l); suyas[o * 12 + k].vuelve = w; }
+            l.p += 12;
+        }
+        for k in 0..48 { suyas[k].p = l.p; let n = suyas[k].n; l.p += n; }
+    }
+    if ver > 43 and v.len() == 12 {
+        for k in 0..12 { let e = con_signo(ref d, mut l); v[k].espera = e; }
+        for k in 0..48 { let e = con_signo(ref d, mut l); suyas[k].espera = e; }
+    }
+    if ver > 60 {
+        let ya = suyas.len();
+        for o in 0..4 {
+            for k in 0..8 { let n = cuatro(ref d, mut l); suyas.push(Vieja { codigo: 34 + o * 20 + k, n: if n > 256 { 0 } else { n }, vuelve: -1, espera: -1, p: 0 }); }
+            for k in 0..8 { let w = con_signo(ref d, mut l); suyas[ya + o * 8 + k].vuelve = w; }
+            for k in 0..8 { let e = con_signo(ref d, mut l); suyas[ya + o * 8 + k].espera = e; }
+            l.p += 8;
+        }
+        for k in ya..suyas.len() { suyas[k].p = l.p; let n = suyas[k].n; l.p += n; }
+    }
+    if ver > 62 { l.p += 8; }
+    if ver > 66 {
+        let con_mapa = uno(ref d, mut l) == 1;
+        if con_mapa {
+            l.p += 480;
+            for k in 0..120 { let cu: U64 = dos(ref d, mut l); x.mapa.push(cu * 1000 + k); }
+        }
+    }
+    if ver > 72 { let w = con_signo(ref d, mut l); if x.tipo == 17 { x.onda = w; } l.p += 4; }
+    if ver > 75 {
+        let ya = v.len();
+        for k in 0..8 { let n = cuatro(ref d, mut l); v.push(Vieja { codigo: 12 + k, n: if n > 256 { 0 } else { n }, vuelve: -1, espera: -1, p: 0 }); }
+        for k in 0..8 { let w = con_signo(ref d, mut l); v[ya + k].vuelve = w; }
+        for k in 0..8 { let e = con_signo(ref d, mut l); v[ya + k].espera = e; }
+        l.p += 8;
+        for k in 0..8 { v[ya + k].p = l.p; let n = v[ya + k].n; l.p += n * 4; }
+    }
+    if ver < 187 and x.c64[15] == 1 { for k in 0..v.len() { if v[k].codigo == 0 { v[k].codigo = 8; } } x.c64[15] = 0; }
+    for w in v { guarda_vieja(mut x, ref w, 4, fija and w.codigo == 1); }
+    for w in suyas { guarda_vieja(mut x, ref w, 1, false); }
+    if x.tipo == 29 { x.con_muestra = true; }
+    x
+}
+
+// ---- Las muestras ----
+
+fn recorta(v: I32) -> I32 { if v > 32767 { 32767 } else { if v < -32768 { -32768 } else { v } } }
+
+/// Muestras comprimidas de la Super Nintendo: bloques de nueve bytes con dieciséis valores.
+fn de_brr(d: ref List[U8], p: U64, n: U64) -> List[I32] effects { alloc } {
+    let mut s: List[I32] = [];
+    let mut a: I32 = 0;
+    let mut b: I32 = 0;
+    for q in 0..n / 9 {
+        let c: U32 = bytes.u8(ref d, p + q * 9);
+        let sube: U32 = c >> 4;
+        let filtro = c >> 2 & 3;
+        for k in 0..16 {
+            let y: U32 = bytes.u8(ref d, p + q * 9 + 1 + k / 2);
+            let mut v: I32 = if k & 1 == 0 { y >> 4 } else { y & 15 };
+            if v > 7 { v -= 16; }
+            v = if sube < 13 { (v << sube) >> 1 } else { if v < 0 { -2048 } else { 0 } };
+            if filtro == 1 { v += a - (a >> 4); }
+            if filtro == 2 { v += a * 2 + ((0 - a * 3) >> 5) - b + (b >> 4); }
+            if filtro == 3 { v += a * 2 + ((0 - a * 13) >> 6) - b + ((b * 3) >> 4); }
+            v = recorta(v);
+            b = a;
+            a = v;
+            s.push(v * 2);
+        }
+    }
+    s
+}
+
+/// Las que solo dicen si se sube o se baja, de la NES.
+fn de_dpcm(d: ref List[U8], p: U64, n: U64) -> List[I32] effects { alloc } {
+    let mut s: List[I32] = [];
+    let mut v: I32 = 64;
+    for q in 0..n {
+        let c: U32 = bytes.u8(ref d, p + q);
+        for k in 0..8 { if c >> k & 1 == 1 { if v < 126 { v += 2; } } else { if v > 1 { v -= 2; } } s.push((v - 64) * 512); }
+    }
+    s
+}
+
+/// Las de Yamaha en cuatro bits: `b`, las de la voz grande; si no, las de los tambores.
+fn de_yamaha(d: ref List[U8], p: U64, n: U64, b: Bool) -> List[I32] effects { alloc } {
+    let mut s: List[I32] = [];
+    let mut v: I32 = 0;
+    let mut paso: I32 = if b { 127 } else { 0 };
+    let sube: Array[I32, 8] = [57, 57, 57, 57, 77, 102, 128, 153];
+    let salta: Array[I32, 8] = [-1, -1, -1, -1, 2, 5, 7, 9];
+    let pasos: Array[I32, 49] = [16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658, 724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552];
+    for q in 0..n * 2 {
+        let c: U32 = bytes.u8(ref d, p + q / 2);
+        let e = if q & 1 == 0 { c >> 4 } else { c & 15 };
+        let k: U64 = e & 7;
+        let g: I32 = e & 7;
+        if b {
+            let m = paso * (g * 2 + 1) / 8;
+            v = recorta(if e & 8 != 0 { v - m } else { v + m });
+            paso = paso * sube[k] / 64;
+            if paso < 127 { paso = 127; }
+            if paso > 24576 { paso = 24576; }
+            s.push(v);
+        } else {
+            let t: U64 = paso;
+            let m = pasos[t] * (g * 2 + 1) / 8;
+            v = if e & 8 != 0 { v - m } else { v + m };
+            if v > 2047 { v -= 4096; }
+            if v < -2048 { v += 4096; }
+            paso += salta[k];
+            if paso < 0 { paso = 0; }
+            if paso > 48 { paso = 48; }
+            s.push(v * 16);
+        }
+    }
+    s
+}
+
+fn lee_muestra(d: ref List[U8], p: U64, ver: U32) -> Muestra effects { alloc } {
+    let nueva = bloque(ref d, p, 83, 77, 80, 50);
+    let mut l = Lector { p: p + 8 };
+    pasa_palabra(ref d, mut l);
+    let mut n = cuatro(ref d, mut l);
+    let vale: F64 = cuatro(ref d, mut l).to_f64();
+    let mut hz = vale;
+    let mut desde: I64 = -1;
+    let mut hasta: I64 = -1;
+    let mut ida: U32 = 0;
+    let mut hondo: U32 = 16;
+    if nueva {
+        hz = cuatro(ref d, mut l).to_f64();
+        hondo = uno(ref d, mut l);
+        ida = uno(ref d, mut l) & 3;
+        l.p += 2;
+        desde = con_signo(ref d, mut l);
+        hasta = con_signo(ref d, mut l);
+        l.p += 16;
+    } else {
+        l.p += 4;
+        hondo = uno(ref d, mut l);
+        l.p += 1;
+        let c4 = dos(ref d, mut l);
+        if ver > 31 and c4 > 0 { hz = c4.to_f64(); }
+        if ver > 18 { desde = con_signo(ref d, mut l); }
+        if ver < 58 { hondo = 16; }
+    }
+    if hz < 100.0 { hz = 8363.0; }
+    let mut s: List[I32] = [];
+    if n > 16777216 or l.p > d.len() { n = 0; }
+    if hondo == 16 {
+        // En los viejos el largo son valores, y en los nuevos también; en medio hubo de los dos.
+        let quedan = (d.len() - (if l.p > d.len() { d.len() } else { l.p })) / 2;
+        let m = if n > quedan { quedan } else { n };
+        for k in 0..m { let v = bytes.i16(ref d, l.p + k * 2); s.push(v); }
+    }
+    if hondo == 8 { for k in 0..n { if l.p + k >= d.len() { break; } let v = bytes.i8(ref d, l.p + k); s.push(v * 256); } }
+    if hondo == 9 { s = de_brr(ref d, l.p, (n + 15) / 16 * 9); }
+    if hondo == 1 { s = de_dpcm(ref d, l.p, (n + 7) / 8); }
+    if hondo == 5 { s = de_yamaha(ref d, l.p, (n + 1) / 2, false); }
+    if hondo == 6 { s = de_yamaha(ref d, l.p, (n + 1) / 2, true); }
+    let largo: I64 = s.len();
+    if desde >= largo { desde = -1; }
+    if hasta < 1 or hasta > largo { hasta = largo; }
+    if hasta <= desde { desde = -1; }
+    Muestra { pcm: s, hz: hz, desde: desde, hasta: hasta, ida: ida }
+}
+
+fn lee_dibujo(d: ref List[U8], p: U64) -> Dibujo effects { alloc } {
+    let mut l = Lector { p: p + 8 };
+    pasa_palabra(ref d, mut l);
+    let n = cuatro(ref d, mut l);
+    let _r = cuatro(ref d, mut l);
+    let alto = con_signo(ref d, mut l);
+    let mut v: List[I32] = [];
+    if n < 257 { for _k in 0..n { let y = con_signo(ref d, mut l); v.push(if y > 65535 { 65535 } else { if y < 0 { 0 } else { y } }); } }
+    Dibujo { n: v.len(), alto: if alto < 1 { 1 } else { alto }, v: v }
+}
+
+// ---- Los compases ----
+
+/// Dónde empieza cada fila de un compás nuevo. 0, vacía.
+fn mide_compas(d: ref List[U8], filas: U64, p: U64, fin: U64) -> List[U32] effects { alloc } {
+    let mut q = p;
+    let mut fila: U64 = 0;
+    let mut sale: List[U32] = [];
+    for _k in 0..filas { sale.push(0); }
+    while q < fin and q < d.len() and fila < filas {
+        let c: U32 = bytes.u8(ref d, q);
+        if c == 255 { return sale; }
+        if c & 128 != 0 { let s: U64 = c & 127; fila += s + 2; q += 1; continue; }
+        if c == 0 { fila += 1; q += 1; continue; }
+        sale[fila] = q;
+        fila += 1;
+        q += 1;
+        let mut lleva: U32 = c & 31;
+        let mut mas: U32 = 0;
+        if c & 32 != 0 { mas = bytes.u8(ref d, q); q += 1; lleva = lleva & 7; }
+        let mut otros: U32 = 0;
+        if c & 64 != 0 { otros = bytes.u8(ref d, q); q += 1; }
+        if lleva & 1 != 0 and bytes.u8(ref d, q) == 183 { q += 4; }
+        for k in 0..5 { if lleva >> k & 1 == 1 { q += 1; } }
+        for k in 0..8 { if mas >> k & 1 == 1 { q += 1; } if otros >> k & 1 == 1 { q += 1; } }
+    }
+    sale
+}
+
+/// Una celda abierta. La nota: -1 nada, de 0 a 179 una nota (la 60 es el do de la octava cero), 180 se corta, 181 se suelta y 182 suelta las
+/// listas. Las órdenes que no hay valen -1.
+pub type Celda { nota: I64, ins: I64, vol: I64, orden: Array[I64, 8], dato: Array[I64, 8] }
+
+/// Una celda en la que no hay nada.
+pub fn nada() -> Celda { Celda { nota: -1, ins: -1, vol: -1, orden: [-1, -1, -1, -1, -1, -1, -1, -1], dato: [-1, -1, -1, -1, -1, -1, -1, -1] } }
+
+/// Lee la celda de un canal en un lugar de la lista.
+pub fn celda(x: ref Obra, canal: U64, lugar: U64, fila: U64) -> Celda {
+    let mut c = nada();
+    let o = canal * x.largo + lugar;
+    if canal >= x.canales or lugar >= x.largo or o >= x.orden.len() or fila >= x.filas { return c; }
+    let cual: U64 = x.cuales[canal * 256 + (x.orden[o] & 255)];
+    if cual == 0 { return c; }
+    let mut q: U64 = x.filas_en[(cual - 1) * x.filas + fila];
+    if q == 0 { return c; }
+    if x.viejos {
+        let nota: I64 = bytes.i16(ref x.d, q);
+        let oct: I64 = bytes.i16(ref x.d, q + 2);
+        let octava = if oct > 127 { oct - 256 } else { oct };
+        if nota == 100 { c.nota = 180; }
+        if nota == 101 { c.nota = 181; }
+        if nota == 102 { c.nota = 182; }
+        if nota > 0 and nota < 13 or nota == 0 and octava != 0 { let n = nota + octava * 12 + 60; c.nota = if n < 0 { 0 } else { if n > 179 { 179 } else { n } }; }
+        c.ins = bytes.i16(ref x.d, q + 4);
+        c.vol = bytes.i16(ref x.d, q + 6);
+        for k in 0..8 { if k >= x.columnas[canal] { break; } c.orden[k] = bytes.i16(ref x.d, q + 8 + k * 4); c.dato[k] = bytes.i16(ref x.d, q + 10 + k * 4); }
+        return c;
+    }
+    let b: U32 = bytes.u8(ref x.d, q);
+    q += 1;
+    let mut mas: U32 = 0;
+    let mut otros: U32 = 0;
+    if b & 32 != 0 { mas = bytes.u8(ref x.d, q); q += 1; }
+    if b & 64 != 0 { otros = bytes.u8(ref x.d, q); q += 1; }
+    if b & 1 != 0 { c.nota = bytes.u8(ref x.d, q); q += 1; if c.nota == 183 { q += 4; c.nota = -1; } }
+    if b & 2 != 0 { c.ins = bytes.u8(ref x.d, q); q += 1; }
+    if b & 4 != 0 { c.vol = bytes.u8(ref x.d, q); q += 1; }
+    if b & 32 == 0 { mas = b >> 3 & 3; }
+    let todas = otros << 8 | mas;
+    for k in 0..8 {
+        if todas >> (k * 2) & 1 == 1 { c.orden[k] = bytes.u8(ref x.d, q); q += 1; }
+        if todas >> (k * 2 + 1) & 1 == 1 { c.dato[k] = bytes.u8(ref x.d, q); q += 1; }
+    }
+    c
+}
+
+fn mete_compas(x: mut Obra, p: U64, cancion: U64) effects { alloc } {
+    let mut l = Lector { p: p + 8 };
+    let d = x.d.len();
+    if p + 12 > d { return (); }
+    let largo: U64 = bytes.u32(ref x.d, p + 4);
+    if bloque(ref x.d, p, 80, 65, 84, 78) {
+        let cual: U64 = uno(ref x.d, mut l);
+        let canal: U64 = if x.canal_ancho { dos(ref x.d, mut l) } else { uno(ref x.d, mut l) };
+        let num: U64 = dos(ref x.d, mut l);
+        pasa_palabra(ref x.d, mut l);
+        if cual != cancion or canal >= x.canales or num > 255 { return (); }
+        for q in mide_compas(ref x.d, x.filas, l.p, p + 8 + largo) { x.filas_en.push(q); }
+        x.cuales[canal * 256 + num] = x.filas_en.len() / x.filas;
+        return ();
+    }
+    if not bloque(ref x.d, p, 80, 65, 84, 82) { return (); }
+    let canal: U64 = dos(ref x.d, mut l);
+    let num: U64 = dos(ref x.d, mut l);
+    let cual: U64 = if x.ver > 94 { dos(ref x.d, mut l) } else { l.p += 2; 0 };
+    l.p += 2;
+    if cual != cancion or canal >= x.canales or num > 255 { return (); }
+    x.viejos = true;
+    let mide = 8 + x.columnas[canal] * 4;
+    for k in 0..x.filas { x.filas_en.push(l.p + k * mide); }
+    x.cuales[canal * 256 + num] = x.filas_en.len() / x.filas;
+}
+
+// ---- La ficha ----
+
+fn pon_chips(x: mut Obra, id: U32, canales: U64, alto: F64, lado: F64, ajustes: U64) effects { alloc } {
+    let p = pareja(id);
+    if p[0] > 0 {
+        let uno_: U64 = p[2];
+        let resto = if id == 8 { 5 } else { canales_de(p[1]) };
+        x.chips.push(Chip { id: p[0], canales: uno_, alto: alto, lado: lado, ajustes: ajustes });
+        x.chips.push(Chip { id: p[1], canales: resto, alto: alto, lado: lado, ajustes: 0 });
+        x.canales += uno_ + resto;
+        return ();
+    }
+    x.chips.push(Chip { id: id, canales: canales, alto: alto, lado: lado, ajustes: ajustes });
+    x.canales += canales;
+}
+
+fn pon_prisas(x: mut Obra, l: mut Lector, dobles: Bool) effects { alloc } {
+    let n: U64 = uno(ref x.d, mut l);
+    let mut v: List[I64] = [];
+    for k in 0..16 {
+        let w: I64 = if dobles { dos(ref x.d, mut l) } else { uno(ref x.d, mut l) };
+        if k < n { v.push(if w < 1 { 1 } else { w }); }
+    }
+    if v.len() > 0 { x.prisas = v; }
+}
+
+fn pon_surcos(x: mut Obra, l: mut Lector, dobles: Bool) effects { alloc } {
+    let n: U64 = uno(ref x.d, mut l);
+    let mut v: List[I64] = [];
+    for k in 0..16 { let w: I64 = if dobles { dos(ref x.d, mut l) } else { uno(ref x.d, mut l) }; if k < n { v.push(if w < 1 { 1 } else { w }); } }
+    if v.len() == 0 { v.push(6); }
+    x.surcos.push(v);
+}
+
+fn pon_orden(x: mut Obra, l: mut Lector) effects { alloc } {
+    let mut o: List[U32] = [];
+    for _k in 0..x.canales * x.largo { let v = uno(ref x.d, mut l); o.push(v); }
+    let mut c: List[U64] = [];
+    for _k in 0..x.canales { let v: U64 = uno(ref x.d, mut l); c.push(if v < 1 { 1 } else { if v > 8 { 8 } else { v } }); }
+    x.orden = o;
+    x.columnas = c;
+    l.p += x.canales * 2;
+    for _k in 0..x.canales * 2 { pasa_palabra(ref x.d, mut l); }
+}
+
+/// Las velocidades, el tamaño y la lista de compases de una canción de las viejas.
+fn parte_vieja(x: mut Obra, l: mut Lector) effects { alloc } {
+    x.base = uno(ref x.d, mut l) + 1;
+    let a: I64 = uno(ref x.d, mut l);
+    let b: I64 = uno(ref x.d, mut l);
+    l.p += 1;
+    x.prisas = [if a < 1 { 1 } else { a }, if b < 1 { 1 } else { b }];
+    x.hz = quebrado(ref x.d, mut l);
+    x.filas = dos(ref x.d, mut l);
+    x.largo = dos(ref x.d, mut l);
+    l.p += 2;
+}
+
+fn de_vieja(x: mut Obra, p: U64, cancion: U64) -> Bool effects { alloc } {
+    let ver = x.ver;
+    let mut l = Lector { p: p + 8 };
+    parte_vieja(mut x, mut l);
+    let ni: U64 = dos(ref x.d, mut l);
+    let nd: U64 = dos(ref x.d, mut l);
+    let nm: U64 = dos(ref x.d, mut l);
+    let nc = cuatro(ref x.d, mut l);
+    if ni > 256 or nd > 256 or nm > 256 or nc > 65536 or x.filas == 0 or x.filas > 256 or x.largo == 0 or x.largo > 256 { return false; }
+    let chips = l.p;
+    for k in 0..32 {
+        let id: U32 = bytes.u8(ref x.d, chips + k);
+        if id == 0 { break; }
+        let n = canales_de(id);
+        let par = pareja(id);
+        if n == 0 and par[0] == 0 { return false; }
+        let alto: F64 = bytes.i8(ref x.d, chips + 32 + k).to_f64() / 64.0;
+        let aj: U64 = if ver > 118 { bytes.u32(ref x.d, chips + 96 + k * 4) } else { 0 };
+        pon_chips(mut x, id, n, if ver < 135 and alto > 0.0 { alto } else { 1.0 }, 0.0, aj);
+    }
+    if x.canales == 0 or x.canales > 128 { return false; }
+    l.p = chips + 224;
+    x.titulo = palabra(ref x.d, mut l);
+    x.autor = palabra(ref x.d, mut l);
+    x.tuning = quebrado(ref x.d, mut l);
+    let banderas = l.p;
+    x.lineal = if ver > 35 { bytes.u8(ref x.d, banderas + 1) } else { 0 };
+    // El primer pulso de cada fila no desliza en los que lo dicen.
+    l.p += 20;
+    let pi = l.p;
+    let pd = pi + ni * 4;
+    let pm = pd + nd * 4;
+    let pc = pm + nm * 4;
+    l.p = pc + nc * 4;
+    pon_orden(mut x, mut l);
+    pasa_palabra(ref x.d, mut l);
+    if ver > 58 { l.p += 4; }
+    let mut otras: U64 = 0;
+    if ver > 69 {
+        let e = l.p;
+        x.sin_primero = ver > 70 and bytes.u8(ref x.d, e + 1) == 1;
+        if ver > 93 { x.paso = bytes.u8(ref x.d, e + 13); }
+        if ver > 98 { x.resta = bytes.u8(ref x.d, e + 16) == 1; }
+        l.p += 28;
+        if ver > 95 { x.entre = dos(ref x.d, mut l); x.de = dos(ref x.d, mut l); } else { l.p += 4; }
+        if ver > 94 {
+            pasa_palabra(ref x.d, mut l); pasa_palabra(ref x.d, mut l);
+            otras = uno(ref x.d, mut l);
+            l.p += 3;
+            x.canciones = otras + 1;
+        }
+        let en = l.p;
+        l.p += otras * 4;
+        if ver > 102 { for _k in 0..6 { pasa_palabra(ref x.d, mut l); } }
+        if ver > 134 {
+            let mut k: U64 = 0;
+            for c in 0..x.chips.len() {
+                // Los que eran dos en uno solo tienen un volumen.
+                let a = quebrado(ref x.d, mut l);
+                let b = quebrado(ref x.d, mut l);
+                l.p += 4;
+                k += 1;
+                x.chips[c].alto = a;
+                x.chips[c].lado = b;
+            }
+            let hilos = cuatro(ref x.d, mut l);
+            if hilos < 4096 {
+                l.p += hilos * 4;
+                if ver > 135 { l.p += 1; }
+                if ver > 137 { l.p += 8; }
+                if ver > 138 { pon_prisas(mut x, mut l, false); let g = uno(ref x.d, mut l); for _k in 0..g { pon_surcos(mut x, mut l, false); } }
+            }
+        }
+        if cancion > 0 and cancion <= otras {
+            let q: U64 = bytes.u32(ref x.d, en + (cancion - 1) * 4);
+            if not bloque(ref x.d, q, 83, 79, 78, 71) { return false; }
+            l.p = q + 8;
+            parte_vieja(mut x, mut l);
+            x.entre = dos(ref x.d, mut l);
+            x.de = dos(ref x.d, mut l);
+            if x.filas == 0 or x.filas > 256 or x.largo == 0 or x.largo > 256 { return false; }
+            pasa_palabra(ref x.d, mut l); pasa_palabra(ref x.d, mut l);
+            pon_orden(mut x, mut l);
+            if ver > 138 { pon_prisas(mut x, mut l, false); }
+        }
+    }
+    prepara(mut x);
+    for k in 0..ni { let q: U64 = bytes.u32(ref x.d, pi + k * 4); let y = lee_instrumento(ref x.d, q); x.instrumentos.push(y); }
+    for k in 0..nd { let q: U64 = bytes.u32(ref x.d, pd + k * 4); let y = lee_dibujo(ref x.d, q); x.dibujos.push(y); }
+    for k in 0..nm { let q: U64 = bytes.u32(ref x.d, pm + k * 4); let y = lee_muestra(ref x.d, q, ver); x.muestras.push(y); }
+    for k in 0..nc { let q: U64 = bytes.u32(ref x.d, pc + k * 4); mete_compas(mut x, q, cancion); }
+    true
+}
+
+fn lee_instrumento(d: ref List[U8], p: U64) -> Instrumento effects { alloc } {
+    if bloque(ref d, p, 73, 78, 83, 50) { return nuevo(ref d, p); }
+    if bloque(ref d, p, 73, 78, 83, 84) { return viejo(ref d, p); }
+    vacio(0)
+}
+
+fn prepara(x: mut Obra) effects { alloc } { for _k in 0..x.canales * 256 { x.cuales.push(0); } }
+
+fn de_nueva(x: mut Obra, p: U64, cancion: U64) -> Bool effects { alloc } {
+    let mut l = Lector { p: p + 8 };
+    x.titulo = palabra(ref x.d, mut l);
+    x.autor = palabra(ref x.d, mut l);
+    for _k in 0..6 { pasa_palabra(ref x.d, mut l); }
+    x.tuning = quebrado(ref x.d, mut l);
+    l.p += 5;
+    let todos: U64 = dos(ref x.d, mut l);
+    let n: U64 = dos(ref x.d, mut l);
+    if n == 0 or n > 32 or todos == 0 or todos > 128 { return false; }
+    for _k in 0..n {
+        let id = dos(ref x.d, mut l);
+        let c: U64 = dos(ref x.d, mut l);
+        let alto = quebrado(ref x.d, mut l);
+        let lado = quebrado(ref x.d, mut l);
+        l.p += 4;
+        x.chips.push(Chip { id: id, canales: c, alto: alto, lado: lado, ajustes: 0 });
+        x.canales += c;
+    }
+    if x.canales != todos { return false; }
+    let hilos = cuatro(ref x.d, mut l);
+    if hilos > 4096 { return false; }
+    l.p += hilos * 4 + 1;
+    x.lineal = 2;
+    x.resta = true;
+    // Qué hay de cada clase, y dónde.
+    let mut sitio: Array[U64, 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let mut hay: Array[U64, 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    for _k in 0..32 {
+        let que: U64 = uno(ref x.d, mut l);
+        if que == 0 { break; }
+        let m = cuatro(ref x.d, mut l);
+        if m > 65536 { return false; }
+        if que < 16 { sitio[que] = l.p; hay[que] = m; }
+        l.p += m * 4;
+    }
+    if hay[1] == 0 { return false; }
+    x.canciones = hay[1];
+    let q: U64 = bytes.u32(ref x.d, sitio[1] + (if cancion < hay[1] { cancion } else { 0 }) * 4);
+    if not bloque(ref x.d, q, 83, 78, 71, 50) { return false; }
+    l.p = q + 8;
+    x.hz = quebrado(ref x.d, mut l);
+    l.p += 1;
+    x.base = uno(ref x.d, mut l);
+    if x.base < 1 { x.base = 1; }
+    x.filas = dos(ref x.d, mut l);
+    x.largo = dos(ref x.d, mut l);
+    l.p += 2;
+    x.entre = dos(ref x.d, mut l);
+    x.de = dos(ref x.d, mut l);
+    if x.filas == 0 or x.filas > 256 or x.largo == 0 or x.largo > 256 { return false; }
+    pon_prisas(mut x, mut l, true);
+    pasa_palabra(ref x.d, mut l); pasa_palabra(ref x.d, mut l);
+    pon_orden(mut x, mut l);
+    prepara(mut x);
+    for k in 0..x.chips.len() { if k < hay[2] { x.chips[k].ajustes = bytes.u32(ref x.d, sitio[2] + k * 4); } }
+    if hay[4] > 256 or hay[5] > 256 or hay[6] > 256 { return false; }
+    for k in 0..hay[4] { let e: U64 = bytes.u32(ref x.d, sitio[4] + k * 4); let y = lee_instrumento(ref x.d, e); x.instrumentos.push(y); }
+    for k in 0..hay[5] { let e: U64 = bytes.u32(ref x.d, sitio[5] + k * 4); let y = lee_dibujo(ref x.d, e); x.dibujos.push(y); }
+    let ver = x.ver;
+    for k in 0..hay[6] { let e: U64 = bytes.u32(ref x.d, sitio[6] + k * 4); let y = lee_muestra(ref x.d, e, ver); x.muestras.push(y); }
+    // El canal va en un byte o en dos, y la versión no lo dice bien: en un byte, el tercero es el número de compás; en dos, siempre es cero.
+    let mut tercero = false;
+    let mut cuarto = false;
+    for k in 0..hay[7] {
+        let e: U64 = bytes.u32(ref x.d, sitio[7] + k * 4);
+        if not bloque(ref x.d, e, 80, 65, 84, 78) { continue; }
+        if bytes.u8(ref x.d, e + 10) != 0 { tercero = true; }
+        if bytes.u8(ref x.d, e + 11) != 0 { cuarto = true; }
+    }
+    x.canal_ancho = cuarto and not tercero;
+    for k in 0..hay[7] { let e: U64 = bytes.u32(ref x.d, sitio[7] + k * 4); mete_compas(mut x, e, cancion); }
+    if hay[10] < 256 { for k in 0..hay[10] { let e: U64 = bytes.u32(ref x.d, sitio[10] + k * 4); l.p = e + 8; pon_surcos(mut x, mut l, true); } }
+    true
+}
+
+/// Lee la canción `cual` de un fichero ya sin comprimir. Si no hay tantas, la primera.
+pub fn lee(s: List[U8], cual: U64) -> Option[Obra] effects { alloc } {
+    if not marca(ref s) { return None; }
+    let ver = bytes.u16(ref s, 16);
+    let p: U64 = bytes.u32(ref s, 20);
+    let mut x = Obra {
+        d: s, ver: ver, titulo: "", autor: "", chips: [], canales: 0, canciones: 1, hz: 60.0, filas: 64, largo: 1, base: 1, prisas: [6], entre: 150, de: 150, orden: [], columnas: [],
+        cuales: [], filas_en: [], viejos: false, canal_ancho: false, instrumentos: [], dibujos: [], muestras: [], tuning: 440.0, lineal: 0, paso: 4, resta: false, sin_primero: false, surcos: [],
+    };
+    let bien = if bloque(ref x.d, p, 73, 78, 70, 79) { de_vieja(mut x, p, cual) } else { if bloque(ref x.d, p, 73, 78, 70, 50) { de_nueva(mut x, p, cual) } else { false } };
+    if cual > 0 and cual >= x.canciones { return lee(x.d.copy(), 0); }
+    if not bien { return None; }
+    if x.hz < 1.0 or x.hz > 1000.0 { x.hz = 60.0; }
+    if x.entre < 1 or x.de < 1 or x.entre > 65535 or x.de > 65535 { x.entre = 1; x.de = 1; }
+    if x.tuning < 200.0 or x.tuning > 900.0 { x.tuning = 440.0; }
+    if x.paso < 1 { x.paso = 4; }
+    Some(x)
+}
+
+/// Un ajuste de un chip, que van escritos como "nombre=valor". Lo que no es un número cuenta como cierto si empieza por "t".
+pub fn ajuste(x: ref Obra, chip: U64, nombre: ref Text, si_no: I64) -> I64 effects { alloc } {
+    if chip >= x.chips.len() { return si_no; }
+    let p = x.chips[chip].ajustes;
+    if p == 0 or not bloque(ref x.d, p, 70, 76, 65, 71) { return si_no; }
+    let n: U64 = bytes.u32(ref x.d, p + 4);
+    let t = bytes.texto(ref x.d, p + 8, if n > 4000 { 4000 } else { n });
+    // Van uno por línea, y al leerlos los saltos se han vuelto espacios.
+    for linea in t.split(" ") {
+        let partes = linea.split("=");
+        if partes.len() != 2 or partes[0] != nombre { continue; }
+        let v = partes[1].bytes();
+        if v.len() == 0 { return si_no; }
+        if v[0] == 116 { return 1; }
+        if v[0] == 102 { return 0; }
+        let mut r: I64 = 0;
+        for b in v { if b == 46 { break; } if b > 47 and b < 58 and r < 100000000 { let c: I64 = b; r = r * 10 + c - 48; } }
+        return if v[0] == 45 { 0 - r } else { r };
+    }
+    si_no
+}

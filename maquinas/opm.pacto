@@ -38,6 +38,9 @@ pub type Opm {
     entro: Array[F32, 2],
     /// Lo que suena en cada voz, para dibujarlo.
     ve: Array[F32, 8],
+    /// Solo en su sucesor, el YM2414: la parte fina de lo que multiplica cada onda, en dieciseisavos, y su tono en hercios si es fijo.
+    fina: Array[U32, 32],
+    fija: Array[U32, 32],
 }
 
 /// Un chip en silencio. El del X68000 da 62.500 instantes por segundo.
@@ -49,7 +52,7 @@ pub fn nuevo(salida: U32) -> Opm effects { alloc } requires salida > 0 "instante
         ondas: fm4.ondas(), une: [192, 192, 192, 192, 192, 192, 192, 192], nota: [0, 0, 0, 0, 0, 0, 0, 0], fino: [0, 0, 0, 0, 0, 0, 0, 0], vibra: [0, 0, 0, 0, 0, 0, 0, 0],
         ruido: 0, azar: 1, azar_va: 0, azar_da: false, lento: 0, lento_para: false, lento_va: 0,
         lento_forma: 0, hondo_vol: 0, hondo_tono: 0, tablas: fm4.tablas(), pasos: pasos, t: 0, tres: 0, entre: 0.0, paso: 62500.0 / salida.to_f64(),
-        viejo: [z, z], nuevo: [z, z], entro: [z, z], ve: [z, z, z, z, z, z, z, z],
+        viejo: [z, z], nuevo: [z, z], entro: [z, z], ve: [z, z, z, z, z, z, z, z], fina: Array.fill(0), fija: Array.fill(0),
     }
 }
 
@@ -80,6 +83,16 @@ pub fn escribe(o: mut Opm, reg: U32, x: U32) {
     ajusta(mut o, q);
 }
 
+/// Lo que el YM2414 (OPZ) añade a cada onda: su forma, la parte fina de lo que multiplica, cuántas veces se parte por dos lo que baja y su tono
+/// en hercios, o cero si sigue a la nota. El TX81Z de Yamaha lo llevaba dentro.
+pub fn con_mas(o: mut Opm, q: U64, forma: U32, fina: U32, encoge: U32, fija: U32) requires q < 32 "hay 32 ondas" requires o.ondas.len() == 32 "hay 32 ondas" {
+    o.ondas[q].forma = forma & 7;
+    o.ondas[q].encoge = encoge & 3;
+    o.fina[q] = fina & 15;
+    o.fija[q] = fija;
+    ajusta(mut o, q);
+}
+
 /// Pulsa y suelta las ondas de una voz.
 fn teclas(o: mut Opm, v: U32) {
     let voz: U64 = v & 7;
@@ -94,6 +107,7 @@ fn teclas(o: mut Opm, v: U32) {
 /// Lo que avanza la fase de una onda en un instante. `mueve` es lo que la aparta el vibrato, en partes de semitono.
 fn avanza(o: ref Opm, q: U64, mueve: I32) -> U32 requires q < o.ondas.len() "hay 32 ondas" {
     let voz = q & 7;
+    if o.fija[q] > 0 { return o.fija[q] * 18; }
     let kc = o.nota[voz];
     let modo = o.ondas[q].r[0];
     // De cada cuatro notas del chip, una no existe.
@@ -109,6 +123,7 @@ fn avanza(o: ref Opm, q: U64, mueve: I32) -> U32 requires q < o.ondas.len() "hay
     let mut p: I32 = o.pasos[n] >> (7 - octava);
     p += fm4.desafina(kc >> 2, modo >> 4);
     if p < 0 { p = 0; }
+    if o.fina[q] > 0 { let f: I32 = o.fina[q]; return (p * (fm4.veces(modo) * 8 + f)) >> 4; }
     (p * fm4.veces(modo)) >> 1
 }
 

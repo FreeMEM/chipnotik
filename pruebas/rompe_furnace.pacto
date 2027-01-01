@@ -1,0 +1,56 @@
+module pruebas.rompe_furnace level 1
+
+use musica.furnace
+use musica.furnace_lee
+
+// Estropea módulos de Furnace de muchas maneras y comprueba que ninguna hace caer al reproductor: los corta, les cambia
+// bytes al azar y les pone números enormes. Lee nombres de fichero (dentro de --root) hasta una línea vacía.
+
+fn toca(d: ref List[U8], sale: mut List[F32]) -> Bool effects { alloc } {
+    match furnace.monta(d.copy(), 0, 8000) {
+        None => { false },
+        Some(m) => {
+            let mut x = m;
+            for _i in 0..4 { furnace.rellena(mut x, mut sale, 2000); }
+            for i in 0..60 { let _a = furnace.nivel(ref x, i); let _b = furnace.escucha(ref x, i); }
+            for _i in 0..600 { furnace.solo_un_pulso(mut x); }
+            for _i in 0..4 { furnace.rellena(mut x, mut sale, 2000); }
+            let _d = furnace.dura(mut x, 8000000);
+            true
+        },
+    }
+}
+
+fn main(c: Key[Console], disco: Key[FsRead]) -> Result[(), Text] effects { alloc, fs.read, console.print, console.read } {
+    let mut sale: List[F32] = [];
+    for _i in 0..4000 { sale.push(0.0); }
+    let mut azar: U64 = 20261231;
+    let mut nombre = c.read_line().unwrap_or("");
+    while not nombre.is_empty() {
+        match disco.read_bytes(nombre) {
+            Err(_) => { c.print("no se lee " + nombre); },
+            Ok(b) => {
+                // Se estropea lo de dentro, ya sin comprimir, que si no casi nada pasaría de la puerta.
+                let d = furnace_lee.abre(ref b);
+                let mut abre = 0;
+                for vuelta in 0..40 {
+                    let mut roto = d.copy();
+                    if roto.len() < 64 { continue; }
+                    let cambios: U64 = if vuelta == 0 { 0 } else { 1 + vuelta % 9 };
+                    for _i in 0..cambios {
+                        azar = ((azar & 2147483647) * 1103515245 + 12345) % 1152921504606846976;
+                        // Las cabeceras de los trozos están sobre todo al principio.
+                        let donde = (azar >> 8) % (if vuelta & 1 == 1 { if roto.len() > 900 { 900 } else { roto.len() } } else { roto.len() });
+                        let que = azar >> 40 & 3;
+                        roto[donde] = if que == 0 { 255 } else { if que == 1 { 0 } else { if que == 2 { 128 } else { azar >> 20 & 255 } } };
+                    }
+                    if vuelta % 5 == 4 { let deja = (azar >> 9) % roto.len(); let mut corto: List[U8] = []; for i in 0..deja { let b = roto[i]; corto.push(b); } roto = corto; }
+                    if toca(ref roto, mut sale) { abre += 1; }
+                }
+                c.print("aguanta " + abre.to_text() + " " + nombre);
+            },
+        }
+        nombre = c.read_line().unwrap_or("");
+    }
+    Ok(())
+}
