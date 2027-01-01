@@ -1,0 +1,137 @@
+module pruebas.biblioteca level 1
+
+use musica.coleccion
+use musica.coleccion.{Ficha}
+use musica.listas
+use musica.listas.{Lista}
+use bibliotecas.sqlite
+use bibliotecas.sqlite.{Dato, Db, Fallo}
+
+// Las listas, sin ventana y sin red, en una carpeta vacía: las de antes se pasan solas, se mezclan las de la web con las de la carpeta,
+// lo que se cambia queda apuntado para la cuenta, y lo que llega de ella no se lleva lo de la carpeta. Dice lo que no cuadre.
+
+fn pieza(ruta: Text, titulo: Text) -> Ficha { Ficha { ruta: ruta, titulo: titulo, autor: "Pepe", formato: "MOD", maquina: "Amiga", canciones: 1, segundos: 0, favorita: false } }
+
+fn rutas(db: ref Db, n: I64) -> Result[Text, Fallo] effects { extern, alloc, fs.read, fs.write } {
+    let mut t = "";
+    for f in listas.piezas(ref db, n, ref "", 0)? { t = t + " " + f.ruta; }
+    Ok(t.trim().copy())
+}
+
+fn pon(db: ref Db, n: I64, ruta: Text, titulo: Text) -> Result[Bool, Fallo] effects { extern, alloc, fs.read, fs.write } {
+    let f = pieza(ruta, titulo);
+    listas.mete(ref db, n, ref f)
+}
+
+fn llega(db: ref Db, l: List[Ficha]) -> Result[Bool, Fallo] effects { extern, alloc, fs.read, fs.write } { listas.pon_piezas(ref db, 2, ref l, l.len()) }
+
+/// Lo que falta por mandar, en orden, y lo da por hecho.
+fn manda(db: ref Db) -> Result[Text, Fallo] effects { extern, alloc, fs.read, fs.write } {
+    let mut t = "";
+    let mut l = listas.por_mandar(ref db)?;
+    while l.len() > 0 {
+        t = t + " " + l[0].que + l[0].lista.to_text() + (if l[0].id == "" { "" } else { ":" + l[0].id });
+        if l[0].que == "nueva" { let suyo = "cod" + l[0].lista.to_text(); listas.pon_codigo(ref db, l[0].lista, ref suyo)?; }
+        listas.hecho(ref db, ref l[0])?;
+        l = listas.por_mandar(ref db)?;
+    }
+    Ok(t.trim().copy())
+}
+
+fn nombres(db: ref Db) -> Result[Text, Fallo] effects { extern, alloc, fs.read, fs.write } {
+    let mut t = "";
+    for l in listas.todas(ref db)? { t = t + " " + l.nombre + "(" + l.codigo + ")=" + l.cuantas.to_text(); }
+    Ok(t.trim().copy())
+}
+
+fn mira(c: ref Key[Console], que: Text, sale: Text, toca: Text) -> U64 effects { console.print, alloc } {
+    if sale == toca { return 0; }
+    c.print("MAL " + que + "\n  sale [" + sale + "]\n  toca [" + toca + "]");
+    1
+}
+
+fn pasa(c: ref Key[Console], db: ref Db) -> Result[U64, Fallo] effects { extern, console.print, alloc, fs.read, fs.write } {
+    let nada: List[Dato] = [];
+    let mut mal: U64 = 0;
+    // Una colección de las de antes: tres ficheros, uno bajado de la web, dos favoritas y una lista.
+    for r in ["a.mod", "b.mod", "de la web/c.mod"] { let v = [Dato.Texto(r.copy()), Dato.Texto("T " + r)]; sqlite.ejecutar(ref db, ref "insert into canciones (ruta, titulo, autor, formato, maquina, canciones, segundos) values (?, ?, 'Ana', 'MOD', 'amiga', 1, 60)", ref v)?; }
+    sqlite.ejecutar(ref db, ref "insert into de_web values ('77', 'de la web/c.mod')", ref nada)?;
+    sqlite.ejecutar(ref db, ref "update canciones set favorita = 1 where ruta <> 'b.mod'", ref nada)?;
+    sqlite.ejecutar(ref db, ref "insert into en_lista values ('Mía', 'b.mod', 1), ('Mía', 'de la web/c.mod', 2)", ref nada)?;
+    listas.prepara(ref db)?;
+    listas.prepara(ref db)?;
+    mal += mira(ref c, "las de antes", nombres(ref db)?, "Favoritas()=2 Mía()=2");
+    mal += mira(ref c, "favoritas de antes", rutas(ref db, 0)?, "a.mod web:77");
+    mal += mira(ref c, "lista de antes", rutas(ref db, 1)?, "b.mod web:77");
+    mal += mira(ref c, "la bajada lleva su corazón", coleccion.busca(ref db, ref "", ref "c.mod")?[0].favorita.to_text(), "true");
+    mal += mira(ref c, "la otra no", coleccion.busca(ref db, ref "", ref "b.mod")?[0].favorita.to_text(), "false");
+    // Sin cuenta: se guarda igual, y no queda nada por mandar.
+    let _a = pon(ref db, 0, "web:5", "Cinco")?;
+    mal += mira(ref c, "ya estaba, con su fichero", pon(ref db, 1, "de la web/c.mod", "C")?.to_text(), "false");
+    mal += mira(ref c, "favorita sin cuenta", rutas(ref db, 0)?, "web:5 a.mod web:77");
+    mal += mira(ref c, "nada que mandar", manda(ref db)?, "");
+    let dos = listas.nueva(ref db, ref "  Solo aquí ")?;
+    let _b = pon(ref db, dos, "a.mod", "A")?;
+    mal += mira(ref c, "mismo nombre, misma lista", listas.nueva(ref db, ref "SOLO AQUI")?.to_text(), dos.to_text());
+    mal += mira(ref c, "sin nombre no hay lista", listas.nueva(ref db, ref "   ")?.to_text(), "-1");
+    mal += mira(ref c, "favoritas no se hace otra vez", listas.nueva(ref db, ref "favoritas")?.to_text(), "0");
+    // Al conectarse sube lo que hubiera, menos lo que solo es de la carpeta.
+    listas.conecta(ref db, ref "Pepe")?;
+    mal += mira(ref c, "sube al conectarse", manda(ref db)?, "pon0:77 pon0:5 nueva1 pon1:77");
+    listas.conecta(ref db, ref "Pepe")?;
+    mal += mira(ref c, "solo una vez", manda(ref db)?, "");
+    let _c = pon(ref db, dos, "web:8", "Ocho")?;
+    mal += mira(ref c, "una de la web hace subir la lista", manda(ref db)?, "nueva2 pon2:8");
+    // De lo mismo, solo lo último.
+    listas.saca(ref db, 0, ref "web:5")?;
+    let _d = pon(ref db, 0, "web:5", "Cinco")?;
+    listas.saca(ref db, 0, ref "web:5")?;
+    listas.saca(ref db, 0, ref "a.mod")?;
+    mal += mira(ref c, "lo último", manda(ref db)?, "quita0:5");
+    let _e = pon(ref db, 2, "web:9", "Nueve")?;
+    listas.intercambia(ref db, 2, ref "web:8", ref "web:9")?;
+    listas.intercambia(ref db, 2, ref "web:8", ref "web:9")?;
+    listas.intercambia(ref db, 2, ref "web:8", ref "web:9")?;
+    mal += mira(ref c, "de sitio", rutas(ref db, 2)? + " / " + listas.en_orden(ref db, 2)?, "a.mod web:9 web:8 / 9,8");
+    // Con algo por mandar no se pisa lo de aquí.
+    mal += mira(ref c, "espera", llega(ref db, [pieza("web:1", "Uno")])?.to_text(), "false");
+    mal += mira(ref c, "orden una vez", manda(ref db)?, "pon2:9 orden2");
+    // Lo que llega de la web: las de la carpeta siguen detrás de la que tenían delante.
+    let _f = pon(ref db, 2, "b.mod", "B")?;
+    listas.intercambia(ref db, 2, ref "web:8", ref "b.mod")?;
+    mal += mira(ref c, "mezcladas", rutas(ref db, 2)?, "a.mod web:9 b.mod web:8");
+    let _g = llega(ref db, [pieza("web:3", "Tres"), pieza("web:9", "Nueve"), pieza("web:4", "Cuatro")])?;
+    mal += mira(ref c, "con lo de la web", rutas(ref db, 2)?, "a.mod web:3 web:9 b.mod web:4");
+    let _h = llega(ref db, [pieza("web:4", "Cuatro")])?;
+    mal += mira(ref c, "se queda suelta", rutas(ref db, 2)?, "a.mod web:4 b.mod");
+    mal += mira(ref c, "el título es el de la web", listas.piezas(ref db, 2, ref "cuatro", 0)?[0].titulo.copy(), "Cuatro");
+    // Las listas de la cuenta: una con el mismo nombre se junta, una nueva entra, y la que falta se va menos lo de la carpeta.
+    let _i = listas.nueva(ref db, ref "Viaje")?;
+    let _j = manda(ref db)?;
+    sqlite.ejecutar(ref db, ref "update listas set codigo = '' where nombre = 'Viaje'", ref nada)?;
+    let de_alli = [Lista { n: 0, codigo: "zzz", nombre: "viaje", cuantas: 4, en_web: 0 }, Lista { n: 0, codigo: "nue", nombre: "Otra", cuantas: 0, en_web: 0 }];
+    let mut traer = "";
+    for n in listas.pon_las_de_la_web(ref db, ref de_alli)? { traer = traer + " " + n.to_text(); }
+    mal += mira(ref c, "las de la cuenta", nombres(ref db)?, "Favoritas()=1 Mía()=1 Otra(nue)=0 Solo aquí()=2 viaje(zzz)=0");
+    mal += mira(ref c, "qué traer", traer, " 0 3 4");
+    mal += mira(ref c, "otro nombre", listas.nombra(ref db, 4, ref "Otra más")?.to_text() + listas.nombra(ref db, 4, ref "viaje")?.to_text(), "truefalse");
+    listas.borra(ref db, 4)?;
+    listas.borra(ref db, 0)?;
+    mal += mira(ref c, "borrar", manda(ref db)?, "borra-1:nue");
+    // Al dejar la cuenta se queda lo de la carpeta.
+    let _k = pon(ref db, 3, "web:6", "Seis")?;
+    listas.desconecta(ref db)?;
+    mal += mira(ref c, "sin cuenta otra vez", nombres(ref db)?, "Favoritas()=0 Mía()=1 Solo aquí()=2");
+    mal += mira(ref c, "sin nada pendiente", listas.faltan(ref db)?.to_text(), "0");
+    Ok(mal)
+}
+
+fn main(c: Key[Console], leer: Key[FsRead], escribir: Key[FsWrite]) -> Result[(), Text] effects { extern, console.print, alloc, fs.read, fs.write } {
+    match coleccion.abrir(ref leer, ref escribir) {
+        Ok(db) => match pasa(ref c, ref db) {
+            Ok(n) => { if n > 0 { return Err(n.to_text() + " mal"); } c.print("todo bien"); Ok(()) },
+            Err(f) => match f { Fallo.Sql(_, m) => Err(m.copy()), _ => Err("la base de datos falla") },
+        },
+        Err(_) => Err("no se abre la base de datos"),
+    }
+}

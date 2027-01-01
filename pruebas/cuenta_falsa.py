@@ -26,14 +26,16 @@ class H(http.server.BaseHTTPRequestHandler):
             return self.da(200,b'llave\t'+BUENA.encode()+b'\tPepe \xc3\xb1\n')
         if MODO=='salta-luego' : return self.da(302,b'',Location=f'http://127.0.0.1:{P+1}/robo')
         if MODO=='fuera': return self.da(401)
-        if '/filtros/mias' in r:
-            if MODO=='filtros-raros': return self.da(200,b'=lista\tLista\n'+b'../x\tMala\t9\n'*900+b'=orden\t\n\t\n=cuenta\n')
-            return self.da(200,b'=cuenta\tCuenta\n\tPepe\n=lista\tLista\n\tFavoritas\nabc123\tUna\t2\n=orden\tOrden\n\tComo est\xc3\xa1n\ntitulo\tPor t\xc3\xadtulo\n')
+        if r.endswith('/yo'):
+            if MODO=='yo-raro': return self.da(200,b'Pepe\n../x\tMala\t9\n'*900+b'\t\t\nabc123\t\t\nabc123\tUna\t2\nabc123\tOtra vez\t-4\nzz\t'+b'N'*40000+b'\t1\n\xff\xfe\t\xff\t\xff\n')
+            if MODO=='yo-vacio': return self.da(200,b'')
+            return self.da(200,b'Pepe\nabc123\tUna\t2\n')
         if '/filtros/' in r: return self.da(200,b'=maquina\tM\xc3\xa1quina\n\ttodas\n')
         if '/mias' in r:
             if MODO=='mias-raras': return self.da(200,b'99999999999999999999\t-5\n../../x\ta\tb\nd\tx\n12\n\t\t\t\t\t\t\t\t\t\n7\t'+b'T'*90000+b'\ta\tb\tc\td\t1\textra\n')
             return self.da(200,b'2\t50\n11\tuna\tPepe\tMOD\tAmiga\t\t1\n12\tdos\tPepe\tMOD\tAmiga\t\t1\n')
-        if '/favorita/' in r or '/lista' in r: return self.da(500 if MODO=='falla' else 200,b'true\n')
+        if MODO=='no-cabe' and r.endswith('/lista'): return self.da(422)
+        if '/favorita/' in r or '/lista' in r: return self.da(500 if MODO=='falla' else 200,b'nueva1\n' if r.endswith('/lista') else b'true\n')
         self.da(200,b'0\t50\n')
     do_GET=do_POST=todo
 class S(socketserver.ThreadingTCPServer): allow_reuse_address=True; daemon_threads=True

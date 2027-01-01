@@ -28,15 +28,25 @@ De momento, solo Linux en x86-64.
 `Chipnotik` dentro de tu carpeta de música. Viene sin canciones: hay miles en [Modland](https://modland.com) y en
 [Aminet](https://aminet.net).
 
-Para cambiar de carpeta desde la ventana, pulsa "Elegir carpeta", junto a la búsqueda, o arrastra la carpeta a la ventana: se cierra y se
+Para cambiar de carpeta desde la ventana, elige otra en las tres rayas de arriba a la derecha, o arrastra la carpeta a la ventana: se cierra y se
 vuelve a abrir en ella. Si arrastras canciones sueltas, las copia en `añadidas`, dentro de tu carpeta, y toca la primera. Las que
 guardan sus muestras aparte (TFMX, por ejemplo) necesitan todos sus ficheros: arrástralos juntos.
 
-Encima de la lista hay un filtro por cada carpeta que haya dentro de la tuya: `amiga`, `c64`, `msx`… Si todo está dentro de una sola,
-salen las de dentro de esa.
+### Buscar y Tu biblioteca
 
-Para meter en una lista la que suena, pulsa "+ lista", al lado del corazón: salen tus listas y "Lista nueva…". Con cualquier otra, el
-botón derecho. Las de la web van a las listas de tu cuenta, y las de tu carpeta, a las de la carpeta.
+Arriba a la izquierda hay dos sitios. "Buscar" es la web entera: canciones y demos, con sus filtros. "Tu biblioteca" es lo tuyo:
+
+- **Favoritas**: lo que marcas con el corazón.
+- **En este ordenador**: la música de tu carpeta, con un filtro por cada carpeta que haya dentro: `amiga`, `c64`, `msx`…
+- **Tus listas**: las que haces con "Nueva lista". Caben juntas canciones de la web y de tu carpeta.
+
+Con el ratón encima de una canción salen el corazón y tres puntos. En los tres puntos, o con el botón derecho, está todo lo que se puede
+hacer con ella: a la cola, a favoritas o a una lista. La que suena se guarda con el corazón y "+ Lista", abajo. Con el ratón encima de
+una lista sale el botón de escucharla entera sin abrirla.
+
+Todo esto funciona sin cuenta y sin conexión. Si conectas tu cuenta, las favoritas y las listas son las mismas en la web y en tus otros
+equipos: lo que cambies sin conexión se manda cuando vuelva. Las canciones de tu carpeta que no están en la web se quedan en este
+ordenador.
 
 Lee los ficheros de esa carpeta y escribe en ella `coleccion.db`, con tus favoritas y tus listas, y lo que arrastres.
 
@@ -48,14 +58,15 @@ Lee los ficheros de esa carpeta y escribe en ella `coleccion.db`, con tus favori
 | Mayús + Izquierda, Derecha | otra canción del mismo fichero |
 | Control + flechas | otro fichero; volumen |
 | Control + F | favorita |
-| botón derecho | lo que se puede hacer con una canción: tocarla, a la cola, favorita, a una lista |
-| Control + L | meterla en una lista escribiendo su nombre |
+| botón derecho | lo que se puede hacer con una canción o con una lista |
+| Escape, botón lateral del ratón | volver a la biblioteca |
+| Control + L | añadirla a una lista |
 | Supr | quitarla de la lista que se ve |
 | Control + K | la cola, lo que va a sonar; Intro salta a una, Supr la quita y Control + Mayús + flechas la mueve |
 | Control + N | añadir a la cola |
 | Control + O | elegir otra carpeta de música |
-| Control + E | pasar a la web, o volver a tu música |
-| Tabulador | la carpeta siguiente; en la web, canciones, demos o tu cuenta |
+| Control + E | cambiar entre Buscar y Tu biblioteca |
+| Tabulador | el filtro siguiente: la carpeta o, en Buscar, canciones o demos |
 | Control + S, R, G | al azar, repetir, todas igual de fuerte |
 | Control + P | enseñar o quitar los patrones, como en un tracker; si la canción no los tiene, las notas que toca cada voz |
 | Control + , | las preferencias |
@@ -85,7 +96,7 @@ Solo habla con la [web de Chipnotik](https://chipnotik.freemem.space), con Modla
 ver un vídeo. Cuando llevas medio minuto escuchando una canción o una demo de la web, le dice cuál es, para contar sus escuchas. Se puede
 quitar en las preferencias. De la música de tu carpeta no cuenta nada, y no hace falta cuenta.
 
-Si tienes una, "mi cuenta" enseña tus favoritas y tus listas de la web, y lo que cambies aquí cambia también allí. Para conectarla,
+Si tienes una, tus favoritas y tus listas son las mismas aquí y en la web. Se conecta en "Tu biblioteca", en "Conecta tu cuenta":
 Chipnotik enseña un código y abre el navegador, donde dices que sí: aquí no se escribe la contraseña. Lo que se guarda en tu ordenador
 es una llave que solo sirve para las favoritas y las listas, en `~/.config/chipnotik/cuenta`. Se quita desde el propio programa o desde tu
 perfil en la web. [Cómo funciona](docs/CUENTA.md).

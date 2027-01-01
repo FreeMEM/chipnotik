@@ -35,7 +35,7 @@ Todo es texto en UTF-8: una cosa por línea, y los datos separados por tabulador
 | `GET /api/escritorio/yo` | El nombre de la cuenta y, en las líneas siguientes, sus listas: código, título y cuántas llevan |
 | `GET /api/escritorio/mias?p=1` | Las favoritas, como las demás listas: total y cuántas por página, y una por línea |
 | `GET /api/escritorio/mias?lista=CÓDIGO` | Lo mismo, de una lista |
-| `GET /api/escritorio/filtros/mias` | Los filtros de "mi cuenta": cuenta, lista y orden |
+| `GET /api/escritorio/filtros/mias` | Los filtros de lo que hay en la cuenta: cuenta, lista y orden |
 | `POST /api/escritorio/favorita/ID?pon=1` | La marca como favorita; con `pon=0`, la desmarca |
 | `POST /api/escritorio/lista`, con `titulo=…&cancion=ID` | Crea una lista con esa canción dentro. Contesta su código |
 | `POST /api/escritorio/lista/CÓDIGO/pon/ID` | La mete en esa lista. También `quita`, `sube` y `baja` |
