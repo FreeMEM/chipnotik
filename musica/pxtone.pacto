@@ -1,0 +1,881 @@
+module musica.pxtone level 1
+
+use comun.bytes
+use comun.mates
+use maquinas.oida
+use maquinas.oida.{Oida}
+
+// Las canciones de Piston Collage (.ptcop, y .pttune las que no se dejan editar), el programa de música del autor de Cave Story. No imitan
+// ningún chip: cada canal toca una onda dibujada con puntos o con armónicos, un ruido hecho con osciladores o una grabación, con su
+// envolvente, y el fichero lo lleva todo dentro. Hay cinco versiones del formato, de febrero de 2005 a noviembre de 2007. En las tres
+// primeras cada canal tiene su propio sonido; en las otras los sonidos van aparte. En la primera, además, las notas van una detrás de otra.
+//
+// El tiempo se cuenta en pulsos: `latido` por negra. Todo el sonido está pensado a 44100 instantes por segundo.
+
+/// Un punto de una envolvente: hasta qué instante y a qué altura, de 0 a 128.
+type Punto { x: F64, y: F64 }
+
+/// Lo que suena en un canal: una onda hecha aquí (los dos lados alternos) o una grabación del fichero.
+type Voz {
+    onda: List[F32],
+    /// La grabación: dónde empieza, cuántos lados y bits tiene y cuánto avanza por instante de 44100.
+    datos: U64, lados: U64, bits: U32, paso: F64,
+    /// Lo que dura, en instantes de 44100.
+    largo: F64,
+    base: I64, afina: F64,
+    /// 1, da vueltas; 2, acaba suave; 4, se ajusta al compás.
+    marcas: U32,
+    /// La subida, punto a punto, lo que dura y lo que tarda en apagarse, en instantes de salida.
+    sube: List[Punto], dura_sube: I64, suelta: I64,
+}
+
+/// Un instrumento: una o dos voces. Las versiones viejas guardan además el tono y la afinación aparte.
+type Timbre { voces: List[Voz], base_vieja: I64, afina_vieja: F64, ruido: Bool }
+
+/// Algo que pasa en un pulso. En las notas, `luego` es el pulso de la siguiente nota del mismo canal, o -1.
+type Suceso { cuando: I64, canal: U64, que: U32, valor: U32, luego: I64 }
+
+/// Una voz sonando.
+type Tono { vida: I64, queda: I64, pos: F64, vol: F64, desde: F64, va: I64, cola: I64, paso: F64 }
+
+type Canal {
+    timbre: U64, tonos: List[Tono],
+    /// El tono de ahora, y el camino que lleva hacia el nuevo.
+    tono: I64, de: I64, falta: I64, tarda: I64, va: I64, factor: F64,
+    lado: Array[F64, 2], tarde: Array[U64, 2], fuerza: F64, volumen: F64, grupo: U64, afina: F64,
+    /// Los últimos 64 instantes, para que un lado pueda llegar más tarde que el otro.
+    buf: Array[F32, 128], quieto: U64, golpes: U64, ve: F32,
+}
+
+type Eco { grupo: U64, parte: F32, largo: U64, va: U64, buf: List[F32] }
+type Recorte { grupo: U64, tope: F32, sube: F32 }
+
+/// Una canción lista para sonar.
+pub type Pxtone {
+    d: List[U8], nombre: List[U8], nota: List[U8],
+    timbres: List[Timbre], canales: List[Canal], sucesos: List[Suceso], ecos: List[Eco], recortes: List[Recorte],
+    /// La potencia de dos de cada dieciseisavo de semitono, de ocho octavas abajo a ocho arriba.
+    pot: List[F64],
+    compas: F64, latido: I64, por_compas: I64,
+    /// Instantes por pulso; instantes de 44100 por instante; por dónde va, dónde acaba y a dónde vuelve.
+    ritmo: F64, avance: F64, n: I64, fin: I64, vuelve: I64, va: U64, giro: U64, suave: I64,
+    acabada: Bool,
+}
+
+type Lector { p: U64 }
+
+/// Un número de siete en siete bits, el más bajo primero.
+fn suelto(d: ref List[U8], l: mut Lector) -> U32 {
+    let mut r: U64 = 0;
+    for i in 0..5 {
+        let b: U64 = bytes.u8(ref d, l.p);
+        l.p += 1;
+        r = r | (b & 127) << (i * 7);
+        if b < 128 { return r & 4294967295; }
+    }
+    r & 4294967295
+}
+
+fn entero(x: U32) -> I64 { let v: I64 = x; v }
+fn con_signo(x: U32) -> I64 { let v: I64 = x; if v > 2147483647 { v - 4294967296 } else { v } }
+
+/// El número con decimales que hay en esos 32 bits. Los que no son números dan cero.
+fn decimal(b: U32) -> F64 {
+    let e: I64 = b >> 23 & 255;
+    if e == 0 or e == 255 { return 0.0; }
+    let m: I64 = b & 8388607;
+    let v = (1.0 + m.to_f64() / 8388608.0) * mates.dos_a((e - 127).to_f64());
+    if b >> 31 == 1 { 0.0 - v } else { v }
+}
+
+/// ¿Es una canción de Piston Collage?
+pub fn es(d: ref List[U8]) -> Bool effects { alloc } { version(ref d) > 0 }
+
+/// Las cinco versiones del formato, o 0.
+fn version(d: ref List[U8]) -> U32 effects { alloc } {
+    if d.len() < 40 { return 0; }
+    if bytes.pone(ref d, 0, ref "PTCOLLAGE-050227") { return 1; }
+    if bytes.pone(ref d, 0, ref "PTCOLLAGE-050608") or bytes.pone(ref d, 0, ref "PTTUNE--20050608") { return 2; }
+    if bytes.pone(ref d, 0, ref "PTCOLLAGE-060115") or bytes.pone(ref d, 0, ref "PTTUNE--20060115") { return 3; }
+    if bytes.pone(ref d, 0, ref "PTCOLLAGE-060930") or bytes.pone(ref d, 0, ref "PTTUNE--20060930") { return 4; }
+    if bytes.pone(ref d, 0, ref "PTCOLLAGE-071119") or bytes.pone(ref d, 0, ref "PTTUNE--20071119") { 5 } else { 0 }
+}
+
+// ---- Los sonidos
+
+fn voz_nueva() -> Voz {
+    Voz { onda: [], datos: 0, lados: 1, bits: 8, paso: 1.0, largo: 0.0, base: 17664, afina: 1.0, marcas: 0, sube: [], dura_sube: 0, suelta: 0 }
+}
+
+/// Una grabación: su cabecera de 24 bytes y los datos.
+fn grabacion(d: ref List[U8], p: U64, n: U64) -> Timbre effects { alloc } {
+    let mut v = voz_nueva();
+    let base: I64 = bytes.u16(ref d, p + 2);
+    let lados: U64 = bytes.u16(ref d, p + 8);
+    let bits = bytes.u16(ref d, p + 10);
+    let hz: I64 = bytes.u32(ref d, p + 12);
+    let ocupa: U64 = bytes.u32(ref d, p + 20);
+    v.base = base;
+    v.marcas = bytes.u32(ref d, p + 4);
+    v.afina = decimal(bytes.u32(ref d, p + 16));
+    if n >= 24 and (lados == 1 or lados == 2) and (bits == 8 or bits == 16) and hz > 0 and hz <= 192000 and ocupa <= n - 24 {
+        v.datos = p + 24;
+        v.lados = lados;
+        v.bits = bits;
+        v.paso = hz.to_f64() / 44100.0;
+        let cada: U64 = if bits == 8 { lados } else { lados * 2 };
+        v.largo = (ocupa / cada).to_f64() / v.paso;
+    }
+    Timbre { voces: [v], base_vieja: base, afina_vieja: 0.0, ruido: false }
+}
+
+/// La altura de una onda dibujada con puntos: los une con rectas, y el último con el primero.
+fn dibujada(px: ref List[I64], py: ref List[I64], i: I64) -> F64 {
+    let mut c: U64 = 0;
+    while c < px.len() and px[c] <= i { c += 1; }
+    if px.len() == 0 { return 0.0; }
+    if c == 0 { return py[0].to_f64(); }
+    let x = px[c - 1];
+    let y = py[c - 1];
+    let hasta = if c < px.len() { px[c] } else { 256 };
+    let alto = if c < px.len() { py[c] } else { py[0] };
+    if hasta <= x { y.to_f64() } else { y.to_f64() + ((alto - y) * (i - x)).to_f64() / (hasta - x).to_f64() }
+}
+
+/// Las voces hechas con puntos o con armónicos. Cada una es una vuelta de 400 instantes.
+fn dibujos(d: ref List[U8], p: U64, n: U64, salida: F64) -> Timbre effects { alloc } {
+    let mut t = Timbre { voces: [], base_vieja: 17664, afina_vieja: decimal(bytes.u32(ref d, p + 4)), ruido: false };
+    if t.afina_vieja == 1.0 { t.afina_vieja = 0.0; }
+    let mut l = Lector { p: p + 12 };
+    if not bytes.pone(ref d, l.p, ref "PTVOICE-") { return t; }
+    let fin = p + n;
+    l.p += 16;
+    t.base_vieja = con_signo(suelto(ref d, mut l));
+    let _a = suelto(ref d, mut l);
+    let _b = suelto(ref d, mut l);
+    let cuantas = suelto(ref d, mut l);
+    if cuantas > 2 { return t; }
+    for _k in 0..cuantas {
+        if l.p >= fin { return t; }
+        let mut v = voz_nueva();
+        v.base = con_signo(suelto(ref d, mut l));
+        let volumen = con_signo(suelto(ref d, mut l)).to_f64();
+        let lado = con_signo(suelto(ref d, mut l));
+        v.afina = decimal(suelto(ref d, mut l));
+        v.marcas = suelto(ref d, mut l);
+        let lleva = suelto(ref d, mut l);
+        let mut izq = 1.0;
+        let mut der = 1.0;
+        if lado > 64 { izq = (128 - lado).to_f64() / 64.0; }
+        if lado < 64 { der = lado.to_f64() / 64.0; }
+        if lleva & 1 == 1 {
+            let clase = suelto(ref d, mut l);
+            let puntos = suelto(ref d, mut l);
+            if clase > 1 or puntos > 1000 { return t; }
+            let resuelve = if clase == 0 { con_signo(suelto(ref d, mut l)) } else { 1 };
+            let mut px: List[I64] = [];
+            let mut py: List[I64] = [];
+            for _i in 0..puntos {
+                if l.p >= fin { return t; }
+                if clase == 0 { let x: I64 = bytes.u8(ref d, l.p); px.push(x); let y: I64 = bytes.i8(ref d, l.p + 1); py.push(y); l.p += 2; }
+                else { px.push(con_signo(suelto(ref d, mut l))); py.push(con_signo(suelto(ref d, mut l))); }
+            }
+            for i in 0..400 {
+                let mut a = 0.0;
+                if clase == 0 { a = dibujada(ref px, ref py, resuelve * i / 400) / 128.0; }
+                else {
+                    for k in 0..px.len() {
+                        let x = px[k];
+                        // Solo cuenta por dónde va dentro de la vuelta: así un armónico enorme no pierde decimales.
+                        if x != 0 { let g: I64 = (x % 400) * i % 400; a += mates.seno(g.to_f64() * mates.pi() / 200.0) * py[k].to_f64() / x.to_f64() / 128.0; }
+                    }
+                }
+                a = a * volumen / 128.0;
+                v.onda.push((recorta(a * izq, 1.0) * 32767.0).to_f32());
+                v.onda.push((recorta(a * der, 1.0) * 32767.0).to_f32());
+            }
+            v.largo = 400.0;
+        }
+        if lleva & 2 == 2 {
+            let por_segundo = suelto(ref d, mut l).to_f64();
+            let suben = suelto(ref d, mut l);
+            let _quietos = suelto(ref d, mut l);
+            let bajan = suelto(ref d, mut l);
+            if suben > 1000 or bajan > 1 or por_segundo < 1.0 { return t; }
+            let mut suma = 0.0;
+            for i in 0..suben {
+                let x = suelto(ref d, mut l).to_f64();
+                let y = suelto(ref d, mut l).to_f64();
+                suma += x * salida / por_segundo;
+                if suma > 1000000000.0 or y > 65535.0 { return t; }
+                if i == 0 or x > 0.0 or y > 0.0 { v.sube.push(Punto { x: suma, y: y }); }
+            }
+            if suben > 0 { v.dura_sube = suma.to_i64(); if v.dura_sube < 1 { v.dura_sube = 1; } }
+            if bajan > 0 { let x = suelto(ref d, mut l).to_f64() * salida / por_segundo; let _y = suelto(ref d, mut l); if x < 1000000000.0 { v.suelta = x.to_i64(); } }
+        }
+        t.voces.push(v);
+    }
+    t
+}
+
+fn recorta(x: F64, tope: F64) -> F64 { if x > tope { tope } else { if x < 0.0 - tope { 0.0 - tope } else { x } } }
+
+/// Uno de los tres osciladores de un ruido: el que suena, el que le mueve el tono y el que le mueve el volumen.
+type Oscila {
+    onda: List[F64],
+    /// 0, una onda; 1, va de un número al azar al siguiente; 2, salta de uno a otro.
+    azar: U32,
+    del_reves: Bool, avanza: F64, pos: F64, alto: F64, cual: U64, de: F64, falta: F64,
+}
+
+/// Una vuelta de 441 instantes de cada forma de onda del editor de ruidos.
+fn forma(tipo: U32) -> List[F64] effects { alloc } {
+    let mut o: List[F64] = [];
+    let top = 32767.0;
+    for i in 0..441 {
+        let x: F64 = i.to_f64();
+        o.push(match tipo {
+            1 => mates.seno(x * mates.pi() * 2.0 / 441.0) * top,
+            2 => top - top * 2.0 * x / 441.0,
+            3 => if i * 2 < 441 { top } else { 0.0 - top },
+            5 => top * 2.0 * x / 441.0 - top,
+            6 => if i * 2 < 441 { 0.0 - top } else { top },
+            7 => if i < 110 { top * x / 110.0 } else { if i < 330 { top - top * 2.0 * (x - 110.0) / 220.0 } else { top * (x - 330.0) / 111.0 - top } },
+            9 => if i * 3 < 441 { top } else { 0.0 - top },
+            10 => if i * 4 < 441 { top } else { 0.0 - top },
+            11 => if i * 8 < 441 { top } else { 0.0 - top },
+            12 => if i * 16 < 441 { top } else { 0.0 - top },
+            13 => top - top * (i * 3 / 441).to_f64(),
+            14 => top - top * 2.0 * (i * 4 / 441).to_f64() / 3.0,
+            15 => top - top * 2.0 * (i * 6 / 441).to_f64() / 5.0,
+            16 => top - top * 2.0 * (i * 8 / 441).to_f64() / 7.0,
+            _ => 0.0,
+        });
+    }
+    o
+}
+
+/// Los números al azar del programa: siempre los mismos.
+fn azares() -> List[F64] effects { alloc } {
+    let mut l: List[F64] = [];
+    let mut a: U32 = 17476;
+    let mut b: U32 = 34952;
+    for _i in 0..44100 {
+        let s = a + b & 65535;
+        b = a;
+        a = (s << 8 | s >> 8) & 65535;
+        let v: I64 = a;
+        l.push((if v > 32767 { v - 65536 } else { v }).to_f64());
+    }
+    l
+}
+
+fn callado() -> Oscila effects { alloc } { Oscila { onda: forma(0), azar: 0, del_reves: false, avanza: 0.0, pos: 0.0, alto: 0.0, cual: 0, de: 0.0, falta: 0.0 } }
+
+fn lee_oscila(d: ref List[U8], l: mut Lector, azar: ref List[F64]) -> Oscila effects { alloc } requires azar.len() == 44100 "los números al azar" {
+    let tipo = suelto(ref d, mut l);
+    let reves = suelto(ref d, mut l);
+    let tono = con_signo(suelto(ref d, mut l)).to_f64() / 10.0;
+    let volumen = con_signo(suelto(ref d, mut l)).to_f64() / 10.0;
+    let sitio = con_signo(suelto(ref d, mut l)).to_f64() / 10.0;
+    let como: U32 = if tipo == 4 { 1 } else { if tipo == 8 { 2 } else { 0 } };
+    let parte = if sitio < 0.0 { 0.0 } else { if sitio > 100.0 { 100.0 } else { sitio } } / 100.0;
+    let mut cual: U64 = (44100.0 * parte).to_i64();
+    if cual > 44099 { cual = 0; }
+    Oscila {
+        onda: forma(tipo), azar: como, del_reves: reves > 0, avanza: recorta(tono, 100000.0) / 100.0, pos: if como > 0 { 0.0 } else { 441.0 * parte }, alto: recorta(volumen, 100000.0) / 100.0,
+        cual: cual, de: 0.0, falta: azar[cual],
+    }
+}
+
+fn da(o: ref Oscila) -> F64 {
+    let v = if o.azar == 1 { o.de + o.falta * o.pos / 441.0 } else { if o.azar == 2 { o.de } else { let k: U64 = o.pos.to_i64(); if k < o.onda.len() { o.onda[k] } else { 0.0 } } };
+    (if o.del_reves { 0.0 - v } else { v }) * o.alto
+}
+
+fn corre(o: mut Oscila, cuanto: F64, azar: ref List[F64]) {
+    o.pos += cuanto;
+    if o.pos > 441.0 {
+        o.pos -= 441.0;
+        if o.pos >= 441.0 { o.pos = 0.0; }
+        if o.azar > 0 and o.cual < azar.len() {
+            o.de = azar[o.cual];
+            o.cual += 1;
+            if o.cual >= azar.len() { o.cual = 0; }
+            if o.cual < azar.len() { o.falta = azar[o.cual] - o.de; }
+        }
+    }
+    if o.pos < 0.0 { o.pos = 0.0; }
+}
+
+/// Un ruido: hasta cuatro partes, cada una con tres osciladores y una envolvente. Se hace entero al abrir la canción.
+fn ruido(d: ref List[U8], p: U64, n: U64, pot: ref List[F64], azar: ref List[F64]) -> Timbre effects { alloc } requires azar.len() == 44100 "los números al azar" {
+    let mut v = voz_nueva();
+    let base: I64 = bytes.u16(ref d, p + 2);
+    v.base = base;
+    v.marcas = bytes.u32(ref d, p + 4);
+    v.afina = decimal(bytes.u32(ref d, p + 8));
+    let mut l = Lector { p: p + 16 };
+    let fin = p + n;
+    if bytes.pone(ref d, l.p, ref "PTNOISE-") {
+        l.p += 12;
+        let mut largo: U64 = suelto(ref d, mut l);
+        // Diez segundos es más de lo que deja el editor.
+        if largo > 441000 { largo = 441000; }
+        let mut suma: List[F64] = [];
+        for _i in 0..largo * 2 { suma.push(0.0); }
+        let partes = bytes.u8(ref d, l.p);
+        l.p += 1;
+        if partes <= 4 {
+            for _k in 0..partes {
+                if l.p >= fin { break; }
+                let lleva = suelto(ref d, mut l);
+                let mut px: List[F64] = [];
+                let mut py: List[F64] = [];
+                if lleva & 4 > 0 {
+                    let puntos = suelto(ref d, mut l);
+                    if puntos > 100 { break; }
+                    for _i in 0..puntos { let x: I64 = suelto(ref d, mut l); px.push((44100 * x / 1000).to_f64()); py.push(con_signo(suelto(ref d, mut l)).to_f64() / 100.0); }
+                }
+                let mut izq = 1.0;
+                let mut der = 1.0;
+                if lleva & 8 > 0 {
+                    let lado = bytes.i8(ref d, l.p).to_f64();
+                    l.p += 1;
+                    if lado < 0.0 { der = (100.0 + lado) / 100.0; } else { izq = (100.0 - lado) / 100.0; }
+                }
+                let mut suena = if lleva & 16 > 0 { lee_oscila(ref d, mut l, ref azar) } else { callado() };
+                let mut tono = if lleva & 32 > 0 { lee_oscila(ref d, mut l, ref azar) } else { callado() };
+                let mut alto = if lleva & 64 > 0 { lee_oscila(ref d, mut l, ref azar) } else { callado() };
+                let mut i: U64 = 0;
+                let mut desde = 0.0;
+                let mut cuenta = 0.0;
+                while i < px.len() and px[i] < 1.0 { desde = py[i]; i += 1; }
+                for s in 0..largo {
+                    let mut x = da(ref suena) * (da(ref alto) + 32767.0) / 65534.0;
+                    x = x * (if i < px.len() { desde + (py[i] - desde) * cuenta / px[i] } else { desde });
+                    if s * 2 + 1 < suma.len() { suma[s * 2] += x * izq; suma[s * 2 + 1] += x * der; }
+                    if i < px.len() {
+                        cuenta += 1.0;
+                        if cuenta >= px[i] { cuenta = 0.0; desde = py[i]; i += 1; while i < px.len() and px[i] < 1.0 { desde = py[i]; i += 1; } }
+                    }
+                    // Lo más que se mueve el tono son cincuenta semitonos.
+                    let sube: I64 = recorta(da(ref tono) * 12800.0 / 32767.0, 30000.0).to_i64();
+                    let mas = suena.avanza * potencia(ref pot, sube + 24576);
+                    corre(mut suena, mas, ref azar);
+                    let a = tono.avanza;
+                    corre(mut tono, a, ref azar);
+                    let b = alto.avanza;
+                    corre(mut alto, b, ref azar);
+                }
+            }
+        }
+        for x in suma { v.onda.push(recorta(x, 32767.0).to_f32()); }
+        v.largo = largo.to_f64();
+    }
+    Timbre { voces: [v], base_vieja: base, afina_vieja: 0.0, ruido: true }
+}
+
+/// Lo que multiplica un tono. Un semitono son 256, y 24576 es dejarlo como está.
+fn potencia(pot: ref List[F64], tono: I64) -> F64 {
+    let k: U64 = if tono < 0 { 0 } else { tono >> 4 };
+    if k < pot.len() { pot[k] } else { if pot.len() > 0 { pot[pot.len() - 1] } else { 1.0 } }
+}
+
+// ---- El fichero
+
+/// En qué orden se hace lo que cae en el mismo pulso.
+fn orden(que: U32) -> I64 {
+    match que { 12 => 10, 13 => 20, 6 => 30, 2 => 40, 1 => 50, 3 => 60, 4 => 70, 5 => 80, 14 => 90, 15 => 100, _ => 0 }
+}
+
+/// Pone los sucesos por orden de pulso sin cambiar el de los que van juntos.
+fn ordenados(l: List[Suceso]) -> List[Suceso] effects { alloc } {
+    let n = l.len();
+    let mut a: List[U64] = [];
+    let mut claves: List[I64] = [];
+    for i in 0..n { a.push(i); claves.push(l[i].cuando * 256 + orden(l[i].que)); }
+    let mut tramo: U64 = 1;
+    while tramo < n {
+        let mut b: List[U64] = [];
+        let mut p: U64 = 0;
+        while p < n {
+            let medio = if p + tramo < n { p + tramo } else { n };
+            let fin = if p + tramo * 2 < n { p + tramo * 2 } else { n };
+            let mut i = p;
+            let mut j = medio;
+            while i < medio or j < fin {
+                if j >= fin or i < medio and claves[a[i]] <= claves[a[j]] { let q = a[i]; b.push(q); i += 1; } else { let q = a[j]; b.push(q); j += 1; }
+            }
+            p = fin;
+        }
+        a = b;
+        tramo = tramo * 2;
+    }
+    let mut sale: List[Suceso] = [];
+    for i in a { let s = l[i].copy(); sale.push(s); }
+    sale
+}
+
+fn tono_nuevo() -> Tono { Tono { vida: 0, queda: 0, pos: 0.0, vol: 0.0, desde: 0.0, va: 0, cola: 0, paso: 0.0 } }
+
+fn canal_nuevo() -> Canal effects { alloc } {
+    Canal {
+        timbre: 0, tonos: [tono_nuevo(), tono_nuevo()], tono: 24576, de: 24576, falta: 0, tarda: 0, va: 0, factor: 1.0, lado: [1.0, 1.0], tarde: [0, 0],
+        fuerza: 0.8125, volumen: 0.8125, grupo: 0, afina: 1.0, buf: Array.fill(0.0), quieto: 64, golpes: 0, ve: 0.0,
+    }
+}
+
+/// Los más canales, instrumentos y sucesos que se aceptan.
+fn mas_canales() -> U64 { 64 }
+fn mas_timbres() -> U64 { 200 }
+fn mas_sucesos() -> U64 { 600000 }
+
+fn trozo(d: ref List[U8], p: U64, n: U64) -> List[U8] effects { alloc } {
+    let mut l: List[U8] = [];
+    for i in 0..n { if p + i < d.len() and i < 2000 { let b = d[p + i]; if b == 0 { return l; } l.push(b); } }
+    l
+}
+
+/// Prepara una canción.
+pub fn monta(d: ref List[U8], salida: U32) -> Option[Pxtone] effects { alloc } {
+    let ver = version(ref d);
+    if ver == 0 or salida == 0 { return None; }
+    let hz = salida.to_f64();
+    let mut x = Pxtone {
+        d: d.copy(), nombre: [], nota: [], timbres: [], canales: [], sucesos: [], ecos: [], recortes: [], pot: [], compas: 120.0, latido: 480, por_compas: 4,
+        ritmo: 1.0, avance: 44100.0 / hz, n: 0, fin: 0, vuelve: 0, va: 0, giro: 0, suave: hz.to_i64() / 250, acabada: false,
+    };
+    for i in 0..3072 { x.pot.push(mates.dos_a(i.to_f64() / 192.0 - 8.0)); }
+    let azar = azares();
+    let mut l: List[Suceso] = [];
+    let mut ecos: List[Array[U32, 4]] = [];
+    // Los ruidos se hacen al abrir: que entre todos no pasen de un minuto.
+    let mut hechos = 0.0;
+    let mut vuelta: I64 = 0;
+    let mut ultimo: I64 = 0;
+    let mut mayor: I64 = 0;
+    let mut p: U64 = if ver < 3 { 16 } else { 20 };
+    let mut sigue = true;
+    while sigue and p + 12 <= d.len() {
+        let n: U64 = bytes.u32(ref d, p + 8);
+        let q = p + 12;
+        let cabe = n <= d.len() - q;
+        let mut acaba = q + n;
+        if bytes.pone(ref d, p, ref "pxtoneND") or bytes.pone(ref d, p, ref "END=====") { sigue = false; continue; }
+        if bytes.pone(ref d, p, ref "PROJECT=") {
+            x.compas = decimal(bytes.u32(ref d, q + 16));
+            x.latido = bytes.u16(ref d, q + 20);
+            x.por_compas = bytes.u16(ref d, q + 22);
+            if x.nombre.len() == 0 { x.nombre = trozo(ref d, q, 16); }
+        } else { if bytes.pone(ref d, p, ref "evenMAST") {
+            // Lo que ocupa no siempre es lo que dice: hay que leerlo entero.
+            let cuantos = bytes.u32(ref d, q + 4);
+            let mut e = Lector { p: q + 8 };
+            let mut reloj: I64 = 0;
+            for _i in 0..cuantos {
+                if e.p >= d.len() { break; }
+                let que = suelto(ref d, mut e);
+                reloj += entero(suelto(ref d, mut e));
+                let v = suelto(ref d, mut e);
+                match que { 7 => { x.latido = v; }, 8 => { x.compas = decimal(v); }, 9 => { x.por_compas = v; }, 10 => { vuelta = reloj; }, 11 => { ultimo = reloj; }, _ => {} }
+            }
+            acaba = e.p;
+        } else { if bytes.pone(ref d, p, ref "MasterV5") {
+            x.latido = bytes.u16(ref d, q);
+            x.por_compas = bytes.u8(ref d, q + 2);
+            x.compas = decimal(bytes.u32(ref d, q + 3));
+            vuelta = bytes.u32(ref d, q + 7);
+            ultimo = bytes.u32(ref d, q + 11);
+        } else { if bytes.pone(ref d, p, ref "Event V5") {
+            let cuantos = bytes.u32(ref d, q);
+            let mut e = Lector { p: q + 4 };
+            let mut reloj: I64 = 0;
+            for _i in 0..cuantos {
+                if e.p + 4 > d.len() or l.len() >= mas_sucesos() { break; }
+                reloj += entero(suelto(ref d, mut e));
+                let canal: U64 = bytes.u8(ref d, e.p);
+                let que: U32 = bytes.u8(ref d, e.p + 1);
+                e.p += 2;
+                let v = suelto(ref d, mut e);
+                if reloj < 2000000000 and canal < mas_canales() { l.push(Suceso { cuando: reloj, canal: canal, que: que, valor: v, luego: -1 }); }
+            }
+            acaba = e.p;
+        } else { if bytes.pone(ref d, p, ref "evenUNIT") or bytes.pone(ref d, p, ref "EVENT===") {
+            let canal: U64 = bytes.u16(ref d, q);
+            let que = bytes.u16(ref d, q + 2);
+            let cuantos = bytes.u32(ref d, q + 8);
+            let mut e = Lector { p: q + 12 };
+            let mut reloj: I64 = 0;
+            for _i in 0..cuantos {
+                if e.p >= d.len() or l.len() >= mas_sucesos() { break; }
+                reloj += entero(suelto(ref d, mut e));
+                let v = suelto(ref d, mut e);
+                if reloj < 2000000000 and canal < mas_canales() { l.push(Suceso { cuando: reloj, canal: canal, que: que, valor: v, luego: -1 }); }
+                // En la primera, el tiempo se cuenta desde el final de la nota anterior.
+                if ver == 1 and (que == 1 or que == 6) { reloj += entero(v); }
+            }
+            acaba = e.p;
+        } else { if bytes.pone(ref d, p, ref "matePCM ") or bytes.pone(ref d, p, ref "matePCM=") { if cabe and x.timbres.len() < mas_timbres() { x.timbres.push(grabacion(ref d, q, n)); } }
+        else { if bytes.pone(ref d, p, ref "matePTV ") { if cabe and x.timbres.len() < mas_timbres() { x.timbres.push(dibujos(ref d, q, n, hz)); } }
+        else { if bytes.pone(ref d, p, ref "matePTN ") { if cabe and x.timbres.len() < mas_timbres() and hechos < 2646000.0 { let r = ruido(ref d, q, n, ref x.pot, ref azar); if r.voces.len() > 0 { hechos += r.voces[0].largo; } x.timbres.push(r); } }
+        else { if bytes.pone(ref d, p, ref "mateOGGV") { if x.timbres.len() < mas_timbres() { x.timbres.push(Timbre { voces: [], base_vieja: 17664, afina_vieja: 0.0, ruido: false }); } }
+        else { if bytes.pone(ref d, p, ref "pxtnUNIT") or bytes.pone(ref d, p, ref "UNIT====") {
+            let grupo = bytes.u16(ref d, if ver == 1 { q + 18 } else { q + 2 });
+            if x.canales.len() < mas_canales() {
+                let i = x.canales.len();
+                l.push(Suceso { cuando: 0, canal: i, que: 12, valor: i, luego: -1 });
+                l.push(Suceso { cuando: 0, canal: i, que: 13, valor: grupo, luego: -1 });
+                x.canales.push(canal_nuevo());
+            }
+        } else { if bytes.pone(ref d, p, ref "num UNIT") { let cuantos: U64 = bytes.u16(ref d, q); while x.canales.len() < cuantos and x.canales.len() < mas_canales() { x.canales.push(canal_nuevo()); } }
+        else { if bytes.pone(ref d, p, ref "effeDELA") { if ecos.len() < 16 { let r: Array[U32, 4] = [bytes.u16(ref d, q), bytes.u16(ref d, q + 2), bytes.u32(ref d, q + 4), bytes.u32(ref d, q + 8)]; ecos.push(r); } }
+        else { if bytes.pone(ref d, p, ref "effeOVER") {
+            let grupo: U64 = bytes.u16(ref d, q + 2);
+            if x.recortes.len() < 16 and grupo < 7 { x.recortes.push(Recorte { grupo: grupo, tope: (32767.0 * (100.0 - recorta(decimal(bytes.u32(ref d, q + 4)), 100.0)) / 100.0).to_f32(), sube: recorta(decimal(bytes.u32(ref d, q + 8)), 100.0).to_f32() }); }
+        } else { if bytes.pone(ref d, p, ref "textNAME") { x.nombre = trozo(ref d, q, n); }
+        else { if bytes.pone(ref d, p, ref "textCOMM") { x.nota = trozo(ref d, q, n); }
+        else { if not cabe or not letras(ref d, p) { sigue = false; } } } } } } } } } } } } } } } }
+        if acaba <= p { sigue = false; }
+        p = acaba;
+    }
+    if x.canales.len() == 0 or x.timbres.len() == 0 or l.len() == 0 or x.latido < 1 or x.latido > 100000 or x.por_compas < 1 or x.por_compas > 1000 or x.compas < 1.0 or x.compas > 10000.0 { return None; }
+    if ver < 4 {
+        // El tono de las notas de cada canal se cuenta desde el de su sonido.
+        let mut con_tono: List[Bool] = [];
+        for _c in x.canales { con_tono.push(false); }
+        for i in 0..l.len() {
+            let c = l[i].canal;
+            if l[i].que == 2 and c < x.timbres.len() {
+                let v = con_signo(l[i].valor) + x.timbres[c].base_vieja - 17664;
+                l[i].valor = v & 4294967295;
+                if l[i].cuando == 0 and c < con_tono.len() { con_tono[c] = true; }
+            }
+        }
+        for c in 0..x.canales.len() { if c < x.timbres.len() and c < con_tono.len() and not con_tono[c] { l.push(Suceso { cuando: 0, canal: c, que: 2, valor: 24576 + x.timbres[c].base_vieja - 17664 & 4294967295, luego: -1 }); } }
+    }
+    x.sucesos = ordenados(l);
+    let mut luego: List[I64] = [];
+    for _c in x.canales { luego.push(-1); }
+    let mut i = x.sucesos.len();
+    while i > 0 {
+        i -= 1;
+        let s = x.sucesos[i].copy();
+        let hasta = if s.que == 1 or s.que == 6 { s.cuando + entero(s.valor) } else { s.cuando };
+        if hasta > mayor and hasta < 2000000000 { mayor = hasta; }
+        if s.que == 1 and s.canal < luego.len() { x.sucesos[i].luego = luego[s.canal]; luego[s.canal] = s.cuando; }
+    }
+    // La canción acaba con un compás entero.
+    let compas = x.latido * x.por_compas;
+    let mut acaba = (mayor + compas - 1) / compas;
+    if acaba < 1 { acaba = 1; }
+    if vuelta / compas >= acaba { vuelta = 0; }
+    if ultimo / compas > 0 { acaba = ultimo / compas; }
+    x.ritmo = 60.0 * hz / (x.compas * x.latido.to_f64());
+    let instantes = (acaba * compas).to_f64() * x.ritmo;
+    if instantes < 1.0 or instantes > 1000000000.0 { return None; }
+    x.fin = instantes.to_i64();
+    x.vuelve = ((vuelta / compas * compas).to_f64() * x.ritmo).to_i64();
+    if x.vuelve >= x.fin { x.vuelve = 0; }
+    for e in ecos {
+        let grupo: U64 = e[1];
+        let parte = recorta(decimal(e[2]), 1000.0);
+        let veces = decimal(e[3]);
+        if grupo > 6 or veces <= 0.0 or parte == 0.0 { continue; }
+        let segundos = match e[0] { 0 => 60.0 / x.compas / veces, 1 => 60.0 * x.por_compas.to_f64() / x.compas / veces, _ => 1.0 / veces };
+        if segundos * hz < 1.0 or segundos > 20.0 { continue; }
+        let mut b: List[F32] = [];
+        let largo: U64 = (segundos * hz).to_i64();
+        for _i in 0..largo * 2 { b.push(0.0); }
+        x.ecos.push(Eco { grupo: grupo, parte: (parte.to_i64().to_f64() / 100.0).to_f32(), largo: largo, va: 0, buf: b });
+    }
+    limpia(mut x);
+    Some(x)
+}
+
+/// ¿Hay ocho letras de las que llevan los nombres de los trozos?
+fn letras(d: ref List[U8], p: U64) -> Bool {
+    for i in 0..8 { let b = bytes.u8(ref d, p + i); if b < 32 or b > 126 { return false; } }
+    true
+}
+
+// ---- El sonido
+
+/// Deja todos los canales como al empezar.
+fn limpia(x: mut Pxtone) effects { alloc } {
+    for i in 0..x.canales.len() {
+        let g = x.canales[i].golpes;
+        x.canales[i] = canal_nuevo();
+        x.canales[i].golpes = g;
+        cambia_timbre(mut x, i, 0);
+    }
+}
+
+/// Lo que avanza una voz por instante de 44100 con el tono en su sitio. Las que se ajustan al compás dan una vuelta por negra.
+fn avance_de(v: ref Voz, pot: ref List[F64], compas: F64) -> F64 {
+    if v.marcas & 4 > 0 { if v.afina > 0.0 { v.largo * compas / (2646000.0 * v.afina) } else { 0.0 } } else { potencia(ref pot, 42240 - v.base) * v.afina }
+}
+
+fn cambia_timbre(x: mut Pxtone, i: U64, cual: U64) requires i < x.canales.len() "el canal existe" {
+    x.canales[i].timbre = cual;
+    for k in 0..2 {
+        x.canales[i].tonos[k] = tono_nuevo();
+        if cual < x.timbres.len() and k < x.timbres[cual].voces.len() {
+            let paso = avance_de(ref x.timbres[cual].voces[k], ref x.pot, x.compas);
+            let cola = (x.timbres[cual].voces[k].suelta.to_f64() / x.ritmo).to_i64();
+            x.canales[i].tonos[k].paso = paso;
+            x.canales[i].tonos[k].cola = cola;
+        }
+    }
+}
+
+/// Hace lo que toca en este pulso.
+fn hace(x: mut Pxtone, s: ref Suceso, ahora: I64) {
+    let i = s.canal;
+    if i >= x.canales.len() { return (); }
+    let v = s.valor;
+    match s.que {
+        1 => {
+            let faltan = s.cuando + entero(v) - ahora;
+            let queda = (faltan.to_f64() * x.ritmo).to_i64();
+            if queda <= 0 { x.canales[i].tonos[0].vida = 0; x.canales[i].tonos[1].vida = 0; return (); }
+            x.canales[i].de = x.canales[i].de + x.canales[i].falta;
+            x.canales[i].falta = 0;
+            x.canales[i].golpes += 1;
+            let t = x.canales[i].timbre;
+            if t >= x.timbres.len() { return (); }
+            for k in 0..2 {
+                if k >= x.timbres[t].voces.len() { continue; }
+                let suelta = x.timbres[t].voces[k].suelta;
+                let mut vida = queda + suelta;
+                if suelta > 0 {
+                    // La cola se corta donde empieza la nota siguiente, o donde acaba la canción.
+                    let tope = if s.luego >= 0 and s.luego <= s.cuando + entero(v) + x.canales[i].tonos[k].cola { ((s.luego - ahora).to_f64() * x.ritmo).to_i64() } else { x.fin - (ahora.to_f64() * x.ritmo).to_i64() };
+                    if tope < vida { vida = tope; }
+                }
+                x.canales[i].tonos[k].vida = vida;
+                if vida > 0 {
+                    x.canales[i].tonos[k].queda = queda;
+                    x.canales[i].tonos[k].pos = 0.0;
+                    x.canales[i].tonos[k].va = 0;
+                    let vol = if x.timbres[t].voces[k].dura_sube > 0 { 0.0 } else { 128.0 };
+                    x.canales[i].tonos[k].vol = vol;
+                    x.canales[i].tonos[k].desde = vol;
+                }
+            }
+        },
+        2 => {
+            x.canales[i].de = x.canales[i].tono;
+            x.canales[i].falta = con_signo(v) - x.canales[i].de;
+            x.canales[i].va = 0;
+        },
+        3 => {
+            let l = if v > 128 { 128 } else { v };
+            x.canales[i].lado = [1.0, 1.0];
+            if l >= 64 { x.canales[i].lado[0] = (128 - l).to_f64() / 64.0; } else { x.canales[i].lado[1] = l.to_f64() / 64.0; }
+        },
+        4 => { x.canales[i].fuerza = (if v > 512 { 512 } else { v }).to_f64() / 128.0; },
+        5 => { x.canales[i].volumen = (if v > 512 { 512 } else { v }).to_f64() / 128.0; },
+        6 => { let n = v.to_f64() * x.ritmo; x.canales[i].tarda = if n < 1000000000.0 { n.to_i64() } else { 0 }; },
+        12 => { let cual: U64 = v; cambia_timbre(mut x, i, cual); },
+        13 => { x.canales[i].grupo = if v < 7 { v } else { 0 }; },
+        14 => { x.canales[i].afina = recorta(decimal(v), 1000.0); },
+        15 => {
+            let l: I64 = if v > 128 { 128 } else { v };
+            let cuanto = if l >= 64 { l - 64 } else { 64 - l };
+            let mut n: U64 = ((if cuanto > 63 { 63 } else { cuanto }).to_f64() * x.avance).to_i64();
+            if n > 63 { n = 63; }
+            x.canales[i].tarde = [0, 0];
+            x.canales[i].tarde[if l >= 64 { 0 } else { 1 }] = n;
+        },
+        _ => {},
+    }
+}
+
+/// Cambia el volumen de una voz según su envolvente.
+fn envuelve(t: mut Tono, v: ref Voz) {
+    if v.dura_sube <= 0 or t.vida <= 0 { return (); }
+    if t.queda > 0 {
+        if t.va < v.dura_sube {
+            let s = t.va.to_f64();
+            let mut antes_x = 0.0;
+            let mut antes_y = 0.0;
+            let mut vol = -1.0;
+            for q in v.sube {
+                if vol < 0.0 and s < q.x { vol = antes_y + (q.y - antes_y) * (s - antes_x) / (q.x - antes_x); }
+                antes_x = q.x;
+                antes_y = q.y;
+            }
+            t.vol = if vol < 0.0 { antes_y } else { vol };
+        }
+    } else { t.vol = if v.suelta > 0 and t.va < v.suelta { t.desde * (1.0 - t.va.to_f64() / v.suelta.to_f64()) } else { 0.0 }; }
+    t.va += 1;
+}
+
+/// Lo que vale la grabación, o la onda, en el instante por el que va. Sin alisar, como el programa.
+fn lee_voz(d: ref List[U8], v: ref Voz, pos: F64, lado: U64) -> F64 {
+    let k: U64 = pos.to_i64();
+    if v.onda.len() > 0 { let q = k * 2 + lado; return if q < v.onda.len() { v.onda[q].to_f64() } else { 0.0 }; }
+    if v.datos == 0 { return 0.0; }
+    let q: U64 = (k.to_f64() * v.paso).to_i64();
+    let cual = q * v.lados + (if v.lados == 2 { lado } else { 0 });
+    if v.bits == 8 { let b: I64 = bytes.u8(ref d, v.datos + cual); ((b - 128) * 256).to_f64() } else { bytes.i16(ref d, v.datos + cual * 2).to_f64() }
+}
+
+/// El instante de un canal: lo deja en su trozo de los últimos 64.
+fn suena(x: mut Pxtone, i: U64) requires i < x.canales.len() "el canal existe" {
+    let t = x.canales[i].timbre;
+    let g = x.giro & 63;
+    let mut izq = 0.0;
+    let mut der = 0.0;
+    if t < x.timbres.len() {
+        let alto = x.canales[i].fuerza * x.canales[i].volumen;
+        for k in 0..2 {
+            if k >= x.timbres[t].voces.len() or x.canales[i].tonos[k].vida <= 0 { continue; }
+            let mut q = x.canales[i].tonos[k].copy();
+            envuelve(mut q, ref x.timbres[t].voces[k]);
+            x.canales[i].tonos[k] = q;
+            let v = ref x.timbres[t].voces[k];
+            let mut con = alto;
+            if v.dura_sube > 0 { con = con * x.canales[i].tonos[k].vol / 128.0; }
+            if v.marcas & 2 > 0 and x.canales[i].tonos[k].vida < x.suave { con = con * x.canales[i].tonos[k].vida.to_f64() / x.suave.to_f64(); }
+            let pos = x.canales[i].tonos[k].pos;
+            izq += lee_voz(ref x.d, ref v, pos, 0) * con;
+            der += lee_voz(ref x.d, ref v, pos, 1) * con;
+        }
+    }
+    izq = izq * x.canales[i].lado[0];
+    der = der * x.canales[i].lado[1];
+    x.canales[i].buf[g * 2] = izq.to_f32();
+    x.canales[i].buf[g * 2 + 1] = der.to_f32();
+    x.canales[i].ve = ((izq + der) / 65536.0).to_f32();
+}
+
+/// Pasa un instante en un canal: el tono que se desliza y lo que avanza cada voz.
+fn avanza(x: mut Pxtone, i: U64) requires i < x.canales.len() "el canal existe" {
+    let mut tono = x.canales[i].de + x.canales[i].falta;
+    if x.canales[i].tarda > 0 and x.canales[i].falta != 0 {
+        if x.canales[i].va < x.canales[i].tarda {
+            x.canales[i].va += 1;
+            tono = x.canales[i].de + (x.canales[i].falta.to_f64() * x.canales[i].va.to_f64() / x.canales[i].tarda.to_f64()).to_i64();
+        } else { x.canales[i].de = tono; x.canales[i].falta = 0; }
+    }
+    if tono != x.canales[i].tono or x.canales[i].quieto == 64 { x.canales[i].factor = potencia(ref x.pot, tono); }
+    x.canales[i].tono = tono;
+    let t = x.canales[i].timbre;
+    if t >= x.timbres.len() { x.canales[i].quieto += 1; return (); }
+    let mut vive = false;
+    for k in 0..2 {
+        if k >= x.timbres[t].voces.len() or x.canales[i].tonos[k].vida <= 0 { continue; }
+        vive = true;
+        x.canales[i].tonos[k].vida -= 1;
+        if x.canales[i].tonos[k].vida <= 0 { continue; }
+        x.canales[i].tonos[k].queda -= 1;
+        let largo = x.timbres[t].voces[k].largo;
+        let mut pos = x.canales[i].tonos[k].pos + x.canales[i].tonos[k].paso * x.canales[i].afina * x.canales[i].factor * x.avance;
+        if pos >= largo {
+            if x.timbres[t].voces[k].marcas & 1 > 0 { pos -= largo; if pos >= largo { pos = 0.0; } } else { x.canales[i].tonos[k].vida = 0; }
+        }
+        x.canales[i].tonos[k].pos = if pos < 0.0 { 0.0 } else { pos };
+        if x.canales[i].tonos[k].queda == 0 { x.canales[i].tonos[k].desde = x.canales[i].tonos[k].vol; x.canales[i].tonos[k].va = 0; }
+    }
+    if vive { x.canales[i].quieto = 0; } else { if x.canales[i].quieto < 200 { x.canales[i].quieto += 1; } }
+}
+
+/// Va a un instante de la canción. Los sucesos de antes se repasan todos de golpe al seguir.
+fn coloca(x: mut Pxtone, n: I64) effects { alloc } {
+    x.n = n;
+    x.va = 0;
+    limpia(mut x);
+}
+
+/// Suma a `sale` los `n` instantes siguientes, en estéreo.
+pub fn rellena(x: mut Pxtone, sale: mut List[F32], n: U64) effects { alloc } requires sale.len() >= n * 2 "cada instante lleva dos números" {
+    for q in 0..n {
+        let ahora = (x.n.to_f64() / x.ritmo).to_i64();
+        while x.va < x.sucesos.len() and x.sucesos[x.va].cuando <= ahora {
+            let s = x.sucesos[x.va].copy();
+            hace(mut x, ref s, ahora);
+            x.va += 1;
+        }
+        let g = x.giro & 63;
+        let mut izq: Array[F32, 7] = Array.fill(0.0);
+        let mut der: Array[F32, 7] = Array.fill(0.0);
+        for i in 0..x.canales.len() {
+            // Un canal que lleva callado más de lo que guarda no aporta nada.
+            if x.canales[i].quieto >= 64 and x.canales[i].tonos[0].vida <= 0 and x.canales[i].tonos[1].vida <= 0 { x.canales[i].ve = 0.0; continue; }
+            suena(mut x, i);
+            let r = x.canales[i].grupo % 7;
+            let a = (g + 64 - x.canales[i].tarde[0]) & 63;
+            let b = (g + 64 - x.canales[i].tarde[1]) & 63;
+            izq[r] += x.canales[i].buf[a * 2];
+            der[r] += x.canales[i].buf[b * 2 + 1];
+        }
+        for r in x.recortes {
+            let k = r.grupo % 7;
+            izq[k] = (if izq[k] > r.tope { r.tope } else { if izq[k] < 0.0 - r.tope { 0.0 - r.tope } else { izq[k] } }) * r.sube;
+            der[k] = (if der[k] > r.tope { r.tope } else { if der[k] < 0.0 - r.tope { 0.0 - r.tope } else { der[k] } }) * r.sube;
+        }
+        for e in 0..x.ecos.len() {
+            let k = x.ecos[e].grupo % 7;
+            let p = x.ecos[e].va * 2;
+            if p + 1 < x.ecos[e].buf.len() {
+                izq[k] += x.ecos[e].buf[p] * x.ecos[e].parte;
+                der[k] += x.ecos[e].buf[p + 1] * x.ecos[e].parte;
+                // Un eco que se alimenta de más no crece sin fin.
+                x.ecos[e].buf[p] = sujeta(izq[k], 1000000.0);
+                x.ecos[e].buf[p + 1] = sujeta(der[k], 1000000.0);
+            }
+            x.ecos[e].va += 1;
+            if x.ecos[e].va >= x.ecos[e].largo { x.ecos[e].va = 0; }
+        }
+        let mut a: F32 = 0.0;
+        let mut b: F32 = 0.0;
+        for k in 0..7 { a += izq[k]; b += der[k]; }
+        sale[q * 2] += sujeta(a, 32767.0);
+        sale[q * 2 + 1] += sujeta(b, 32767.0);
+        for i in 0..x.canales.len() { avanza(mut x, i); }
+        x.giro += 1;
+        x.n += 1;
+        if x.n >= x.fin { x.acabada = true; let v = x.vuelve; coloca(mut x, v); }
+    }
+}
+
+fn sujeta(x: F32, tope: F32) -> F32 { if x > tope { tope } else { if x < 0.0 - tope { 0.0 - tope } else { x } } }
+
+/// Avanza `n` instantes sin hacer el sonido: es ir derecho al sitio.
+pub fn salta(x: mut Pxtone, n: U64) effects { alloc } {
+    let mas: I64 = n;
+    let mut a = x.n + mas;
+    if a >= x.fin {
+        x.acabada = true;
+        let vuelta = x.fin - x.vuelve;
+        a = if vuelta > 0 { x.vuelve + (a - x.fin) % vuelta } else { 0 };
+    }
+    coloca(mut x, a);
+}
+
+/// Lo que dura una vez entera, en instantes de salida.
+pub fn dura(x: ref Pxtone) -> U64 { x.fin }
+
+/// Los canales de la canción.
+pub fn canales(x: ref Pxtone) -> U64 { x.canales.len() }
+
+/// La onda de un canal, de -1 a 1.
+pub fn nivel(x: ref Pxtone, i: U64) -> F32 { if i < x.canales.len() { x.canales[i].ve } else { 0.0 } }
+
+/// Lo que toca un canal. Con el tono en 24576, los sonidos bien puestos dan un la de 110 hercios.
+pub fn escucha(x: ref Pxtone, i: U64) -> Oida {
+    if i >= x.canales.len() { return oida.nada(); }
+    let c = ref x.canales[i];
+    let k: U64 = if c.tonos[0].vida > 0 { 0 } else { 1 };
+    if c.tonos[k].vida <= 0 or c.timbre >= x.timbres.len() or k >= x.timbres[c.timbre].voces.len() { return oida.nada(); }
+    let v = ref x.timbres[c.timbre].voces[k];
+    let alto = recorta(c.fuerza * c.volumen * (if v.dura_sube > 0 { c.tonos[k].vol / 128.0 } else { 1.0 }) * 64.0, 64.0);
+    let n: U32 = c.timbre;
+    let golpe = 4294967296 - (c.golpes & 4294967295);
+    if x.timbres[c.timbre].ruido or v.marcas & 4 > 0 { return oida.ruido(alto.to_i64(), n, golpe); }
+    // De una grabación se sabe qué nota es por su base; una onda da la que sale de lo deprisa que va.
+    let hz = 110.25 * c.factor * c.afina * (if v.onda.len() > 0 { c.tonos[k].paso } else { 1.0 });
+    Oida { hz: hz, vol: alto.to_i64(), timbre: n, golpe: golpe }
+}

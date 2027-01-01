@@ -1,0 +1,47 @@
+module pruebas.rompe_pxtone level 1
+
+use musica.fichero
+use musica.pxtone
+
+// Estropea canciones de Piston Collage y comprueba que ninguna hace caer al reproductor: bytes cambiados, números enormes, trozos que
+// dicen ocupar más de lo que hay y ficheros cortados. Lee nombres de "lista".
+fn main(c: Key[Console], leer: Key[FsRead]) -> Result[(), Text] effects { console.print, alloc, fs.read } {
+    let lista = match leer.read_bytes("lista") { Ok(t) => t.utf8().unwrap_or(""), Err(e) => { return Err(e.to_text()); }, };
+    let mut sale: List[F32] = [];
+    for _i in 0..8000 { sale.push(0.0); }
+    let mut azar: U64 = 20261231;
+    let mut suenan = 0;
+    let mut vueltas = 0;
+    for ruta in lista.split("\n") {
+        if ruta == "" { continue; }
+        let d = match fichero.lee(ref leer, ref ruta) { Ok(b) => b, Err(_) => { continue; }, };
+        for vuelta in 0..60 {
+            let mut roto = d.copy();
+            for i in 0..vuelta % 12 + 1 {
+                azar = ((azar & 2147483647) * 1103515245 + 12345) % 1152921504606846976;
+                // La mitad de las veces cerca del principio, donde están los instrumentos y los números grandes.
+                let q = if i % 2 == 0 { 16 + (azar >> 8) % 600 } else { 16 + (azar >> 8) % roto.len() };
+                let b = azar >> 30 & 255;
+                if q < roto.len() { roto[q] = b; }
+                if vuelta % 4 == 1 { for k in 1..5 { if q + k < roto.len() { roto[q + k] = 255; } } }
+            }
+            if vuelta % 5 == 4 { let deja = (azar >> 9) % roto.len(); let mut corto: List[U8] = []; for i in 0..deja { let b = roto[i]; corto.push(b); } roto = corto; }
+            vueltas += 1;
+            match pxtone.monta(ref roto, 32000) {
+                None => {},
+                Some(y) => {
+                    let mut q = y;
+                    suenan += 1;
+                    for g in 0..4 {
+                        pxtone.rellena(mut q, mut sale, 4000);
+                        for i in 0..pxtone.canales(ref q) { let _n = pxtone.nivel(ref q, i); let _o = pxtone.escucha(ref q, i); }
+                        azar = ((azar & 2147483647) * 1103515245 + 12345) % 1152921504606846976;
+                        if g < 3 { pxtone.salta(mut q, (azar >> 9) % 9000000); }
+                    }
+                },
+            }
+        }
+    }
+    c.print("bien: " + vueltas.to_text() + " vueltas, siguen sonando " + suenan.to_text());
+    Ok(())
+}
