@@ -1,0 +1,146 @@
+module pruebas.procesador_huella level 1
+
+use maquinas.bus_st
+use maquinas.bus_st.{St}
+use maquinas.gba
+use maquinas.gba.{Gba}
+use maquinas.m68000
+use maquinas.m68000.{Cpu}
+
+// Da órdenes al azar al 68000 (el de los Atari, los Amiga y la Saturn) y al ARM (el de la Game Boy Advance y la Dreamcast), y saca una huella de
+// cómo quedan los registros, los avisos, el tiempo y la memoria. Sirve para cambiarlos por dentro sin que hagan otra cosa: tiene que seguir dando
+// BIEN. Si se corrige a propósito algo que hacían mal, se ponen aquí las huellas nuevas.
+fn azar(x: mut U64) -> U32 { x = (x * 1103515245 + 12345) & 2147483647; x >> 8 }
+fn azar32(x: mut U64) -> U32 { let a = azar(mut x) & 65535; let b = azar(mut x) & 65535; a << 16 | b }
+fn junta(h: mut U64, x: U32) { h = (h ^ x) *% 1099511628211; }
+fn junta_si(h: mut U64, x: Bool) { junta(mut h, if x { 1 } else { 0 }); }
+
+/// Un número de los que dan problemas, o cualquiera.
+fn valor(z: mut U64) -> U32 {
+    match azar(mut z) & 15 {
+        0 => 0, 1 => 1, 2 => 4294967295, 3 => 2147483648, 4 => 2147483647, 5 => 32768, 6 => 65535, 7 => 128, 8 => 255, 9 => azar(mut z) & 63,
+        _ => azar32(mut z),
+    }
+}
+
+fn llena(ram: mut List[U8], z: mut U64) { for i in 0..ram.len() { ram[i] = azar(mut z) & 255; } }
+fn repasa(ram: ref List[U8], h: mut U64) { for i in 0..ram.len() { junta(mut h, ram[i]); } }
+
+fn el_68000(h: mut U64, z: mut U64, b: mut St, veces: U64) requires b.ram.len() >= 524288 "medio mega" {
+    let mut c = m68000.nuevo();
+    llena(mut b.ram, mut z);
+    for n in 0..veces {
+        if n & 7 == 0 {
+            for i in 0..8 { c.r[i] = valor(mut z); }
+            for i in 8..16 { c.r[i] = if azar(mut z) & 15 == 0 { azar32(mut z) } else { azar32(mut z) & 524287 }; }
+            c.pc = azar32(mut z) & 524286;
+            m68000.pon_estado(mut c, azar(mut z) & 65535);
+        }
+        let q: U64 = c.pc & 16777215;
+        if q + 2 < b.ram.len() { b.ram[q] = azar(mut z) & 255; b.ram[q + 1] = azar(mut z) & 255; }
+        m68000.paso(mut c, mut b);
+        if azar(mut z) & 63 == 0 { let _si = m68000.interrumpe(mut c, mut b, azar(mut z) & 7, 24 + (azar(mut z) & 7)); }
+        for i in 0..16 { junta(mut h, c.r[i]); }
+        junta(mut h, c.pc);
+        junta(mut h, c.otra);
+        junta(mut h, c.rara);
+        junta(mut h, m68000.estado(ref c));
+        junta_si(mut h, c.quieto);
+        junta(mut h, b.t & 4294967295);
+        c.quieto = false;
+    }
+    repasa(ref b.ram, mut h);
+}
+
+fn apunta_arm(g: ref Gba, h: mut U64) {
+    for i in 0..15 { junta(mut h, g.r[i]); }
+    junta(mut h, g.pc);
+    junta(mut h, g.modo);
+    junta(mut h, g.fc);
+    junta_si(mut h, g.fn_);
+    junta_si(mut h, g.fz);
+    junta_si(mut h, g.fv);
+    junta_si(mut h, g.thumb);
+    junta_si(mut h, g.tapada);
+    junta_si(mut h, g.tapa_rapida);
+    junta_si(mut h, g.colgado);
+    junta(mut h, g.t & 4294967295);
+}
+
+fn el_arm(h: mut U64, z: mut U64, veces: U64) effects { alloc } {
+    let mut g = gba.nueva_dreamcast();
+    if g.dc.len() == 0 { return (); }
+    llena(mut g.dc[0].ram, mut z);
+    for n in 0..veces {
+        if n & 7 == 0 {
+            for i in 0..15 { g.r[i] = if azar(mut z) & 1 == 0 { valor(mut z) } else { azar32(mut z) & 2097151 }; }
+            g.pc = azar32(mut z) & 2097148;
+            g.fc = azar(mut z) & 1;
+            g.fz = azar(mut z) & 1 == 1;
+            g.fn_ = azar(mut z) & 1 == 1;
+            g.fv = azar(mut z) & 1 == 1;
+            g.tapa_rapida = azar(mut z) & 3 != 0;
+        }
+        g.colgado = false;
+        g.thumb = false;
+        let q: U64 = g.pc & 16777212;
+        // Casi todas con la condición de hacerse siempre.
+        if q + 4 < g.dc[0].ram.len() {
+            let mut w = azar32(mut z);
+            if azar(mut z) & 3 != 0 { w = w & 268435455 | 3758096384; }
+            for i in 0..4 { g.dc[0].ram[q + i] = w >> (i * 8) & 255; }
+        }
+        let sigue = g.t + 1 + (if azar(mut z) & 7 == 0 { 40 } else { 0 });
+        gba.corre_dreamcast(mut g, sigue);
+        apunta_arm(ref g, mut h);
+    }
+    repasa(ref g.dc[0].ram, mut h);
+}
+
+/// Las órdenes de dos bytes, que solo usa la Game Boy Advance, y las de cuatro en su memoria.
+fn la_gba(h: mut U64, z: mut U64, veces: U64) effects { alloc } {
+    let mut g = gba.nueva(48000);
+    for n in 0..veces {
+        if n & 7 == 0 {
+            for i in 0..15 { g.r[i] = if azar(mut z) & 1 == 0 { valor(mut z) } else { 33554432 + (azar32(mut z) & 262143) }; }
+            g.fc = azar(mut z) & 1;
+            g.fz = azar(mut z) & 1 == 1;
+            g.fn_ = azar(mut z) & 1 == 1;
+            g.fv = azar(mut z) & 1 == 1;
+        }
+        g.colgado = false;
+        g.duerme = false;
+        g.thumb = azar(mut z) & 3 != 0;
+        g.pc = 33554432 + (azar32(mut z) & 262136);
+        let w = azar32(mut z);
+        let a = g.pc;
+        gba.pon(mut g, a, w, 4);
+        let sigue = g.t + 1;
+        gba.corre(mut g, sigue);
+        apunta_arm(ref g, mut h);
+    }
+}
+
+fn dice(c: ref Key[Console], que: Text, h: U64, debe: Text) effects { console.print, alloc } {
+    let da = h.to_text();
+    c.print((if da == debe { "BIEN" } else { "MAL: " + da }) + ", " + que);
+}
+
+fn main(c: Key[Console]) -> Result[(), Text] effects { console.print, alloc } {
+    let mut z: U64 = 11;
+    let mut h: U64 = 1469598103934665603;
+    let mut s = bus_st.nueva_saturn();
+    el_68000(mut h, mut z, mut s, 300000);
+    dice(ref c, "68000 de la Saturn", h, "3600282298377765828");
+    h = 1469598103934665603;
+    let mut a = bus_st.nuevo(48000);
+    el_68000(mut h, mut z, mut a, 300000);
+    dice(ref c, "68000 del Atari", h, "17543373445007059225");
+    h = 1469598103934665603;
+    el_arm(mut h, mut z, 300000);
+    dice(ref c, "ARM de la Dreamcast", h, "1343975907273479140");
+    h = 1469598103934665603;
+    la_gba(mut h, mut z, 300000);
+    dice(ref c, "ARM de la Game Boy Advance", h, "6005404657018092332");
+    Ok(())
+}

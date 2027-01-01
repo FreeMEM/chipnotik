@@ -26,6 +26,8 @@ pub type Gba {
     /// El acarreo que sale de un desplazamiento.
     sale_c: U32,
     t: U64,
+    /// Los ciclos de más de las órdenes de cuatro bytes, que se suman a `t` después: en 32 bits cuestan la mitad.
+    gasta: U32,
     duerme: Bool,
     /// Está dentro de una espera de las del sistema.
     aguarda: Bool,
@@ -75,7 +77,7 @@ pub fn nueva(salida: U32) -> Gba effects { alloc } requires salida > 0 "instante
     sistema[11] = 3797872644;
     let mut g = Gba {
         r: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 50364160, 0, 0], pc: 134217728, fn_: false, fz: false, fc: 0, fv: false, thumb: false, tapada: false, modo: 31,
-        bancos: [50364160, 0, 50364320, 0, 50364384, 0, 50364160, 0], guardados: [0, 0, 0, 0], sale_c: 0, t: 0, duerme: false, aguarda: false, colgado: false,
+        bancos: [50364160, 0, 50364320, 0, 50364384, 0, 50364160, 0], guardados: [0, 0, 0, 0], sale_c: 0, t: 0, gasta: 0, duerme: false, aguarda: false, colgado: false,
         rom: [], grande: ceros(65536), chica: ceros(8192), sistema: sistema, io: io, recarga: [0, 0, 0, 0], mando: [0, 0, 0, 0], fin: [0, 0, 0, 0], va: [0, 0, 0, 0],
         de: [0, 0, 0, 0], a: [0, 0, 0, 0], veces: [0, 0, 0, 0], linea: 0, linea_fin: 1232, suceso: 1232, cola: ceros(64), lee: [0, 0], hay: [0, 0], nivel: [0, 0],
         psg: gameboy.nueva(salida), ondas: ceros(32), sonado: 0, desde: 0, corte: por, por: por, suma: [0.0, 0.0], izq: izq, der: der, n: 0, ve: [0.0, 0.0], dc: [], tapa_rapida: false, rapidos: Array.fill(0),
@@ -108,15 +110,18 @@ pub fn nueva_dreamcast() -> Gba effects { alloc } {
 
 fn lee_dc(g: mut Gba, a: U32) -> U32 requires g.dc.len() > 0 "es una Dreamcast" {
     let q: U64 = a & 16777212;
-    if q + 3 < g.dc[0].ram.len() {
-        let x: U32 = g.dc[0].ram[q];
-        let y: U32 = g.dc[0].ram[q + 1];
-        let z: U32 = g.dc[0].ram[q + 2];
-        let w: U32 = g.dc[0].ram[q + 3];
-        return w << 24 | z << 16 | y << 8 | x;
-    }
+    if q + 3 < g.dc[0].ram.len() { return cuatro(ref g.dc[0].ram, q); }
     if q >> 15 == 256 { return aica.lee(mut g.dc[0], q & 32767); }
     0
+}
+
+/// Cuatro bytes seguidos, el más bajo primero.
+fn cuatro(ram: ref List[U8], q: U64) -> U32 requires q + 3 < ram.len() "caben" {
+    let x: U32 = ram[q];
+    let y: U32 = ram[q + 1];
+    let z: U32 = ram[q + 2];
+    let w: U32 = ram[q + 3];
+    w << 24 | z << 16 | y << 8 | x
 }
 
 fn pon_dc(g: mut Gba, a: U32, v: U32, ancho: U32) requires g.dc.len() > 0 "es una Dreamcast" {
@@ -445,13 +450,11 @@ fn interrumpe(g: mut Gba) {
 
 fn nz(g: mut Gba, v: U32) { g.fn_ = v >= 2147483648; g.fz = v == 0; }
 
+/// Suma tres números, el último 0 o 1, con sus indicadores. El acarreo se ve en que lo que sale es menor que lo que había.
 fn suma3(g: mut Gba, a: U32, b: U32, c: U32) -> U32 {
-    let x: U64 = a;
-    let y: U64 = b;
-    let z: U64 = c;
-    let r = x + y + z;
-    let v: U32 = r & 4294967295;
-    g.fc = r >> 32;
+    let s = a +% b;
+    let v = s +% c;
+    g.fc = if s < a or v < s { 1 } else { 0 };
     g.fv = ((a ^ v) & (b ^ v)) >= 2147483648;
     nz(mut g, v);
     v
@@ -462,19 +465,18 @@ fn resta(g: mut Gba, a: U32, b: U32, c: U32) -> U32 { suma3(mut g, a, 4294967295
 fn desplaza(g: mut Gba, como: U32, v: U32, n: U32) -> U32 {
     if n == 0 { g.sale_c = g.fc; return v; }
     match como & 3 {
-        0 => { if n > 32 { g.sale_c = 0; return 0; } if n == 32 { g.sale_c = v & 1; return 0; } g.sale_c = v >> (32 - n) & 1; let x: U64 = v; (x << n) & 4294967295 },
+        0 => { if n > 32 { g.sale_c = 0; return 0; } if n == 32 { g.sale_c = v & 1; return 0; } g.sale_c = v >> (32 - n) & 1; v << n },
         1 => { if n > 32 { g.sale_c = 0; return 0; } if n == 32 { g.sale_c = v >> 31; return 0; } g.sale_c = v >> (n - 1) & 1; v >> n },
         2 => {
             let s: U32 = if v >= 2147483648 { 4294967295 } else { 0 };
             if n > 31 { g.sale_c = v >> 31; return s; }
             g.sale_c = v >> (n - 1) & 1;
-            let x: U64 = s;
-            v >> n | ((x << (32 - n)) & 4294967295)
+            v >> n | s << (32 - n)
         },
         _ => { let k = n & 31; if k == 0 { g.sale_c = v >> 31; return v; } g.sale_c = v >> (k - 1) & 1; gira(v, k) },
     }
 }
-fn gira(v: U32, k: U32) -> U32 { if k == 0 { return v; } let x: U64 = v; v >> k | ((x << (32 - k)) & 4294967295) }
+fn gira(v: U32, k: U32) -> U32 { if k == 0 { v } else { v >> k | v << (32 - k) } }
 /// Un desplazamiento escrito en la propia orden: el cero quiere decir otra cosa.
 fn desplaza_fijo(g: mut Gba, como: U32, v: U32, n: U32) -> U32 {
     if n > 0 or como == 0 { return desplaza(mut g, como, v, n); }
@@ -483,33 +485,38 @@ fn desplaza_fijo(g: mut Gba, como: U32, v: U32, n: U32) -> U32 {
     v >> 1 | g.fc << 31
 }
 
+/// Las condiciones van por parejas: la impar es lo contrario de la par.
 fn cumple(g: ref Gba, c: U32) -> Bool {
-    match c {
-        0 => g.fz, 1 => not g.fz, 2 => g.fc == 1, 3 => g.fc == 0, 4 => g.fn_, 5 => not g.fn_, 6 => g.fv, 7 => not g.fv,
-        8 => g.fc == 1 and not g.fz, 9 => g.fc == 0 or g.fz, 10 => g.fn_ == g.fv, 11 => g.fn_ != g.fv, 12 => not g.fz and g.fn_ == g.fv, 13 => g.fz or g.fn_ != g.fv, 14 => true, _ => false,
-    }
+    let si = match c >> 1 & 7 { 0 => g.fz, 1 => g.fc == 1, 2 => g.fn_, 3 => g.fv, 4 => g.fc == 1 and not g.fz, 5 => g.fn_ == g.fv, 6 => not g.fz and g.fn_ == g.fv, _ => true, };
+    si != (c & 1 == 1)
 }
 
-/// Las dieciséis cuentas del ARM.
+/// Las dieciséis cuentas del ARM. Las que no avisan, que son casi todas, no tocan los indicadores.
 fn cuentas(g: mut Gba, que: U32, d: U32, a: U32, b: U32, avisa: Bool) {
-    let guarda = que < 8 or que > 11;
     let c = g.fc;
     let mut v: U32 = 0;
-    let v_antes = g.fv;
-    let n_antes = g.fn_;
-    let z_antes = g.fz;
-    match que {
-        2 => { v = resta(mut g, a, b, 1); }, 10 => { v = resta(mut g, a, b, 1); }, 3 => { v = resta(mut g, b, a, 1); }, 4 => { v = suma3(mut g, a, b, 0); }, 11 => { v = suma3(mut g, a, b, 0); },
-        5 => { v = suma3(mut g, a, b, c); }, 6 => { v = resta(mut g, a, b, c); }, 7 => { v = resta(mut g, b, a, c); },
-        0 => { v = a & b; }, 8 => { v = a & b; }, 1 => { v = a ^ b; }, 9 => { v = a ^ b; }, 12 => { v = a | b; }, 13 => { v = b; }, 14 => { v = a & (4294967295 ^ b); }, _ => { v = 4294967295 ^ b; },
+    if avisa {
+        match que {
+            2 => { v = resta(mut g, a, b, 1); }, 10 => { v = resta(mut g, a, b, 1); }, 3 => { v = resta(mut g, b, a, 1); }, 4 => { v = suma3(mut g, a, b, 0); }, 11 => { v = suma3(mut g, a, b, 0); },
+            5 => { v = suma3(mut g, a, b, c); }, 6 => { v = resta(mut g, a, b, c); }, 7 => { v = resta(mut g, b, a, c); },
+            _ => { v = de_bits(que, a, b); nz(mut g, v); g.fc = g.sale_c; },
+        }
+        // Las cuatro que solo comparan.
+        if que > 7 and que < 12 { return (); }
+    } else {
+        v = match que {
+            2 => a -% b, 3 => b -% a, 4 => a +% b, 5 => a +% b +% c, 6 => a -% b -% (1 - (c & 1)), 7 => b -% a -% (1 - (c & 1)),
+            10 => { return (); }, 11 => { return (); }, 8 => { return (); }, 9 => { return (); },
+            _ => de_bits(que, a, b),
+        };
     }
-    let logica = que < 2 or que == 8 or que == 9 or que > 11;
-    if avisa { if logica { nz(mut g, v); g.fc = g.sale_c; } } else { if not logica { g.fc = c; g.fv = v_antes; g.fn_ = n_antes; g.fz = z_antes; } }
-    if not guarda { return (); }
     if d == 15 {
         if avisa { let e = g.guardados[banco(g.modo)]; pon_estado(mut g, e); }
         g.pc = if g.thumb { v & 4294967294 } else { v & 4294967292 };
     } else { g.r[d] = v; }
+}
+fn de_bits(que: U32, a: U32, b: U32) -> U32 {
+    match que { 13 => b, 0 => a & b, 8 => a & b, 1 => a ^ b, 9 => a ^ b, 12 => a | b, 14 => a & (4294967295 ^ b), _ => 4294967295 ^ b, }
 }
 
 /// Lee una palabra; si la dirección no es redonda, sale girada.
@@ -533,7 +540,7 @@ fn varios(g: mut Gba, lista: U32, desde: U32, saca: Bool) {
 }
 fn cuantos(v: U32) -> U32 { let mut n: U32 = 0; for i in 0..16 { n += v >> i & 1; } n }
 
-/// Hace una orden de las de cuatro bytes.
+/// Hace una orden de las de cuatro bytes. Lo que tarda de más queda en `gasta`.
 fn de_arm(g: mut Gba, o: U32) {
     if o >> 28 != 14 and not cumple(ref g, o >> 28) { return (); }
     let k = o >> 25 & 7;
@@ -560,7 +567,7 @@ fn de_arm(g: mut Gba, o: U32) {
                 return ();
             }
             let rs: U64 = o >> 8 & 15;
-            g.t += 2;
+            g.gasta = g.gasta +% 2;
             if o & 8388608 != 0 {
                 let mut x: U64 = g.r[rm];
                 let mut y: U64 = g.r[rs];
@@ -591,7 +598,7 @@ fn de_arm(g: mut Gba, o: U32) {
         } else { let x = g.r[rd]; if q == 1 { pon(mut g, a, x, 2); } }
         if not antes or o & 2097152 != 0 { g.r[rn] = otra; }
         if o & 1048576 != 0 { if rd == 15 { g.pc = v & 4294967292; } else { g.r[rd] = v; } }
-        g.t += 2;
+        g.gasta = g.gasta +% 2;
         return ();
     }
     if k < 2 {
@@ -631,7 +638,7 @@ fn de_arm(g: mut Gba, o: U32) {
                 if rn == 15 { a = a +% 4; }
                 let n = g.r[o >> 8 & 15] & 255;
                 b = desplaza(mut g, o >> 5 & 3, v, n);
-                g.t += 1;
+                g.gasta = g.gasta +% 1;
             } else { b = desplaza_fijo(mut g, o >> 5 & 3, v, o >> 7 & 31); }
         }
         cuentas(mut g, que, o >> 12 & 15, a, b, avisa);
@@ -648,7 +655,7 @@ fn de_arm(g: mut Gba, o: U32) {
         if o & 1048576 != 0 { v = if byte { lee8(mut g, a) } else { lee_girada(mut g, a) }; } else { let x = if rd == 15 { g.r[15] +% 4 } else { g.r[rd] }; pon(mut g, a, x, if byte { 1 } else { 4 }); }
         if not antes or o & 2097152 != 0 { g.r[rn] = otra; }
         if o & 1048576 != 0 { if rd == 15 { g.pc = v & 4294967292; } else { g.r[rd] = v; } }
-        g.t += 2;
+        g.gasta = g.gasta +% 2;
         return ();
     }
     if k == 4 {
@@ -671,8 +678,7 @@ fn de_arm(g: mut Gba, o: U32) {
         if o & 2097152 != 0 and not saca { g.r[rn] = final; }
         if otros { cambia_modo(mut g, modo); }
         if con_estado and saca and lista & 32768 != 0 { let e = g.guardados[banco(g.modo)]; pon_estado(mut g, e); }
-        let gasta: U64 = n / 2;
-        g.t += gasta;
+        g.gasta = g.gasta +% n / 2;
         return ();
     }
     if k == 7 and o & 16777216 != 0 and g.dc.len() > 0 {
@@ -920,6 +926,8 @@ pub fn corre(g: mut Gba, hasta: U64) {
                     g.r[15] = a +% 8;
                     g.t += if z == 3 or z == 0 { 1 } else { 4 };
                     de_arm(mut g, w);
+                    g.t += g.gasta;
+                    g.gasta = 0;
                 }
                 sigue = g.t < tope and not g.duerme and not g.colgado and g.io[514] & g.io[512] == 0 and g.io[515] & g.io[513] == 0;
                 // Con las interrupciones tapadas, un aviso pendiente no para nada.
@@ -933,23 +941,33 @@ pub fn corre(g: mut Gba, hasta: U64) {
 pub fn corre_dreamcast(g: mut Gba, hasta: U64) {
     if g.dc.len() == 0 { return (); }
     while g.t < hasta {
-        if g.colgado { g.t = hasta; return (); }
-        if g.dc[0].nivel > 0 and not g.tapa_rapida {
-            let antes = estado(ref g);
-            let vuelve = g.pc +% 4;
-            cambia_modo(mut g, 17);
-            g.guardados[3] = antes;
-            g.r[14] = vuelve;
-            g.thumb = false;
-            g.tapada = true;
-            g.tapa_rapida = true;
-            g.pc = 28;
+        let quedan = hasta - g.t;
+        // Mientras, lo que tarda se cuenta en `gasta`.
+        let tope: U32 = if quedan > 1048576 { 1048576 } else { quedan };
+        while g.gasta < tope and not g.colgado {
+            if g.dc[0].nivel > 0 and not g.tapa_rapida { interrumpe_deprisa(mut g); }
+            let a = g.pc;
+            let w = lee_dc(mut g, a);
+            g.pc = a +% 4;
+            g.r[15] = a +% 8;
+            g.gasta = g.gasta +% 1;
+            if g.thumb { g.colgado = true; } else { de_arm(mut g, w); }
         }
-        let a = g.pc;
-        let w = lee_dc(mut g, a);
-        g.pc = a +% 4;
-        g.r[15] = a +% 8;
-        g.t += 1;
-        if g.thumb { g.colgado = true; } else { de_arm(mut g, w); }
+        g.t += g.gasta;
+        g.gasta = 0;
+        if g.colgado { if g.t < hasta { g.t = hasta; } return (); }
     }
+}
+
+/// La interrupción rápida, que es la del chip de sonido.
+fn interrumpe_deprisa(g: mut Gba) {
+    let antes = estado(ref g);
+    let vuelve = g.pc +% 4;
+    cambia_modo(mut g, 17);
+    g.guardados[3] = antes;
+    g.r[14] = vuelve;
+    g.thumb = false;
+    g.tapada = true;
+    g.tapa_rapida = true;
+    g.pc = 28;
 }

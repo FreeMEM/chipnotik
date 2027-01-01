@@ -2,14 +2,65 @@ module maquinas.efectos level 1
 
 // El procesador de efectos de los chips de Yamaha de la Sega Saturn y la Dreamcast: ecos, salas y coros. Un programa de hasta 128 pasos
 // que se hace entero en cada muestra, con una memoria corta que gira y otra larga que comparte con el resto de la consola.
+//
+// En cada segundo son cinco millones de pasos, así que lo que no cambia se deja resuelto al poner el programa: qué cuentas hace cada paso y cuáles
+// no le sirven a nadie, que no se hacen. Las que no pueden pasarse de largo van con `+%` y `*%`, que no lo comprueban: lo que entra no llega a
+// 2^30, y la suma crece como mucho eso en cada uno de los 128 pasos. `pruebas/sega_huella.pacto` mira que siga sonando igual.
+
+/// Un paso del programa, ya resuelto.
+type Paso {
+    /// Lo que hace, una marca por cosa. Abajo están.
+    marcas: U32,
+    /// De qué sitio de la memoria corta lee y en cuál guarda.
+    lee: U32,
+    donde: U32,
+    /// De dónde coge lo que entra, y en qué sitio deja lo que se ha leído de la memoria larga.
+    entra: U32,
+    pone: U32,
+    /// Por cuánto multiplica, el sitio de la memoria larga y por dónde sale.
+    coef: I32,
+    dir: U32,
+    sale: U32,
+}
+
+// Las marcas que salen del programa.
+fn m_guarda() -> U32 { 1 }
+fn m_pone() -> U32 { 2 }
+/// Multiplica lo que entra, y no lo de la memoria corta.
+fn m_x_entra() -> U32 { 4 }
+fn m_retiene() -> U32 { 8 }
+/// Suma algo: lo de antes o lo de la memoria corta, tal cual o cambiado de signo.
+fn m_suma() -> U32 { 16 }
+fn m_lo_de_antes() -> U32 { 32 }
+fn m_niega() -> U32 { 64 }
+/// Guarda la parte fina de lo que sale, para multiplicar por ella; y el sitio, para moverse por la memoria larga.
+fn m_parte() -> U32 { 128 }
+fn m_sitio() -> U32 { 256 }
+fn m_lee() -> U32 { 512 }
+fn m_escribe() -> U32 { 1024 }
+fn m_seguido() -> U32 { 2048 }
+fn m_fijo() -> U32 { 4096 }
+fn m_mas_sitio() -> U32 { 8192 }
+fn m_mas_uno() -> U32 { 16384 }
+fn m_sale() -> U32 { 32768 }
+// Dos números de dos bits: por qué multiplica y cómo sale.
+fn m_por() -> U32 { 16 }
+fn m_como() -> U32 { 18 }
+// Las que pone `resuelve`: lo que de verdad hace falta.
+fn m_usa_suma() -> U32 { 1048576 }
+fn m_hace_suma() -> U32 { 2097152 }
+fn m_usa_entra() -> U32 { 4194304 }
+fn m_usa_corta() -> U32 { 8388608 }
+/// Alguna de las cosas que se hacen pocas veces.
+fn m_algo_mas() -> U32 { 16777216 }
 
 pub type Efectos {
-    /// El programa, repartido en veinte números por paso, y cuántos pasos hay que hacer.
-    prog: List[U32],
+    /// El programa, y cuántos pasos hay que hacer.
+    prog: List[Paso],
     pasos: U64,
     /// La memoria corta, lo que ha leído de la larga, lo que le entra y lo que sale.
-    temp: List[I32],
-    mems: List[I32],
+    temp: Array[I32, 128],
+    mems: Array[I32, 32],
     mixs: Array[I32, 16],
     sale: Array[I32, 16],
     gira: U32,
@@ -22,49 +73,82 @@ pub type Efectos {
 
 /// Sin programa.
 pub fn nuevo(al_reves: Bool) -> Efectos effects { alloc } {
-    let mut prog: List[U32] = [];
-    for _i in 0..2560 { prog.push(0); }
-    let mut temp: List[I32] = [];
-    for _i in 0..128 { temp.push(0); }
-    let mut mems: List[I32] = [];
-    for _i in 0..32 { mems.push(0); }
-    Efectos { prog: prog, pasos: 0, temp: temp, mems: mems, mixs: Array.fill(0), sale: Array.fill(0), gira: 0, anillo: 8192, base: 0, al_reves: al_reves }
+    let mut prog: List[Paso] = [];
+    for _i in 0..128 { prog.push(Paso { marcas: 0, lee: 0, donde: 0, entra: 0, pone: 0, coef: 0, dir: 0, sale: 0 }); }
+    Efectos { prog: prog, pasos: 0, temp: Array.fill(0), mems: Array.fill(0), mixs: Array.fill(0), sale: Array.fill(0), gira: 0, anillo: 8192, base: 0, al_reves: al_reves }
 }
 
 /// Dónde está la memoria larga: `largo` de 0 a 3, y `base` de dos en dos bytes.
 pub fn anillo(s: mut Efectos, largo: U32, base: U32) { s.anillo = 8192 << (largo & 3); s.base = base; }
 
+/// La marca `m`, si el bit `b` de `x` está puesto.
+fn si(x: U32, b: U32, m: U32) -> U32 requires b < 32 "son 32 bits" { if x >> b & 1 == 1 { m } else { 0 } }
+
 /// Pone un paso del programa. `dos` y `tres` son la segunda y la tercera palabra, que en las dos consolas llevan casi lo mismo en el mismo sitio.
+/// Después del último hay que llamar a `resuelve`.
 pub fn pon_paso(s: mut Efectos, i: U64, lee: U32, guarda: U32, donde: U32, dos: U32, entra: U32, pone: U32, cual: U32, tres: U32, seguido: U32, coef: U32, dir: U32, suma: U32, hay: Bool) requires i < 128 "hay 128 pasos" {
+    if i >= s.prog.len() { return (); }
     if hay { s.pasos = i + 1; }
     let c = tres;
-    let e: Array[U32, 20] = [
-        lee, guarda, donde, dos >> 15 & 1, dos >> 13 & 3, entra, pone, cual, c >> 15 & 1, c >> 13 & 3, c >> 12 & 1, c >> 8 & 15, c >> 6 & 3, c >> 4 & 3, c >> 3 & 1, c & 7, seguido,
-        coef >> 3 & 8191, dir, suma,
-    ];
-    for k in 0..20 { s.prog[i * 20 + k] = e[k]; }
+    let mut m = si(guarda, 0, m_guarda()) | si(pone, 0, m_pone()) | si(dos, 15, m_x_entra()) | si(c, 3, m_retiene()) | si(c, 0, m_lo_de_antes()) | si(c, 2, m_niega()) | si(c, 6, m_parte()) | si(c, 7, m_sitio());
+    m = m | (if c & 2 == 0 { m_suma() } else { 0 }) | (dos >> 13 & 3) << m_por() | (c >> 4 & 3) << m_como() | si(c, 12, m_sale());
+    // La memoria larga solo se toca en los pasos impares.
+    if i & 1 == 1 { m = m | si(c, 13, m_lee()) | si(c, 14, m_escribe()) | si(seguido, 0, m_seguido()) | si(c, 15, m_fijo()) | si(suma, 1, m_mas_sitio()) | si(suma, 0, m_mas_uno()); }
+    let y: I32 = coef >> 3 & 8191;
+    s.prog[i] = Paso { marcas: m, lee: lee & 127, donde: donde & 127, entra: entra, pone: cual & 31, coef: con_trece(y), dir: dir, sale: c >> 8 & 15 };
 }
+
+/// Mira qué cuentas de cada paso le hacen falta a alguien. La suma de un paso solo la usa el siguiente, para sacarla o para seguir sumando.
+pub fn resuelve(s: mut Efectos) {
+    let mut hace_falta = false;
+    for k in 0..s.pasos {
+        let i = s.pasos - 1 - k;
+        if i >= s.prog.len() { continue; }
+        let mut m = s.prog[i].marcas & (m_usa_suma() - 1);
+        let como = m >> m_como() & 3;
+        if hace_falta { m = m | m_hace_suma(); }
+        if m & (m_guarda() | m_parte() | m_escribe() | m_sale()) != 0 or m & m_sitio() != 0 and como == 3 { m = m | m_usa_suma(); }
+        if hace_falta and m & m_x_entra() != 0 or m & m_retiene() != 0 or m & m_sitio() != 0 and como != 3 { m = m | m_usa_entra(); }
+        if hace_falta and (m & m_x_entra() == 0 or m & (m_suma() | m_lo_de_antes()) == m_suma()) { m = m | m_usa_corta(); }
+        if m & (m_pone() | m_retiene() | m_parte() | m_sitio() | m_sale()) != 0 { m = m | m_algo_mas(); }
+        s.prog[i].marcas = m;
+        hace_falta = m & m_usa_suma() != 0 or hace_falta and m & (m_suma() | m_lo_de_antes()) == (m_suma() | m_lo_de_antes());
+    }
+}
+
+/// Un número de 13 bits con signo.
+fn con_trece(y: I32) -> I32 { if y > 4095 { y -% 8192 } else { y } }
 
 /// Un número de 16 bits con signo que se ha podido pasar: se queda en el tope.
 fn recorta(x: I32) -> I32 { if x > 32767 { return 32767; } if x < -32768 { -32768 } else { x } }
 
 /// Un número de 24 bits con signo.
-pub fn largo(x: U32) -> I32 { let y: I32 = x & 16777215; if y > 8388607 { y - 16777216 } else { y } }
+pub fn largo(x: U32) -> I32 { let y: I32 = x & 16777215; (y ^ 8388608) -% 8388608 }
 
-/// Lo mismo, de uno que ya lo lleva y puede pasarse.
-fn cabe(x: I64) -> I32 { let y = x & 16777215; if y > 8388607 { y - 16777216 } else { y } }
-
-fn tope(x: I64) -> I32 { if x > 8388607 { return 8388607; } if x < -8388608 { -8388608 } else { x } }
+/// Lo que sale de la suma: con tope o dando la vuelta, y tal cual o al doble. `suma` no llega a 2^40.
+fn saca_suma(suma: I64, como: U32) -> I32 {
+    if como == 3 { return largo(suma & 16777215); }
+    let x = if como == 0 { suma } else { suma +% suma };
+    if como == 2 { return largo(x & 16777215); }
+    // El signo y lo que hay por encima de los 24 bits: todo ceros o todo unos, si cabe.
+    let alto: U32 = (x >> 23) & 4294967295;
+    if alto == 0 or alto == 4294967295 { return largo(x & 16777215); }
+    if alto < 2147483648 { 8388607 } else { -8388608 }
+}
 
 /// Un número de 24 bits, guardado en 16: el signo, cuatro bits de cuántas veces cabe y once de cifras.
 fn guarda(x: I32) -> U32 {
-    let signo: U32 = if x < 0 { 1 } else { 0 };
-    let mut y: U32 = x & 16777215;
-    // Cuántos bits seguidos son iguales que el del signo, sin contarlo.
+    let signo: U32 = if x < 0 { 32768 } else { 0 };
+    let y: U32 = x & 8388607;
+    // Cuántos bits seguidos son iguales que el del signo, sin contarlo: los ceros de delante, de `z`, que mide 23 bits.
+    let mut z = if signo == 0 { y } else { y ^ 8388607 };
+    if z < 2048 { return signo | 24576 | y & 2047; }
     let mut n: U32 = 0;
-    while n < 12 and (y >> (22 - n) & 1) == signo { n += 1; }
-    y = if n < 12 { y << n & 4194303 } else { y << 11 };
-    signo << 15 | n << 11 | y >> 11 & 2047
+    if z < 32768 { n = 8; z = z << 8; }
+    if z < 524288 { n += 4; z = z << 4; }
+    if z < 2097152 { n += 2; z = z << 2; }
+    if z < 4194304 { n += 1; }
+    signo | n << 11 | y << n >> 11 & 2047
 }
 
 fn saca(v: U32) -> I32 {
@@ -77,67 +161,67 @@ fn saca(v: U32) -> I32 {
 
 /// El programa entero, una vez: gasta lo que ha entrado y deja lo que sale.
 pub fn corre(s: mut Efectos, ram: mut List[U8]) {
+    for i in 0..16 { s.sale[i] = 0; }
+    if s.pasos > s.prog.len() { return (); }
+    ejecuta(ref s.prog, s.pasos, mut s.temp, mut s.mems, ref s.mixs, mut s.sale, s.gira, s.anillo -% 1, s.base, s.al_reves, mut ram);
+    s.gira = (s.gira +% 65535) & 65535;
+}
+
+fn ejecuta(prog: ref List[Paso], pasos: U64, temp: mut Array[I32, 128], mems: mut Array[I32, 32], mixs: ref Array[I32, 16], da: mut Array[I32, 16], gira: U32, tapa: U32, base: U32, al_reves: Bool, ram: mut List[U8])
+    requires pasos <= prog.len() "no hay más pasos que los puestos"
+{
     let mut suma: I64 = 0;
     let mut y_queda: I32 = 0;
     let mut parte: I32 = 0;
     let mut dir: U32 = 0;
     let mut leido: I32 = 0;
-    for i in 0..16 { s.sale[i] = 0; }
-    for i in 0..s.pasos {
-        let q = i * 20;
-        // De dónde coge.
-        let de = s.prog[q + 5];
-        if s.prog[q + 6] == 1 { s.mems[s.prog[q + 7] & 31] = leido; }
-        let entra: I32 = if de < 32 { s.mems[de & 31] } else { if de < 48 { s.mixs[de & 15] * 16 } else { 0 } };
-        let viejo = s.temp[(s.prog[q] + s.gira) & 127];
-        let otros = s.prog[q + 15];
-        let mut b: I64 = 0;
-        if otros & 2 == 0 {
-            b = if otros & 1 == 1 { suma } else { viejo };
-            if otros & 4 != 0 { b = 0 - b; }
+    for i in 0..pasos {
+        let m = prog[i].marcas;
+        if m & m_pone() != 0 { mems[prog[i].pone & 31] = leido; }
+        let mut entra: I32 = 0;
+        if m & m_usa_entra() != 0 {
+            let de = prog[i].entra;
+            entra = if de < 32 { mems[de & 31] } else { if de < 48 { mixs[de & 15] *% 16 } else { 0 } };
         }
-        let x: I64 = if s.prog[q + 3] == 1 { entra } else { viejo };
-        let cual = s.prog[q + 4];
-        let y: I32 = if cual == 0 { parte } else { if cual == 1 { s.prog[q + 17] } else { if cual == 2 { y_queda >> 11 & 8191 } else { y_queda >> 4 & 4095 } } };
-        if s.prog[q + 14] == 1 { y_queda = entra; }
-        let mueve = s.prog[q + 13];
-        let sale: I32 = if mueve == 0 { tope(suma) } else { if mueve == 1 { tope(suma * 2) } else { if mueve == 2 { cabe(suma * 2) } else { cabe(suma) } } };
-        let por: I64 = if y > 4095 { y - 8192 } else { y };
-        suma = (x * por >> 12) + b;
-        if s.prog[q + 1] == 1 { s.temp[(s.prog[q + 2] + s.gira) & 127] = sale; }
-        let pide = s.prog[q + 12];
-        if pide & 1 == 1 { parte = if mueve == 3 { sale & 4095 } else { sale >> 11 & 8191 }; }
-        // La memoria solo se toca en los pasos impares.
-        let memoria = s.prog[q + 9];
-        if memoria != 0 and i & 1 == 1 {
-            let mut d = s.prog[q + 18];
-            let fijo = s.prog[q + 8] == 1;
-            if not fijo { d += s.gira; }
-            let suma_dir = s.prog[q + 19];
-            if suma_dir & 2 != 0 { d += dir; }
-            if suma_dir & 1 != 0 { d += 1; }
-            d = if fijo { d & 65535 } else { d & (s.anillo - 1) };
-            let m: U64 = ((d + s.base) & 1048575) * 2;
-            if m + 1 < ram.len() {
-                let seguido = s.prog[q + 16] == 1;
-                if memoria & 1 == 1 {
-                    let alto: U32 = ram[if s.al_reves { m } else { m + 1 }];
-                    let bajo: U32 = ram[if s.al_reves { m + 1 } else { m }];
-                    leido = if seguido { largo((alto << 8 | bajo) << 8) } else { saca(alto << 8 | bajo) };
+        let sale: I32 = if m & m_usa_suma() != 0 { saca_suma(suma, m >> m_como() & 3) } else { 0 };
+        if m & m_hace_suma() != 0 {
+            let viejo: I32 = if m & m_usa_corta() != 0 { temp[(prog[i].lee +% gira) & 127] } else { 0 };
+            let cual = m >> m_por() & 3;
+            let y: I32 = if cual == 1 { prog[i].coef } else { con_trece(if cual == 0 { parte } else { if cual == 2 { y_queda >> 11 & 8191 } else { y_queda >> 4 & 4095 } }) };
+            let x: I64 = if m & m_x_entra() != 0 { entra } else { viejo };
+            let va = x *% y >> 12;
+            if m & m_suma() == 0 { suma = va; } else {
+                let b: I64 = if m & m_lo_de_antes() != 0 { suma } else { viejo };
+                suma = if m & m_niega() != 0 { va -% b } else { va +% b };
+            }
+        }
+        if m & m_guarda() != 0 { temp[(prog[i].donde +% gira) & 127] = sale; }
+        if m & (m_lee() | m_escribe()) != 0 {
+            let mut d = prog[i].dir;
+            if m & m_fijo() == 0 { d = d +% gira; }
+            if m & m_mas_sitio() != 0 { d = d +% dir; }
+            if m & m_mas_uno() != 0 { d = d +% 1; }
+            d = d & (if m & m_fijo() != 0 { 65535 } else { tapa });
+            let a: U64 = ((d +% base) & 1048575) * 2;
+            if a + 1 < ram.len() {
+                if m & m_lee() != 0 {
+                    let uno: U32 = ram[a];
+                    let otro: U32 = ram[a + 1];
+                    let v = if al_reves { uno << 8 | otro } else { otro << 8 | uno };
+                    leido = if m & m_seguido() != 0 { largo(v << 8) } else { saca(v) };
                 }
-                if memoria & 2 == 2 {
-                    let z: U32 = if seguido { sale >> 8 & 65535 } else { guarda(sale) };
-                    ram[m] = if s.al_reves { z >> 8 } else { z & 255 };
-                    ram[m + 1] = if s.al_reves { z & 255 } else { z >> 8 };
+                if m & m_escribe() != 0 {
+                    let z: U32 = if m & m_seguido() != 0 { sale >> 8 & 65535 } else { guarda(sale) };
+                    ram[a] = if al_reves { z >> 8 } else { z & 255 };
+                    ram[a + 1] = if al_reves { z & 255 } else { z >> 8 };
                 }
             }
         }
-        if pide & 2 == 2 {
-            let z = if mueve == 3 { sale >> 12 & 4095 } else { entra >> 16 & 4095 };
-            dir = z;
-        }
-        if s.prog[q + 10] == 1 { let k: U64 = s.prog[q + 11] & 15; s.sale[k] = recorta(s.sale[k] + (sale >> 8)); }
+        if m & m_algo_mas() == 0 { continue; }
+        if m & m_retiene() != 0 { y_queda = entra; }
+        let como = m >> m_como() & 3;
+        if m & m_parte() != 0 { parte = if como == 3 { sale & 4095 } else { sale >> 11 & 8191 }; }
+        if m & m_sitio() != 0 { dir = if como == 3 { sale >> 12 & 4095 } else { entra >> 16 & 4095 }; }
+        if m & m_sale() != 0 { let k = prog[i].sale & 15; da[k] = recorta(da[k] +% (sale >> 8)); }
     }
-    s.gira = (s.gira + 65535) & 65535;
 }
-
