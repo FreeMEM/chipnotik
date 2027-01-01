@@ -1,0 +1,36 @@
+module pruebas.snsf level 1
+
+use musica.fichero
+use musica.snsf
+
+// Enciende cada SNSF de "lista" y dice, segundo a segundo, lo fuerte que suena y por dónde van los dos procesadores.
+fn main(c: Key[Console], leer: Key[FsRead]) -> Result[(), Text] effects { console.print, alloc, fs.read } {
+    let lista = match leer.read_bytes("lista") { Ok(t) => t.utf8().unwrap_or(""), Err(e) => { return Err(e.to_text()); }, };
+    for ruta in lista.split("\n") {
+        if ruta == "" { continue; }
+        c.print("== " + ruta);
+        match fichero.lee(ref leer, ref ruta) {
+            Err(e) => c.print("   " + e),
+            Ok(d) => match snsf.monta(ref d, 32000) {
+                None => c.print("   no es un cartucho"),
+                Some(y) => {
+                    let mut q = y;
+                    c.print("   rom " + q.m.rom.len().to_text() + " pila " + q.m.sram.len().to_text() + " empieza en " + q.m.pc.to_text());
+                    let mut dice = "";
+                    for _s in 0..12 {
+                        let mut sale: List[F32] = [];
+                        for _i in 0..64000 { sale.push(0.0); }
+                        snsf.rellena(mut q, mut sale, 32000);
+                        let mut e: F64 = 0.0;
+                        for x in sale { let v = x.to_f64(); e += if v < 0.0 { 0.0 - v } else { v }; }
+                        dice = dice + " " + (e / 64000.0).to_i64().to_text();
+                    }
+                    let m = ref q.m;
+                    c.print("  " + dice);
+                    c.print("   pc " + (m.k | m.pc).to_text() + " manda " + m.manda.to_text() + " muerto " + m.muerto.to_text() + " t " + m.t.to_text() + " sonido pc " + m.sonido.pc.to_text() + " arranque " + m.sonido.arranque.to_text() + " puertas " + m.sonido.puertas[0].to_text() + " " + m.sonido.puertas[1].to_text() + " / " + m.sonido.ram[244].to_text() + " " + m.sonido.ram[245].to_text());
+                },
+            },
+        }
+    }
+    Ok(())
+}

@@ -83,7 +83,9 @@ pub fn etiqueta(d: ref List[U8], parte: ref Array[U64, 2], cual: ref Text) -> Te
                     if sale.len() > 0 { sale.push(10); }
                     let mut k = igual + 1;
                     while k < linea.len() and linea[k] <= 32 { k += 1; }
-                    while k < linea.len() { if linea[k] != 13 { sale.push(linea[k]); } k += 1; }
+                    let mut hasta = linea.len();
+                    while hasta > k and linea[hasta - 1] <= 32 { hasta -= 1; }
+                    while k < hasta { sale.push(linea[k]); k += 1; }
                 }
             }
             linea = [];

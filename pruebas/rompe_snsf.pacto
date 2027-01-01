@@ -1,0 +1,73 @@
+module pruebas.rompe_snsf level 1
+
+use musica.fichero
+use musica.psf
+use musica.snsf
+
+// Estropea las canciones SNSF de la Super Nintendo y comprueba que ninguna hace caer al reproductor: el fichero, el cartucho, las dos
+// memorias, las copiadoras y los registros de los dos procesadores. Lee nombres de fichero (dentro de --root) hasta una línea vacía.
+fn main(c: Key[Console], disco: Key[FsRead]) -> Result[(), Text] effects { alloc, fs.read, console.print, console.read } {
+    let mut sale: List[F32] = [];
+    for _i in 0..8000 { sale.push(0.0); }
+    let mut azar: U64 = 20261231;
+    let mut nombre = c.read_line().unwrap_or("");
+    while not nombre.is_empty() {
+        match fichero.lee(ref disco, ref nombre) {
+            Err(e) => { c.print("no se lee " + nombre + ": " + e); },
+            Ok(d) => {
+                let mut suenan = 0;
+                for vuelta in 0..32 {
+                    // Una de cada cuatro veces se rompe el fichero; las demás, la consola ya encendida.
+                    let mut roto = d.copy();
+                    if vuelta % 4 == 3 {
+                        for _i in 0..vuelta { azar = ((azar & 2147483647) * 1103515245 + 12345) % 1152921504606846976; let q = (azar >> 8) % roto.len(); roto[q] = azar >> 30 & 255; }
+                        if vuelta % 8 == 7 { let deja = (azar >> 9) % roto.len(); let mut corto: List[U8] = []; for i in 0..deja { let b = roto[i]; corto.push(b); } roto = corto; }
+                    }
+                    if psf.clase(ref roto) == 0 { continue; }
+                    match snsf.monta(ref roto, 32000) {
+                        None => {},
+                        Some(y) => {
+                            let mut q = y;
+                            snsf.rellena(mut q, mut sale, 4000);
+                            let cuanta = q.m.rom.len();
+                            for ronda in 0..6 {
+                                for _i in 0..vuelta * 30 {
+                                    azar = ((azar & 2147483647) * 1103515245 + 12345) % 1152921504606846976;
+                                    let b: U8 = azar >> 30 & 255;
+                                    if vuelta % 3 != 1 { q.m.wram[(azar >> 8) % 8192] = b; q.m.wram[(azar >> 9) % 131072] = b; }
+                                    if vuelta % 3 != 2 { q.m.rom[(azar >> 8) % cuanta] = b; q.m.rom[32768 + (azar >> 9) % 32768] = b; }
+                                    q.m.sonido.ram[(azar >> 10) % 65536] = b;
+                                }
+                                if vuelta % 2 == 1 {
+                                    for i in 0..128 { azar = ((azar & 2147483647) * 1103515245 + 12345) % 1152921504606846976; q.m.copia[i] = azar >> 12 & 255; q.m.sonido.r[i] = azar >> 20 & 255; }
+                                    q.m.por_linea = azar >> 7 & 255;
+                                    q.m.siguen = azar >> 9 & 255;
+                                    q.m.tocan = azar >> 11 & 255;
+                                    q.m.manda = azar >> 13 & 255;
+                                    q.m.hora_h = azar >> 14 & 511;
+                                    q.m.donde_wram = azar >> 9 & 131071;
+                                }
+                                if vuelta % 5 == 2 {
+                                    q.m.pc = azar >> 5 & 65535;
+                                    q.m.k = (azar >> 6 & 255) << 16;
+                                    q.m.b = (azar >> 8 & 255) << 16;
+                                    q.m.s = azar >> 7 & 65535;
+                                    q.m.d = azar >> 9 & 65535;
+                                    q.m.decimal = ronda % 2 == 0;
+                                    q.m.muerto = false;
+                                    q.m.sonido.pc = azar >> 11 & 65535;
+                                    q.m.sonido.parado = false;
+                                }
+                                snsf.rellena(mut q, mut sale, 4000);
+                            }
+                            suenan += 1;
+                        },
+                    }
+                }
+                c.print("aguanta " + suenan.to_text() + " " + nombre);
+            },
+        }
+        nombre = c.read_line().unwrap_or("");
+    }
+    Ok(())
+}
