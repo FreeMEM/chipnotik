@@ -23,8 +23,15 @@ fn main(c: Key[Console]) -> Result[(), Text] effects { console.print, alloc } {
                 let da: U8 = if cual % 7 == 4 { v & 241 } else { v & 255 };
                 sid.escribe(mut a, cual, da);
                 sid.escribe(mut b, cual, da);
+                // Y el tono, a menudo de los más agudos.
+                let tono: U32 = voz + azar(mut z) % 2;
+                let agudo: U8 = if azar(mut z) % 2 == 0 { 255 } else { azar(mut z) & 255 };
+                sid.escribe(mut a, tono, agudo);
+                sid.escribe(mut b, tono, agudo);
             }
-            let hasta = a.t + 1 + azar(mut z) % (if azar(mut z) % 4 == 0 { 60000 } else { 900 });
+            // De vez en cuando, medio segundo sin una orden: con un tono agudo, la cuenta de la onda ya no cabe en 32 bits.
+            let largo: U64 = if azar(mut z) % 40 == 0 { 500000 } else { if azar(mut z) % 4 == 0 { 60000 } else { 900 } };
+            let hasta = a.t + 1 + azar(mut z) % largo;
             sid.avanza(mut a, hasta);
             sid.avanza(mut b, hasta);
             a.n = 0;

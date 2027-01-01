@@ -269,8 +269,10 @@ pub fn avanza(s: mut Sid, hasta: U64) {
             for i in 0..3 {
                 let base = i * 7;
                 if s.r[base + 4] & 8 == 0 {
+                    // Aparte y en 64 bits: con un tono agudo y una décima sin órdenes ya no cabe en los 32 del contador.
                     let tono: U64 = s.r[base] | (s.r[base + 1] << 8);
-                    s.acu[i] = (s.acu[i] + tono * pasan) & 16777215;
+                    let anda: U64 = (tono * pasan) & 16777215;
+                    s.acu[i] = (s.acu[i] + anda) & 16777215;
                 }
                 salta_env(mut s, i, base, pasan);
             }
