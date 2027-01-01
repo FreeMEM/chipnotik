@@ -1,0 +1,53 @@
+module pruebas.wsr level 1
+
+use maquinas.wonder
+use musica.wsr
+
+// Toca medio minuto de cada WSR de "lista", empezando por la que dice el fichero o por la primera que sea música, y dice qué ha
+// sonado: cuántas canciones lleva, lo fuerte que suena, cuántas veces cambia de nota cada voz, lo que se apartan sus notas de las de un
+// piano (en centésimas de semitono; al azar darían 25) y por dónde anda el programa.
+fn main(c: Key[Console], leer: Key[FsRead]) -> Result[(), Text] effects { par, console.print, alloc, fs.read } {
+    let lista = match leer.read_bytes("lista") { Ok(t) => t.utf8().unwrap_or(""), Err(e) => { return Err(e.to_text()); }, };
+    for ruta in lista.split("\n") {
+        if ruta == "" { continue; }
+        let d = match leer.read_bytes(ruta.copy()) { Ok(b) => b, Err(e) => { c.print("no se lee: " + e.to_text()); continue; }, };
+        if not wsr.es(ref d) { c.print("NO " + ruta); continue; }
+        let son = wsr.canciones(ref d);
+        let mut cual = son[0];
+        for x in son { if x == wsr.primera(ref d) { cual = x; } }
+        let mut m = wsr.monta(ref d, cual, 48000);
+        let mut sale: List[F32] = [];
+        for _i in 0..1600 { sale.push(0.0); }
+        let mut suma = 0.0;
+        let mut maximo = 0.0;
+        let mut antes: List[U64] = [0, 0, 0, 0];
+        let mut cambia: List[U64] = [0, 0, 0, 0];
+        let mut lejos = 0.0;
+        let mut notas = 0.0;
+        for _t in 0..1800 {
+            for k in 0..1600 { sale[k] = 0.0; }
+            wsr.rellena(mut m, mut sale, 800);
+            for k in 0..1600 { let v = sale[k].to_f64(); suma += v * v; if v > maximo { maximo = v; } if 0.0 - v > maximo { maximo = 0.0 - v; } }
+            for k in 0..3 {
+                let o = wonder.escucha(ref m.m, k);
+                if o.hz > 30.0 {
+                    // El semitono de un piano más cercano.
+                    let mut f = 27.5;
+                    while f * 1.0293022366 < o.hz { f *= 1.0594630944; }
+                    let d = (o.hz / f - 1.0) * 1731.2;
+                    lejos += if d < 0.0 { 0.0 - d } else { d };
+                    notas += 1.0;
+                }
+            }
+            for k in 0..4 { let h = wonder.huella(ref m.m, k, true); if h != antes[k] { cambia[k] += 1; antes[k] = h; } }
+        }
+        let media: I64 = (suma / 2880000.0).sqrt().to_i64();
+        let alto: I64 = maximo.to_i64();
+        let mut dice = ruta + ": " + son.len().to_text() + " canciones, toca la " + cual.to_text() + ", nivel " + media.to_text() + " (" + alto.to_text() + "), notas";
+        for k in 0..4 { dice = dice + " " + cambia[k].to_text(); }
+        let aparta: I64 = if notas > 0.0 { (lejos / notas).to_i64() } else { -1 };
+        dice = dice + ", se aparta " + aparta.to_text() + ", en " + m.m.s[1].to_text() + ":" + m.m.ip.to_text() + (if m.m.parado { " parado" } else { "" }) + " manda " + m.m.puerta[144].to_text() + " avisos " + m.m.puerta[178].to_text() + " hiper " + m.m.puerta[106].to_text();
+        c.print(dice);
+    }
+    Ok(())
+}

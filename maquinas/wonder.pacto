@@ -1,0 +1,364 @@
+module maquinas.wonder level 1
+
+use maquinas.oida
+use maquinas.oida.{Oida}
+
+// La WonderSwan de Bandai por dentro, sin su procesador: la memoria, los relojes, los avisos y el sonido. Suena con cuatro voces que
+// repiten ondas dibujadas de 32 valores, guardadas en la memoria de trabajo. La segunda sabe tocar muestras, la tercera resbalar de
+// tono y la cuarta hacer ruido. La de color añade una quinta salida para muestras y quien se las lleve sin ocupar al procesador.
+// Hecho a partir de lo publicado sobre la máquina: la descripción de sus puertas de WSMan y la de WSdev.
+
+/// Los pulsos por segundo del procesador.
+pub fn reloj() -> F64 { 3072000.0 }
+/// Los pulsos de una línea de la pantalla, y las líneas de una pantalla.
+pub fn linea() -> U64 { 256 }
+/// Las líneas que tiene una pantalla entera, con las que no se ven.
+pub fn lineas() -> U32 { 159 }
+
+pub type Wonder {
+    /// ax, cx, dx, bx, sp, bp, si, di; y es, cs, ss, ds.
+    r: Array[U32, 8],
+    s: Array[U32, 4],
+    ip: U32,
+    /// Lo que se recuerda del último resultado: el acarreo, el medio acarreo y el desborde, y de dónde salen los otros tres.
+    c: U32, a: U32, o: U32, z: U32, n: U32, p: U32,
+    baja: Bool, deja: Bool, traza: Bool,
+    /// Acaba de abrir los avisos, y el primero espera a la orden siguiente. Parado, espera a uno.
+    abre: Bool, parado: Bool,
+    /// La orden que se está haciendo: el segmento que se le ha impuesto (0, ninguno), si se repite, y dónde está su dato.
+    impuesto: U32, repite: U32, mod: U32, seg: U32, des: U32,
+    t: U64,
+    /// Para reconocer un bucle que solo espera: cómo estaba todo la última vez que saltó atrás, y cuántas cosas ha tocado.
+    toques: U64, vuelta: Array[U64, 4],
+    ram: List[U8], guarda: List[U8], rom: List[U8], puerta: List[U8],
+    /// Dónde empieza en el cartucho cada trozo de 64 KB de la memoria.
+    banco: Array[U64, 16],
+    pide: U32, va_linea: U32, proxima: U64,
+    cuenta_h: U32, cuenta_v: U32,
+    /// Lo que falta para que se lleve la siguiente muestra, y por dónde iba al empezar.
+    falta_dma: U64, dma_de: U32, dma_n: U32, turno: Bool,
+    hiper_i: F32, hiper_d: F32,
+    va: Array[U32, 4], falta: Array[F64, 4], azar: U32, resbala: U32,
+    pasos: F64, media_i: F32, media_d: F32, ve: Array[F32, 4],
+}
+
+/// Una consola recién encendida, con el cartucho puesto. El cartucho se rellena por delante: lo que trae el fichero es su final.
+pub fn nueva(cartucho: ref List[U8], salida: U32) -> Wonder effects { alloc } requires salida > 0 "instantes por segundo" {
+    let mut ram: List[U8] = [];
+    let mut guarda: List[U8] = [];
+    for _i in 0..65536 { ram.push(0); guarda.push(0); }
+    let mut puerta: List[U8] = [];
+    for _i in 0..256 { puerta.push(0); }
+    let mut cabe: U64 = 65536;
+    while cabe < cartucho.len() and cabe < 16777216 { cabe *= 2; }
+    let mut rom: List[U8] = [];
+    let quedan = if cabe > cartucho.len() { cabe - cartucho.len() } else { 0 };
+    for _i in 0..quedan { rom.push(255); }
+    for i in 0..cabe - quedan { rom.push(cartucho[i]); }
+    let color = rom[cabe - 9] & 1 == 1;
+    puerta[160] = if color { 135 } else { 134 };
+    puerta[192] = 255; puerta[193] = 255; puerta[194] = 255; puerta[195] = 255;
+    puerta[22] = 158;
+    let mut m = Wonder {
+        r: Array.fill(0), s: [0, 65535, 0, 0], ip: 0, c: 0, a: 0, o: 0, z: 1, n: 0, p: 1, baja: false, deja: false, traza: false, abre: false, parado: false,
+        impuesto: 0, repite: 0, mod: 0, seg: 0, des: 0, t: 0, toques: 0, vuelta: Array.fill(0), ram: ram, guarda: guarda, rom: rom, puerta: puerta,
+        banco: Array.fill(0), pide: 0, va_linea: 0, proxima: linea(), cuenta_h: 0, cuenta_v: 0, falta_dma: 0, dma_de: 0, dma_n: 0, turno: false, hiper_i: 0.0, hiper_d: 0.0,
+        va: Array.fill(0), falta: Array.fill(1.0), azar: 0, resbala: 0, pasos: reloj() / salida.to_f64(), media_i: 0.0, media_d: 0.0, ve: Array.fill(0.0),
+    };
+    m.r[4] = 8192;
+    pon_bancos(mut m);
+    m
+}
+
+fn pon_bancos(m: mut Wonder) {
+    let cuantos: U64 = m.rom.len() / 65536;
+    if cuantos == 0 { return (); }
+    let alto: U64 = m.puerta[192] & 15;
+    let dos: U64 = m.puerta[194];
+    let tres: U64 = m.puerta[195];
+    m.banco[2] = (dos % cuantos) << 16;
+    m.banco[3] = (tres % cuantos) << 16;
+    for i in 4..16 { m.banco[i] = ((alto << 4 | i) % cuantos) << 16; }
+}
+
+// ---- La memoria ----
+
+/// Lee un byte de la memoria.
+pub fn lee(m: ref Wonder, a: U32) -> U32 {
+    let d: U64 = a & 65535;
+    let b: U64 = (a >> 16) & 15;
+    if b == 0 { return m.ram[d]; }
+    if b == 1 { return m.guarda[d]; }
+    m.rom[m.banco[b] + d]
+}
+
+/// Escribe un byte en la memoria. En el cartucho no se puede.
+pub fn pon(m: mut Wonder, a: U32, v: U32) {
+    let d: U64 = a & 65535;
+    let b = (a >> 16) & 15;
+    m.toques += 1;
+    if b == 0 { m.ram[d] = v & 255; }
+    if b == 1 { m.guarda[d] = v & 255; }
+}
+
+// ---- Las puertas ----
+
+fn dos(m: ref Wonder, k: U64) -> U32 requires k + 1 < 256 "hay 256 puertas" { let b: U32 = m.puerta[k & 255]; let h: U32 = m.puerta[(k + 1) & 255]; b | h << 8 }
+/// Una dirección de 20 bits, en tres puertas.
+fn tres(m: ref Wonder, k: U64) -> U32 requires k + 2 < 256 "hay 256 puertas" { let h: U32 = m.puerta[(k + 2) & 255]; dos(ref m, k) | (h & 15) << 16 }
+fn pon_dos(m: mut Wonder, k: U64, v: U32) requires k + 1 < 256 "hay 256 puertas" { m.puerta[k & 255] = v & 255; m.puerta[(k + 1) & 255] = (v >> 8) & 255; }
+
+/// Lee una puerta.
+pub fn entra(m: mut Wonder, k: U32) -> U32 {
+    let i: U64 = k & 255;
+    let v: U32 = m.puerta[i];
+    // Lo que cambia solo no vale para reconocer una espera.
+    if i == 2 { m.toques += 1; return m.va_linea; }
+    if i == 168 { m.toques += 1; return m.cuenta_h & 255; }
+    if i == 169 { m.toques += 1; return m.cuenta_h >> 8; }
+    if i == 170 { m.toques += 1; return m.cuenta_v & 255; }
+    if i == 171 { m.toques += 1; return m.cuenta_v >> 8; }
+    if i == 180 { return m.pide; }
+    if i == 146 { m.toques += 1; return m.azar & 255; }
+    if i == 147 { m.toques += 1; return m.azar >> 8; }
+    if i == 145 { return v | 128; }
+    if i == 179 { return v & 192 | 4; }
+    if i == 181 { return v & 240; }
+    if i == 190 or i == 200 { return v | 3; }
+    if i == 202 { return v | 128; }
+    if i >= 74 and i < 83 { m.toques += 1; }
+    v
+}
+
+/// Escribe en una puerta.
+pub fn sale(m: mut Wonder, k: U32, v: U32) {
+    let i: U64 = k & 255;
+    let x = v & 255;
+    m.toques += 1;
+    // El aparato no se cambia desde dentro.
+    if i == 160 or i == 180 { return (); }
+    if i == 182 { m.pide = m.pide & (255 - x); return (); }
+    if i == 72 { m.puerta[72] = x; if x & 128 != 0 { lleva(mut m); } return (); }
+    m.puerta[i] = x;
+    if i == 178 { m.pide = m.pide & x; }
+    if i == 164 or i == 165 { m.cuenta_h = dos(ref m, 164); }
+    if i == 166 or i == 167 { m.cuenta_v = dos(ref m, 166); }
+    if i == 142 { if x & 8 != 0 { m.azar = 0; } m.puerta[142] = x & 23; }
+    if i == 141 { m.resbala = (x & 31) + 1; }
+    if i == 82 and x & 128 != 0 {
+        m.dma_de = tres(ref m, 74);
+        m.dma_n = tres(ref m, 78);
+        m.falta_dma = 128;
+        m.turno = false;
+        if m.dma_n == 0 { m.puerta[82] = x & 127; }
+    }
+    if i == 149 { hiper(mut m, x); }
+    if i >= 192 and i < 196 { pon_bancos(mut m); }
+}
+
+/// Copia de una vez un trozo de memoria, con el procesador parado.
+fn lleva(m: mut Wonder) {
+    let mut de = tres(ref m, 64);
+    let mut a = dos(ref m, 68);
+    let mut n = dos(ref m, 70) & 65534;
+    let atras = m.puerta[72] & 64 != 0;
+    m.t += 5 + n;
+    while n > 0 {
+        for i in 0..2 { let v = lee(ref m, (de + i) & 1048575); m.ram[(a + i) & 65535] = v; }
+        de = if atras { (de + 1048574) & 1048575 } else { (de + 2) & 1048575 };
+        a = if atras { (a + 65534) & 65535 } else { (a + 2) & 65535 };
+        n -= 2;
+    }
+    pon_dos(mut m, 64, de);
+    m.puerta[66] = de >> 16;
+    pon_dos(mut m, 68, a);
+    pon_dos(mut m, 70, 0);
+    m.puerta[72] = m.puerta[72] & 127;
+}
+
+/// La salida de muestras de la de color: un byte, a un lado, al otro o a los dos.
+fn hiper(m: mut Wonder, v: U32) {
+    let baja = 8 - (m.puerta[106] & 3);
+    let como = m.puerta[106] & 12;
+    let s = v.to_f32();
+    let con_signo: F32 = if v > 127 { s - 256.0 } else { s };
+    let alto: F32 = (1 << baja).to_f32() / 32.0;
+    let x: F32 = if como == 0 { s * alto } else { if como == 4 { (s - 256.0) * alto } else { if como == 8 { con_signo * alto } else { con_signo * 8.0 } } };
+    let lados = m.puerta[107] & 96;
+    if lados == 0 {
+        if m.turno { m.hiper_d = x; } else { m.hiper_i = x; }
+        m.turno = not m.turno;
+    } else {
+        m.hiper_i = if lados & 64 != 0 { x } else { 0.0 };
+        m.hiper_d = if lados & 32 != 0 { x } else { 0.0 };
+    }
+}
+
+/// Lleva la muestra siguiente a la segunda voz o a la salida de muestras.
+fn muestra(m: mut Wonder) {
+    let manda = m.puerta[82];
+    let mut de = tres(ref m, 74);
+    let mut n = tres(ref m, 78);
+    let v = if manda & 4 != 0 { 0 } else { lee(ref m, de) };
+    if manda & 16 != 0 { hiper(mut m, v); } else { m.puerta[137] = v; }
+    if manda & 4 == 0 {
+        de = if manda & 64 != 0 { (de + 1048575) & 1048575 } else { (de + 1) & 1048575 };
+        if n > 0 { n -= 1; }
+        if n == 0 {
+            if manda & 8 != 0 { de = m.dma_de; n = m.dma_n; } else { m.puerta[82] = manda & 127; }
+        }
+        pon_dos(mut m, 74, de);
+        m.puerta[76] = de >> 16;
+        pon_dos(mut m, 78, n);
+        m.puerta[80] = n >> 16;
+    }
+}
+
+// ---- El tiempo ----
+
+fn avisa(m: mut Wonder, cual: U32) { if m.puerta[178] & cual != 0 { m.pide = m.pide | cual; } }
+
+/// Acaba una línea de la pantalla: los relojes, los avisos y lo que resbala la tercera voz.
+pub fn otra_linea(m: mut Wonder) {
+    m.proxima += linea();
+    m.va_linea = if m.va_linea + 1 >= lineas() { 0 } else { m.va_linea + 1 };
+    let con = m.puerta[162];
+    if con & 1 != 0 and m.cuenta_h > 0 {
+        m.cuenta_h -= 1;
+        if m.cuenta_h == 0 { avisa(mut m, 128); if con & 2 != 0 { m.cuenta_h = dos(ref m, 164); } }
+    }
+    if m.va_linea == m.puerta[3] { avisa(mut m, 16); }
+    if m.va_linea == 144 {
+        avisa(mut m, 64);
+        if con & 4 != 0 and m.cuenta_v > 0 {
+            m.cuenta_v -= 1;
+            if m.cuenta_v == 0 { avisa(mut m, 32); if con & 8 != 0 { m.cuenta_v = dos(ref m, 166); } }
+        }
+    }
+    if m.puerta[82] & 128 != 0 {
+        let cada: U64 = match m.puerta[82] & 3 { 0 => 768, 1 => 512, 2 => 256, _ => 128 };
+        let mut queda = linea();
+        while queda >= m.falta_dma and m.puerta[82] & 128 != 0 {
+            queda -= m.falta_dma;
+            m.falta_dma = cada;
+            muestra(mut m);
+        }
+        if m.falta_dma > queda { m.falta_dma -= queda; }
+    }
+    // Resbala cada 32 líneas, o cada varias veces 32.
+    if m.puerta[144] & 64 != 0 and (m.proxima >> 8) & 31 == 0 {
+        if m.resbala > 1 { m.resbala -= 1; } else {
+            m.resbala = (m.puerta[141] & 31) + 1;
+            let v: U32 = m.puerta[140];
+            let mas = if v > 127 { v + 1792 } else { v };
+            pon_dos(mut m, 132, (dos(ref m, 132) + mas) & 2047);
+        }
+    }
+}
+
+// ---- El sonido ----
+
+fn periodo(m: ref Wonder, k: U64) -> U32 requires k < 4 "hay cuatro voces" { 2048 - (dos(ref m, 128 + k * 2) & 2047) }
+
+/// Dónde está en la memoria la onda de una voz.
+fn onda(m: ref Wonder, k: U64) -> U64 { let b: U64 = m.puerta[143]; (b << 6) + k * 16 }
+
+/// Lo que se multiplica la segunda voz a cada lado cuando toca muestras.
+fn lado(m: ref Wonder, derecha: Bool) -> F32 {
+    let q = if derecha { m.puerta[148] & 3 } else { (m.puerta[148] >> 2) & 3 };
+    if q & 1 != 0 { 1.0 } else { if q != 0 { 0.5 } else { 0.0 } }
+}
+
+/// Lo que vale una voz, de 0 a 15, de media durante un instante.
+fn valor(m: mut Wonder, k: U64) -> F32 requires k < 4 "hay cuatro voces" {
+    let ruido = k == 3 and m.puerta[144] & 128 != 0;
+    let p = periodo(ref m, k).to_f64();
+    let base = onda(ref m, k);
+    // Tan aguda que no se oye: solo queda su media.
+    if not ruido and p < 4.0 { return 7.5; }
+    let mut suma = 0.0;
+    let mut quedan = m.pasos;
+    while quedan > 0.0 {
+        let t = if m.falta[k] < quedan { m.falta[k] } else { quedan };
+        let x: U32 = if ruido { (m.azar & 1) * 15 } else {
+            let i = m.va[k];
+            let b: U32 = m.ram[(base + (i >> 1)) & 65535];
+            if i & 1 == 0 { b & 15 } else { b >> 4 }
+        };
+        suma += x.to_f64() * t;
+        m.falta[k] -= t;
+        quedan -= t;
+        if m.falta[k] <= 0.0 {
+            m.falta[k] = p;
+            m.va[k] = (m.va[k] + 1) & 31;
+            if k == 3 and m.puerta[142] & 16 != 0 {
+                let otro: U32 = match m.puerta[142] & 7 { 0 => 14, 1 => 10, 2 => 13, 3 => 4, 4 => 8, 5 => 6, 6 => 9, _ => 11 };
+                let bit = 1 ^ ((m.azar >> 7) & 1) ^ ((m.azar >> otro) & 1);
+                m.azar = (m.azar << 1 | bit) & 32767;
+            }
+        }
+    }
+    (suma / m.pasos).to_f32()
+}
+
+/// Suma un instante de sonido a `sale`, en el sitio `i`.
+pub fn suena(m: mut Wonder, sale: mut List[F32], i: U64, alto: F32) requires sale.len() >= (i + 1) * 2 "dos números por instante" {
+    let manda = m.puerta[144];
+    let mut iz: F32 = 0.0;
+    let mut de: F32 = 0.0;
+    for k in 0..4 {
+        m.ve[k] = 0.0;
+        if (manda >> k) & 1 == 1 {
+            if k == 1 and manda & 32 != 0 {
+                let x: F32 = m.puerta[137].to_f32();
+                iz += x * lado(ref m, false);
+                de += x * lado(ref m, true);
+                m.ve[1] = (x - 128.0) / 128.0;
+            } else {
+                let x = valor(mut m, k);
+                let v = m.puerta[136 + k];
+                let a: F32 = (v >> 4).to_f32();
+                let b: F32 = (v & 15).to_f32();
+                iz += x * a;
+                de += x * b;
+                m.ve[k] = (x - 7.5) * (if a > b { a } else { b }) / 112.5;
+            }
+        }
+    }
+    if m.puerta[106] & 128 != 0 { iz += m.hiper_i; de += m.hiper_d; if manda & 2 == 0 { m.ve[1] = (m.hiper_i + m.hiper_d) / 2048.0; } }
+    m.media_i += (iz - m.media_i) * 0.001;
+    m.media_d += (de - m.media_d) * 0.001;
+    sale[i * 2] += (iz - m.media_i) * alto;
+    sale[i * 2 + 1] += (de - m.media_d) * alto;
+}
+
+fn fuerza(m: ref Wonder, k: U64) -> U32 requires k < 4 "hay cuatro voces" {
+    if (m.puerta[144] >> k) & 1 == 0 { return 0; }
+    let v = m.puerta[136 + k];
+    if v >> 4 > v & 15 { v >> 4 } else { v & 15 }
+}
+
+/// Lo que está tocando una voz.
+pub fn escucha(m: ref Wonder, k: U64) -> Oida requires k < 4 "hay cuatro voces" {
+    let vol = fuerza(ref m, k) * 4;
+    let manda = m.puerta[144];
+    if k == 1 and manda & 34 == 34 { return if m.puerta[148] == 0 { oida.nada() } else { oida.ruido(48, 6, 0) }; }
+    if vol == 0 { return oida.nada(); }
+    if k == 3 and manda & 128 != 0 { return oida.ruido(vol, 5, 0); }
+    let p = periodo(ref m, k);
+    if p < 4 { return oida.nada(); }
+    let mut timbre: U32 = 256;
+    let base = onda(ref m, k);
+    for i in 0..16 { timbre = oida.junta(timbre, m.ram[(base + i) & 65535]); }
+    Oida { hz: reloj() / 32.0 / p.to_f64(), vol: vol, timbre: timbre, golpe: 0 }
+}
+
+/// Un número que cambia cuando cambia lo que toca la voz; si es `gruesa`, solo con la nota.
+pub fn huella(m: ref Wonder, k: U64, gruesa: Bool) -> U64 requires k < 4 "hay cuatro voces" {
+    let manda = m.puerta[144];
+    if k == 1 and manda & 34 == 34 { return if m.puerta[148] == 0 { 0 } else { 1 }; }
+    let vol: U64 = fuerza(ref m, k);
+    if vol == 0 { return 0; }
+    let nota: U64 = periodo(ref m, k) + (if k == 3 and manda & 128 != 0 { 32768 } else { 0 });
+    if gruesa { nota } else { nota | vol << 20 }
+}

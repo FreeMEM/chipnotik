@@ -4,6 +4,7 @@ use comun.llano
 use musica.cancion
 use musica.fichero
 use musica.hes
+use musica.wsr
 use musica.kss
 use musica.vueltas.{Dura}
 use bibliotecas.sqlite
@@ -40,7 +41,7 @@ fn entero(d: ref Dato) -> I64 {
 }
 
 /// Súbelo al añadir un formato o arreglar un lector.
-fn sabe() -> I64 { 3 }
+fn sabe() -> I64 { 4 }
 
 /// Abre la base de datos de la carpeta, y la crea si no está.
 pub fn abrir(leer: ref Key[FsRead], escribir: ref Key[FsWrite]) -> Result[Db, Fallo] effects { extern, alloc, fs.read, fs.write } {
@@ -54,7 +55,7 @@ pub fn abrir(leer: ref Key[FsRead], escribir: ref Key[FsWrite]) -> Result[Db, Fa
     sqlite.ejecutar(ref db, ref "create table if not exists en_lista (lista text not null, ruta text not null, orden integer not null, primary key (lista, ruta))", ref nada)?;
     // Lo fuerte que suena cada canción, en cien millonésimas de energía: medirlo cuesta, y solo se hace una vez.
     sqlite.ejecutar(ref db, ref "create table if not exists fuerza (ruta text not null, cual integer not null, energia integer not null, primary key (ruta, cual))", ref nada)?;
-    // Los números de las canciones de un KSS o un HES: hay que escucharlo entero para saberlos.
+    // Los números de las canciones de un KSS, un HES o un WSR: hay que escucharlo entero para saberlos.
     sqlite.ejecutar(ref db, ref "create table if not exists duran (ruta text not null, cual integer not null, ms integer not null, baja integer not null, primary key (ruta, cual))", ref nada)?;
     sqlite.ejecutar(ref db, ref "create table if not exists numeros (ruta text primary key, lista text not null)", ref nada)?;
     // Las que se han bajado de la web, con el número que tienen en ella.
@@ -131,10 +132,10 @@ fn prueba(leer: ref Key[FsRead], db: ref Db, ruta: ref Text) -> Result[Bool, Fal
     match fichero.lee(ref leer, ref ruta) {
         Err(_) => Ok(false),
         Ok(d) => {
-            // Para saber cuáles de los números de un KSS o un HES son canciones hay que escucharlos todos, un segundo con todos los
+            // Para saber cuáles de los números de un KSS, un HES o un WSR son canciones hay que escucharlos todos, un segundo con todos los
             // procesadores: se deja para cuando se toque, y mientras vale el primero.
-            let sin_contar = kss.es(ref d) or hes.es(ref d);
-            let numeros: List[U64] = if hes.es(ref d) { [hes.primera(ref d)] } else { if sin_contar { [0] } else { [] } };
+            let sin_contar = kss.es(ref d) or hes.es(ref d) or wsr.es(ref d);
+            let numeros: List[U64] = if hes.es(ref d) { [hes.primera(ref d)] } else { if wsr.es(ref d) { [wsr.primera(ref d)] } else { if sin_contar { [0] } else { [] } } };
             // 999 pide la canción que el fichero ponga primera.
             match cancion.abre_con(ref d, 999, 48000, ref numeros) {
                 None => Ok(false),

@@ -1,0 +1,62 @@
+module pruebas.rompe_wsr level 1
+
+use maquinas.wonder
+use musica.wsr
+
+// Estropea los WSR de "lista" de muchas formas, y además hace programas al azar, y los toca un rato: ninguno debe parar el programa.
+fn otro(z: U64) -> U64 { (z *% 6364136223846793005) +% 1442695040888963407 }
+
+fn toca(d: ref List[U8], cual: U64) -> U64 effects { alloc } {
+    if not wsr.es(ref d) { return 0; }
+    let mut m = wsr.monta(ref d, cual, 48000);
+    let mut sale: List[F32] = [];
+    for _i in 0..1600 { sale.push(0.0); }
+    for _i in 0..150 { let _h = wsr.sigue(mut m); }
+    for _t in 0..60 { wsr.rellena(mut m, mut sale, 800); let _h = wsr.sigue(mut m); for k in 0..4 { let _o = wonder.escucha(ref m.m, k); } }
+    1
+}
+
+fn main(c: Key[Console], leer: Key[FsRead]) -> Result[(), Text] effects { par, console.print, alloc, fs.read } {
+    let lista = match leer.read_bytes("lista") { Ok(t) => t.utf8().unwrap_or(""), Err(e) => { return Err(e.to_text()); }, };
+    let mut van: U64 = 0;
+    for ruta in lista.split("\n") {
+        if ruta == "" { continue; }
+        let d = match leer.read_bytes(ruta.copy()) { Ok(b) => b, Err(_) => { continue; }, };
+        let mut bien: List[U64] = [];
+        for _i in 0..48 { bien.push(0); }
+        par for i in 0..48 with mut bien {
+            let mut x = d.copy();
+            let cual: U64 = i;
+            let mut z: U64 = (cual + 7) *% 88172645463325252;
+            let cuantos: U64 = 1 << (i % 12);
+            let fin = x.len();
+            for _k in 0..cuantos {
+                z = otro(z);
+                // Casi todo lo que importa está al final; y también se tocan la marca y la ficha.
+                let donde = fin - 1 - (z >> 33) % (if i % 3 == 0 { 4096 } else { 65536 });
+                z = otro(z);
+                x[donde] = (z >> 40) & 255;
+            }
+            bien[i] = toca(ref x, i);
+        }
+        for b in bien { van += b; }
+    }
+    let mut azar: List[U64] = [];
+    for _i in 0..512 { azar.push(0); }
+    par for i in 0..512 with mut azar {
+        let cual: U64 = i;
+        let mut z: U64 = (cual + 1) *% 88172645463325252;
+        let mut x: List[U8] = [];
+        for _k in 0..65536 { z = otro(z); x.push((z >> 40) & 255); }
+        let marca: List[U8] = [87, 83, 82, 70];
+        for k in 0..4 { x[65504 + k] = marca[k]; }
+        // Un salto a un sitio al azar.
+        x[65520] = 234;
+        x[65523] = 0;
+        x[65524] = 240;
+        azar[i] = toca(ref x, i & 255);
+    }
+    for b in azar { van += b; }
+    c.print(van.to_text() + " tocados sin pararse");
+    Ok(())
+}
