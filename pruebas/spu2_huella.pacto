@@ -1,0 +1,58 @@
+module pruebas.spu2_huella level 1
+
+use maquinas.spu2
+
+// Le da al sonido de la PlayStation 2 memoria y órdenes al azar, con los sitios del eco donde caigan, y saca una huella de lo que suena y de lo
+// que queda escrito. Sirve para cambiar el chip por dentro sin que cambie lo que se oye: tiene que seguir dando BIEN. Si se cambia el sonido a
+// propósito, se pone aquí la huella nueva.
+fn azar(x: mut U64) -> U64 { x = (x * 1103515245 + 12345) & 2147483647; x >> 8 }
+fn junta(h: mut U64, x: I64) { h = (h ^ (x & 4294967295)) *% 1099511628211; }
+
+fn main(c: Key[Console]) -> Result[(), Text] effects { console.print, alloc } {
+    let mut z: U64 = 7;
+    let mut h: U64 = 1469598103934665603;
+    let mut vistos: U64 = 0;
+    let mut suenan: U64 = 0;
+    let mut a = spu2.nueva();
+    for i in 0..1048576 { a.ram[i] = azar(mut z) & 65535; }
+    for vez in 0..60 {
+        let n: U32 = (vez & 1) * 1024;
+        // Un trozo de eco: casi siempre corto; a veces con el final por delante del principio, o sitios más largos que él.
+        let de = azar(mut z) & 15;
+        spu2.pon(mut a, n + 736, de & 65535);
+        spu2.pon(mut a, n + 738, azar(mut z) & 65535);
+        spu2.pon(mut a, n + 828, (if azar(mut z) % 8 == 0 { azar(mut z) } else { de + azar(mut z) % 2 }) & 15);
+        for j in 0..44 {
+            let r: U32 = 740 + j * 2;
+            spu2.pon(mut a, n + r, if j % 2 == 0 { azar(mut z) % (if vez % 3 == 0 { 16 } else { 2 }) } else { azar(mut z) & 65535 });
+        }
+        for j in 0..20 { let r: U32 = 1888 + (vez & 1) * 40 + j * 2; spu2.pon(mut a, r, azar(mut z) & 65535); }
+        // Los mandos llevan el eco puesto menos una de cada ocho veces.
+        spu2.pon(mut a, n + 410, azar(mut z) & 65535 | (if vez % 8 == 7 { 0 } else { 128 }));
+        spu2.pon(mut a, n + 408, azar(mut z) & 65535 | 3072);
+        for _o in 0..90 {
+            // Las voces: su tono, su envolvente, su trozo de memoria y sus marcas.
+            let q = azar(mut z) % 8;
+            let b: U32 = if q < 4 { azar(mut z) % 384 } else { if q < 7 { 448 + azar(mut z) % 288 } else { 384 + azar(mut z) % 24 } };
+            spu2.pon(mut a, n + (b & 1022), azar(mut z) & 65535);
+        }
+        spu2.pon(mut a, n + 416, azar(mut z) & 65535);
+        spu2.pon(mut a, n + 418, azar(mut z) & 255);
+        a.sordo = vez % 11 == 10;
+        for i in 0..1500 {
+            // A mitad, el eco cambia de sitio sin empezar de nuevo.
+            if i == 700 { spu2.pon(mut a, n + 828, azar(mut z) & 15); }
+            if i % 97 == 0 { spu2.pon(mut a, n + 420, azar(mut z) & azar(mut z) & 65535); }
+            spu2.corre(mut a);
+            if a.izq != 0 { suenan += 1; }
+            junta(mut h, a.izq);
+            junta(mut h, a.der);
+        }
+        vistos += 1500;
+        for k in 0..2 { for q in 0..2 { junta(mut h, a.n[k].da[q]); } junta(mut h, a.n[k].acabadas); junta(mut h, a.avisa); }
+    }
+    for i in 0..1048576 { junta(mut h, a.ram[i]); }
+    let da = h.to_text();
+    c.print((if da == "7390835868008092297" { "BIEN" } else { "MAL: " + da }) + ", " + vistos.to_text() + " instantes, " + suenan.to_text() + " con sonido");
+    Ok(())
+}
