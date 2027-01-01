@@ -8,6 +8,8 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
+#include <strings.h>
+#include <time.h>
 #include <unistd.h>
 #include <sys/stat.h>
 
@@ -17,9 +19,23 @@ typedef struct {
     CURL *c;
     char *d;
     size_t n, cabe, tope;
-    int estado; // -1 libre, 0 en marcha, 1 llegó, 2 no está, 3 falló, 4 la llave no vale
+    int estado; // -1 libre, 0 en marcha, 1 llegó, 2 no está, 3 falló, 4 la llave no vale, 5 dice que no, 6 ese sitio descansa
     struct curl_slist *cab;
+    char sitio[140]; // de quién es, con su puerto; vacío si es la web de Chipnotik
 } Peticion;
+
+// Los sitios de otros que han contestado que se les pide demasiado (429 o 503). Hasta que pase un rato no se les pide nada: se
+// contesta aquí, sin llamarlos. La pausa es lo que digan ellos, y como poco cinco minutos, el doble cada vez seguida hasta dos
+// horas. Se le suma algo al azar para que no vuelvan todos los Chipnotik a la vez. Se olvida al cerrar el programa.
+#ifndef PAUSA
+#define PAUSA 300
+#endif
+#define SITIOS 4
+typedef struct {
+    char sitio[140];
+    int64_t hasta;
+    int veces;
+} Descanso;
 
 // La llave de la cuenta, si este programa está conectado a una, y el secreto con el que se pide mientras tanto. Solo se mandan a
 // la web de Chipnotik, en la cabecera y sin seguir a ningún otro sitio.
@@ -28,6 +44,7 @@ typedef struct PactoRed {
     CURLM *m;
     Peticion p[A_LA_VEZ];
     char llave[LARGO_LLAVE + 1], secreto[LARGO_LLAVE + 1];
+    Descanso d[SITIOS];
 } PactoRed;
 
 // La web de Chipnotik, o una de pruebas en este mismo ordenador: tras los dos puntos, solo el número del puerto. Otra cosa se ignora.
@@ -84,11 +101,85 @@ static size_t llega(char *d, size_t uno, size_t n, void *quien) {
     return n;
 }
 
+// Segundos que no van para atrás, y que también cuentan con el ordenador dormido.
+static int64_t segundos(void) {
+    struct timespec t;
+    return clock_gettime(CLOCK_BOOTTIME, &t) ? 0 : (int64_t)t.tv_sec;
+}
+
+// El sitio de una dirección, "modland.com:443". Da falso si no se entiende o no cabe.
+static bool sitio_de(const char *url, char *a, size_t cabe) {
+    char *h = NULL, *p = NULL;
+    int n = -1;
+    CURLU *u = curl_url();
+    if (u && !curl_url_set(u, CURLUPART_URL, url, 0) && !curl_url_get(u, CURLUPART_HOST, &h, 0) && !curl_url_get(u, CURLUPART_PORT, &p, CURLU_DEFAULT_PORT)) n = snprintf(a, cabe, "%s:%s", h, p);
+    curl_free(h);
+    curl_free(p);
+    curl_url_cleanup(u);
+    if (n > 0 && (size_t)n < cabe) return true;
+    *a = 0;
+    return false;
+}
+
+static Descanso *descanso_de(PactoRed *r, const char *sitio) {
+    for (int i = 0; *sitio && i < SITIOS; i++) if (!strcasecmp(r->d[i].sitio, sitio)) return &r->d[i];
+    return NULL;
+}
+
+// Lo que ha pedido esperar: segundos, o una fecha. Como mucho, un día.
+static int64_t lo_que_pide(CURL *c) {
+    struct curl_header *h;
+    if (curl_easy_header(c, "Retry-After", 0, CURLH_HEADER, -1, &h)) return 0;
+    char *fin;
+    long long s = strtoll(h->value, &fin, 10);
+    if (fin == h->value) {
+        time_t t = curl_getdate(h->value, NULL);
+        s = t == (time_t)-1 ? 0 : (long long)t - (long long)time(NULL);
+    }
+    return s < 0 ? 0 : s > 86400 ? 86400 : s;
+}
+
+static void a_descansar(PactoRed *r, const char *sitio, int64_t pide) {
+    Descanso *d = descanso_de(r, sitio);
+    if (!d) {
+        // Si no caben más, se olvida el que antes acaba.
+        d = &r->d[0];
+        for (int i = 1; i < SITIOS; i++) if (r->d[i].hasta < d->hasta) d = &r->d[i];
+        memset(d, 0, sizeof *d);
+        snprintf(d->sitio, sizeof d->sitio, "%s", sitio);
+    }
+    int64_t ahora = segundos(), pausa = 0;
+    // Si ya descansa es que esta iba de camino: no cuenta como otra vez.
+    if (d->hasta <= ahora) {
+        pausa = PAUSA;
+        for (int i = 0; i < d->veces && pausa < PAUSA * 24; i++) pausa *= 2;
+        if (pausa > PAUSA * 24) pausa = PAUSA * 24;
+        d->veces++;
+    }
+    if (pide > pausa) pausa = pide;
+    struct timespec t = {0};
+    clock_gettime(CLOCK_REALTIME, &t);
+    int64_t hasta = ahora + pausa + (t.tv_nsec / 1000) % (PAUSA / 2 + 1);
+    if (pausa && hasta > d->hasta) d->hasta = hasta;
+}
+
+// Cuántos segundos le quedan de descanso al sitio de esta dirección; 0, ninguno.
+int64_t pacto_red_descansa(PactoRed *r, const uint8_t *url) {
+    char s[140];
+    sitio_de((const char *)url, s, sizeof s);
+    const Descanso *d = descanso_de(r, s);
+    int64_t n = d ? d->hasta - segundos() : 0;
+    return n > 0 ? n : 0;
+}
+
 static int32_t empieza(PactoRed *r, const char *url, int64_t tope, const char *con, const char *cuerpo) {
     int i = 0;
     while (i < A_LA_VEZ && r->p[i].estado != -1) i++;
     if (i == A_LA_VEZ) return -1;
     Peticion *p = &r->p[i];
+    char mia[140];
+    if (sitio_de(url, p->sitio, sizeof p->sitio) && sitio_de(casa(), mia, sizeof mia) && !strcasecmp(p->sitio, mia)) *p->sitio = 0;
+    if (*p->sitio && pacto_red_descansa(r, (const uint8_t *)url)) { p->estado = 6; return i; }
     if (!(p->c = curl_easy_init())) return -1;
     p->tope = (size_t)tope;
     p->estado = 0;
@@ -98,7 +189,8 @@ static int32_t empieza(PactoRed *r, const char *url, int64_t tope, const char *c
     curl_easy_setopt(p->c, CURLOPT_REDIR_PROTOCOLS_STR, por);
     curl_easy_setopt(p->c, CURLOPT_FOLLOWLOCATION, 1L);
     curl_easy_setopt(p->c, CURLOPT_MAXREDIRS, 3L);
-    curl_easy_setopt(p->c, CURLOPT_USERAGENT, "Chipnotik");
+    // A los demás se les dice dónde preguntar por este programa. La web de Chipnotik toma por robot a quien lleva una dirección ahí.
+    curl_easy_setopt(p->c, CURLOPT_USERAGENT, *p->sitio ? "Chipnotik (Linux; +https://chipnotik.freemem.space)" : "Chipnotik");
     curl_easy_setopt(p->c, CURLOPT_ACCEPT_ENCODING, "");
     curl_easy_setopt(p->c, CURLOPT_CONNECTTIMEOUT, 15L);
     // Si en 25 segundos no llega nada, se deja.
@@ -211,7 +303,8 @@ bool pacto_red_pon_secreto(PactoRed *r, const uint8_t *secreto) {
     return true;
 }
 
-// Cómo va una: 0 en marcha, 1 ha llegado, 2 allí no está, 3 no se ha podido, 4 la llave ya no vale.
+// Cómo va una: 0 en marcha, 1 ha llegado, 2 allí no está, 3 no se ha podido, 4 la llave ya no vale, 5 dice que no, 6 ese sitio
+// descansa. Que le pidan demasiado deprisa a la web de Chipnotik (429) no es un no: vale con volver luego.
 int32_t pacto_red_mira(PactoRed *r, int32_t i) {
     if (i < 0 || i >= A_LA_VEZ || r->p[i].estado < 0) return 3;
     int quedan;
@@ -222,7 +315,11 @@ int32_t pacto_red_mira(PactoRed *r, int32_t i) {
         long http = 0;
         curl_easy_getinfo(m->easy_handle, CURLINFO_PRIVATE, (char **)&p);
         curl_easy_getinfo(m->easy_handle, CURLINFO_RESPONSE_CODE, &http);
-        p->estado = m->data.result != CURLE_OK ? 3 : http == 200 ? 1 : http == 404 ? 2 : http == 401 ? 4 : 3;
+        p->estado = m->data.result != CURLE_OK ? 3 : http == 200 ? 1 : http == 404 ? 2 : http == 401 ? 4 : http >= 400 && http < 500 && http != 429 ? 5 : 3;
+        if (!*p->sitio) continue;
+        Descanso *d = descanso_de(r, p->sitio);
+        if (http == 429 || http == 503) { a_descansar(r, p->sitio, lo_que_pide(m->easy_handle)); p->estado = 6; }
+        else if (d && http >= 200 && http < 500 && d->hasta <= segundos()) d->veces = 0;
     }
     return r->p[i].estado;
 }
