@@ -15,6 +15,7 @@ extern "C" lib "libcurl" {
     fn pacto_red_olvida_llave(r: ref RedC) effects { fs.write };
     fn pacto_red_pon_secreto(r: ref RedC, secreto: ref Text) -> Bool;
     fn pacto_red_mira(r: ref RedC, i: I32) -> I32 effects { alloc };
+    fn pacto_red_descansa(r: ref RedC, url: ref Text) -> I64 effects { alloc };
     fn pacto_red_largo(r: ref RedC, i: I32) -> I64;
     fn pacto_red_copia(r: ref RedC, i: I32, de: I64, a: mut Array[U8, 4096]) -> I32;
     fn pacto_red_suelta(r: ref RedC, i: I32);
@@ -32,6 +33,10 @@ pub enum Va {
     Falla,
     /// La cuenta ya no reconoce a este programa: la han desconectado desde la web.
     NoVale,
+    /// Lo ha entendido y dice que no: pedirlo otra vez daría lo mismo.
+    Niega,
+    /// Ese sitio, que no es la web de Chipnotik, ha dicho que se le pide demasiado: `descansa` dice cuánto falta para volver.
+    Espera,
 }
 
 /// Con qué se presenta el programa al pedir algo de la cuenta.
@@ -115,7 +120,14 @@ pub fn mira(r: ref Red, cual: I32) -> Va effects { extern, alloc } {
     if e == 1 { return Va.Llego(d); }
     if e == 2 { return Va.NoEsta; }
     if e == 4 { return Va.NoVale; }
+    if e == 5 { return Va.Niega; }
+    if e == 6 { return Va.Espera; }
     Va.Falla
+}
+
+/// Cuántos segundos faltan para poder pedirle algo otra vez al sitio de esta dirección; 0, ya se puede.
+pub fn descansa(r: ref Red, url: ref Text) -> I64 effects { extern, alloc } {
+    match url.con_cero() { None => 0, Some(z) => unsafe "z acaba en cero, y solo se mira" { pacto_red_descansa(ref r.r, ref z) } }
 }
 
 /// Deja de bajar una.

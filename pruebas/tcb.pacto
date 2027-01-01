@@ -1,0 +1,72 @@
+module pruebas.tcb level 1
+
+use musica.motor_xm
+use musica.tcb
+
+// TCB Tracker: una nota con el efecto C ("seguir") continúa el sonido donde B lo paró; sin él, lo empieza de nuevo. Y del final,
+// si son patrones vacíos, queda uno. La canción se hace aquí: un sonido flojo al principio y fuerte después, que dice por dónde va.
+
+fn pon(d: mut List[U8], t: ref Text) effects { alloc } { for b in t.bytes() { d.push(b); } }
+fn ceros(d: mut List[U8], n: U64) effects { alloc } { for _i in 0..n { d.push(0); } }
+fn cuatro(d: mut List[U8], v: U64) effects { alloc } { for i in 0..4 { let b: U8 = (v >> (24 - i * 8)) & 255; d.push(b); } }
+
+/// Una canción con la nota de la fila 5 con ese efecto.
+fn cancion(efecto: U8) -> List[U8] effects { alloc } {
+    let mut d: List[U8] = [];
+    pon(mut d, ref "AN COOL.");
+    cuatro(mut d, 2);
+    d.push(10);
+    d.push(0);
+    // El orden: el primer patrón y cinco veces el vacío.
+    for i in 0..128 { d.push(if i > 0 and i < 6 { 1 } else { 0 }); }
+    d.push(6);
+    d.push(0);
+    // Sin notas de Amiga, los 16 nombres y los 16 valores especiales.
+    ceros(mut d, 2 + 128 + 32);
+    let celdas = d.len();
+    ceros(mut d, 1024);
+    d[celdas] = 32;
+    d[celdas + 3 * 8 + 1] = 11;
+    d[celdas + 5 * 8] = 32;
+    d[celdas + 5 * 8 + 1] = efecto;
+    // El sonido: 3000 valores flojos y 9000 fuertes.
+    cuatro(mut d, 0);
+    d.push(127);
+    ceros(mut d, 63);
+    cuatro(mut d, 196);
+    cuatro(mut d, 12000);
+    ceros(mut d, 120);
+    while d.len() < celdas + 1024 + 196 { d.push(0); }
+    for i in 0..12000 { d.push(if i < 3000 { 144 } else { 224 }); }
+    d
+}
+
+/// Lo fuerte que suena en la fila 5, con los patrones que quedan en la canción.
+fn mide(efecto: U8, patrones: mut U64) -> F64 effects { alloc } {
+    let d = cancion(efecto);
+    match tcb.leer(ref d) {
+        None => 0.0,
+        Some(m) => {
+            patrones = m.ordenes.len();
+            let mut e = motor_xm.nuevo(ref m, 48000);
+            let mut sale: List[F32] = [];
+            for _i in 0..5760 * 12 { sale.push(0.0); }
+            // Cada fila son 5760 muestras.
+            motor_xm.rellena(ref m, mut e, mut sale, 5760 * 6);
+            let mut suma = 0.0;
+            for i in 5760 * 2 * 5 + 4000..5760 * 2 * 5 + 8000 { let x = sale[i].to_f64(); suma += if x < 0.0 { -x } else { x }; }
+            suma / 4000.0
+        },
+    }
+}
+
+fn main(c: Key[Console]) -> Result[(), Text] effects { console.print, alloc } {
+    let mut patrones: U64 = 0;
+    let nueva = mide(0, mut patrones);
+    let sigue = mide(12, mut patrones);
+    c.print("de nuevo " + nueva.to_text() + ", siguiendo " + sigue.to_text() + ", patrones " + patrones.to_text());
+    if nueva <= 0.0 or sigue < nueva * 3.0 { return Err("la nota con C no sigue donde se paró"); }
+    if patrones != 2 { return Err("el final vacío no se ha recortado"); }
+    c.print("todo bien");
+    Ok(())
+}

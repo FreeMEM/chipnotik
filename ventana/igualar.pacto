@@ -1,0 +1,232 @@
+module ventana.igualar level 1
+
+use bibliotecas.red
+use bibliotecas.red.{Con, Va}
+use bibliotecas.sqlite.{Db}
+use musica.coleccion.{Ficha}
+use musica.listas
+use musica.listas.{Lista, Cambio}
+use ventana.enlinea
+use ventana.enlinea.{Web}
+
+// Tiene iguales las listas de este ordenador y las de la cuenta de la web. Primero manda lo que se haya cambiado aquí, de una cosa en
+// una y en orden, y después trae lo de allí. Si la red falla, lo que quede por mandar espera en la base de datos: las listas de aquí
+// valen igual, y nada se pierde al cerrar. No pinta nada.
+
+/// Por dónde va. Hay que llamar a `sigue` a menudo.
+pub type Igual {
+    /// La petición que hay en marcha, o -1, y para qué es: 1, mandar un cambio; 2, mirar qué listas hay; 3, traer una.
+    pide: I32,
+    que: U32,
+    cambio: List[Cambio],
+    /// Puede haber cambios por mandar; hay que mirar las listas; y los números de las que hay que traer.
+    manda: Bool,
+    mira: Bool,
+    traer: List[I64],
+    /// Lo que va llegando de la primera de ellas.
+    viene: List[Ficha],
+    pagina: U64,
+    /// Cuántas dice la web que lleva cada una, por su número aquí.
+    alli: List[Lista],
+    /// Cuándo se miraron, y hasta cuándo no hay que volver a llamar si la red ha fallado.
+    cuando: U64,
+    miradas: Bool,
+    espera: U64,
+    /// La última vez no se pudo hablar con la web.
+    sin_red: Bool,
+}
+
+/// Lo que ha pasado desde la última vez.
+pub enum Paso {
+    Nada,
+    /// Las listas de aquí han cambiado.
+    Cambian,
+    Dice(que: Text),
+    /// La han desconectado desde la web.
+    Fuera,
+}
+
+/// Al abrir el programa: si hay cuenta, lo primero es mandar lo que quedara y mirar las listas.
+pub fn nuevo() -> Igual { Igual { pide: -1, que: 0, cambio: [], manda: true, mira: true, traer: [], viene: [], pagina: 0, alli: [], cuando: 0, miradas: false, espera: 0, sin_red: false } }
+
+/// Se ha cambiado algo aquí.
+pub fn cambiado(i: mut Igual) { i.manda = true; }
+
+/// Se está viendo la biblioteca: si hace un rato que no se miran las listas, se miran.
+pub fn repasa(i: mut Igual, ahora: U64) { if not i.miradas or ahora - i.cuando > 60000 { i.mira = true; } }
+
+/// Se acaba de conectar, o hay que empezar de nuevo.
+pub fn empieza(i: mut Igual, w: ref Web) effects { extern } {
+    if i.pide >= 0 and w.red.len() > 0 { red.deja(ref w.red[0], i.pide); }
+    i.pide = -1;
+    i.cambio = [];
+    i.manda = true;
+    i.mira = true;
+    i.traer = [];
+    i.viene = [];
+    i.pagina = 0;
+    i.miradas = false;
+    i.espera = 0;
+    i.sin_red = false;
+}
+
+/// ¿Está hablando con la web, o a punto?
+pub fn ocupado(i: ref Igual, w: ref Web, ahora: U64) -> Bool {
+    i.pide >= 0 or (enlinea.conectada(ref w) and ahora >= i.espera and (i.manda or i.mira or i.traer.len() > 0))
+}
+
+/// La red ha fallado: se queda todo como está, y se prueba dentro de medio minuto.
+fn sin_red(i: mut Igual, ahora: U64) -> Paso {
+    let ya = i.sin_red;
+    i.sin_red = true;
+    i.espera = ahora + 30000;
+    i.cambio = [];
+    i.viene = [];
+    i.pagina = 0;
+    if ya { Paso.Nada } else { Paso.Cambian }
+}
+
+/// La petición con la que se manda un cambio, y lo que lleva dentro. "" si ya no tiene sentido.
+type Envio { ruta: Text, cuerpo: Text }
+
+fn envio(db: ref Db, c: ref Cambio) -> Envio effects { extern, alloc, fs.read, fs.write } {
+    let nada = Envio { ruta: "", cuerpo: "" };
+    if c.que == "borra" { if not enlinea.es_lista(ref c.id) { return nada; } return Envio { ruta: "/api/escritorio/lista/" + c.id + "/borra", cuerpo: "" }; }
+    let suya = (c.que == "pon" or c.que == "quita") and enlinea.es_id(ref c.id);
+    if c.lista == 0 { if not suya { return nada; } return Envio { ruta: "/api/escritorio/favorita/" + c.id + "?pon=" + (if c.que == "pon" { "1" } else { "0" }), cuerpo: "" }; }
+    let l = listas.las(listas.una(ref db, c.lista));
+    if l.len() == 0 { return nada; }
+    let titulo = "titulo=" + red.escapa(ref l[0].nombre, false);
+    if c.que == "nueva" { return Envio { ruta: "/api/escritorio/lista", cuerpo: titulo + "&unica=1" }; }
+    if not enlinea.es_lista(ref l[0].codigo) { return nada; }
+    let su = "/api/escritorio/lista/" + l[0].codigo + "/" + c.que;
+    if suya { return Envio { ruta: su + "/" + c.id, cuerpo: "" }; }
+    if c.que == "nombre" { return Envio { ruta: su, cuerpo: titulo }; }
+    if c.que == "orden" { return Envio { ruta: su, cuerpo: "orden=" + listas.texto(listas.en_orden(ref db, c.lista)) }; }
+    nada
+}
+
+/// Pide lo que toque ahora.
+fn pide(i: mut Igual, w: ref Web, db: ref Db) effects { extern, alloc, fs.read, fs.write } {
+    if i.manda {
+        let c = listas.cambios(listas.por_mandar(ref db));
+        if c.len() == 0 { i.manda = false; } else {
+            let e = envio(ref db, ref c[0]);
+            if e.ruta == "" { let _h = listas.hecho(ref db, ref c[0]); return (); }
+            i.pide = red.pide_mia(ref w.red[0], ref e.ruta, Con.Llave, Some(e.cuerpo.copy()), 1024);
+            i.que = 1;
+            i.cambio = c;
+            return ();
+        }
+    }
+    if i.mira {
+        i.pide = red.pide_mia(ref w.red[0], ref "/api/escritorio/yo", Con.Llave, None, 65536);
+        i.que = 2;
+        return ();
+    }
+    if i.traer.len() > 0 {
+        let codigo = listas.texto(listas.codigo(ref db, i.traer[0]));
+        if i.traer[0] > 0 and not enlinea.es_lista(ref codigo) { otra(mut i); return (); }
+        let d = "/api/escritorio/mias?lista=" + codigo + "&p=" + (i.pagina + 1).to_text();
+        i.pide = red.pide_mia(ref w.red[0], ref d, Con.Llave, None, 1048576);
+        i.que = 3;
+    }
+}
+
+/// Acaba con la primera de las que hay que traer.
+fn otra(i: mut Igual) effects { alloc } {
+    let mut quedan: List[I64] = [];
+    for k in 1..i.traer.len() { quedan.push(i.traer[k]); }
+    i.traer = quedan;
+    i.viene = [];
+    i.pagina = 0;
+}
+
+/// Las listas que hay en la cuenta: en la primera línea, de quién es; después, código, título y cuántas lleva cada una.
+fn tengo_listas(i: mut Igual, w: mut Web, db: ref Db, d: List[U8], ahora: U64) -> Paso effects { extern, alloc, fs.read, fs.write } {
+    let mut suyas: List[Lista] = [];
+    let mut nombre = "";
+    let t = d.utf8().unwrap_or("");
+    for x in t.lines() {
+        if nombre == "" { let p = enlinea.trozos(ref x, 1); nombre = p[0].trim().copy(); } else {
+            let p = enlinea.trozos(ref x, 3);
+            let mut repetida = false;
+            for s in suyas { if s.codigo == p[0] { repetida = true; } }
+            if enlinea.es_lista(ref p[0]) and p[1] != "" and not repetida and suyas.len() < 400 { suyas.push(Lista { n: 0, codigo: p[0].copy(), nombre: p[1].copy(), cuantas: enlinea.cuenta(ref p[2]), en_web: 0 }); }
+        }
+    }
+    i.mira = false;
+    i.miradas = true;
+    i.cuando = ahora;
+    if nombre == "" { return Paso.Dice("La web ha contestado algo que no entiendo"); }
+    enlinea.se_llama(mut w, ref nombre);
+    if listas.texto(listas.cuenta(ref db)) != nombre { let _c = listas.conecta(ref db, ref nombre); i.manda = true; }
+    // Con algo por mandar, lo de allí está a medias: primero va eso, y luego se mira otra vez.
+    if listas.numero(listas.faltan(ref db)) > 0 { i.manda = true; i.mira = true; return Paso.Cambian; }
+    i.traer = listas.numeros(listas.pon_las_de_la_web(ref db, ref suyas));
+    i.viene = [];
+    i.pagina = 0;
+    i.alli = suyas;
+    Paso.Cambian
+}
+
+fn tengo_piezas(i: mut Igual, db: ref Db, d: List[U8]) -> Paso effects { extern, alloc, fs.read, fs.write } {
+    if i.traer.len() == 0 { return Paso.Nada; }
+    let h = enlinea.lee_lista(d);
+    for f in h.fichas { if i.viene.len() < 5000 { i.viene.push(f.copy()); } }
+    i.pagina += 1;
+    if h.fichas.len() > 0 and i.viene.len() < h.total and i.viene.len() < 5000 and i.pagina < 200 { return Paso.Nada; }
+    let n = i.traer[0];
+    let codigo = listas.texto(listas.codigo(ref db, n));
+    let mut cuantas: I64 = h.total;
+    for l in i.alli { if n > 0 and l.codigo == codigo { cuantas = l.cuantas; } }
+    // Si aquí ha cambiado mientras venía, no se toca: se mirará otra vez cuando eso se mande.
+    if not listas.es(listas.pon_piezas(ref db, n, ref i.viene, cuantas)) { i.mira = true; i.manda = true; }
+    otra(mut i);
+    Paso.Cambian
+}
+
+/// Sigue con lo que haya a medias y pide lo siguiente.
+pub fn sigue(i: mut Igual, w: mut Web, db: ref Db, ahora: U64) -> Paso effects { extern, alloc, fs.read, fs.write } {
+    if not enlinea.conectada(ref w) or w.red.len() == 0 { return Paso.Nada; }
+    if i.pide < 0 {
+        if ahora >= i.espera { pide(mut i, ref w, ref db); }
+        return Paso.Nada;
+    }
+    let va = red.mira(ref w.red[0], i.pide);
+    match va {
+        Va.EnMarcha => { return Paso.Nada; },
+        Va.NoVale => { i.pide = -1; return Paso.Fuera; },
+        Va.Falla => { i.pide = -1; return sin_red(mut i, ahora); },
+        Va.Llego(d) => {
+            i.pide = -1;
+            i.sin_red = false;
+            if i.que == 2 { return tengo_listas(mut i, mut w, ref db, d.copy(), ahora); }
+            if i.que == 3 { return tengo_piezas(mut i, ref db, d.copy()); }
+            for c in i.cambio {
+                if c.que == "nueva" {
+                    let dice = d.copy().utf8().unwrap_or("");
+                    let codigo = dice.trim().copy();
+                    if enlinea.es_lista(ref codigo) { let _p = listas.pon_codigo(ref db, c.lista, ref codigo); }
+                }
+                let _h = listas.hecho(ref db, ref c);
+            }
+            i.cambio = [];
+            return Paso.Nada;
+        },
+        _ => {
+            // No, o eso ya no está alli: no se insiste, y se mira cómo han quedado las listas de verdad.
+            i.pide = -1;
+            i.mira = true;
+            if i.que == 2 { i.mira = false; return Paso.Dice("La web ha contestado algo que no entiendo"); }
+            if i.que == 3 { otra(mut i); return Paso.Nada; }
+            let mut dice = "";
+            for c in i.cambio {
+                let _h = listas.hecho(ref db, ref c);
+                dice = match va { Va.Niega => if c.que == "nueva" { "En tu cuenta no caben más listas: esta se queda en este ordenador" } else { "La web no ha aceptado el último cambio en tus listas" }, _ => "" };
+            }
+            i.cambio = [];
+            return if dice == "" { Paso.Nada } else { Paso.Dice(dice) };
+        },
+    }
+}

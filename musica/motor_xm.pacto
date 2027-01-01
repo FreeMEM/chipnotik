@@ -247,12 +247,13 @@ fn toca(m: ref Modulo, tabla: ref List[I32], c: mut Canal, v: mut Voz) {
                 if desliza and v.activa and c.periodo > 0 {
                     c.destino = periodo_de(ref m, ref tabla, nota, c.fino);
                 } else {
+                    // En TCB Tracker, una nota con "seguir" no empieza el sonido: lo sigue donde se paró, a la altura nueva.
+                    suena = not (c.efecto == 71 and c.muestra == s and v.pos > 0 and v.pos < v.fin);
                     c.muestra = s;
                     c.nota = nota;
                     c.fino = if c.efecto == 14 and c.dato >> 4 == 5 and not m.por_tabla { if m.es_mod { (((c.dato & 15) ^ 8) - 8) * 16 } else { (c.dato & 15) * 16 - 128 } } else { mu.fino };
                     c.periodo = periodo_de(ref m, ref tabla, nota, c.fino);
                     c.destino = c.periodo;
-                    suena = true;
                 }
             }
         } else {

@@ -9,57 +9,86 @@ use ventana.retro.{App}
 use ventana.estilo
 use ventana.estilo.{Letras}
 
-// Prueba las listas propias como lo haría una persona, a teclazos, en una carpeta con al menos tres canciones. Deja una
-// foto de la ventana en foto.bmp. Con SDL_VIDEODRIVER=dummy y SDL_AUDIODRIVER=dummy ni se ve ni se oye.
+// Prueba la biblioteca como lo haría una persona, a teclazos y con el ratón, en una carpeta con al menos tres canciones y sin cuenta:
+// hace una lista, mete todas, la abre, la ordena, le cambia el nombre, le quita una y la borra. Deja una foto de la ventana en
+// foto.bmp. Con SDL_VIDEODRIVER=dummy y SDL_AUDIODRIVER=dummy ni se ve ni se oye.
 
 fn tecla(a: mut App, k: Tecla, mayus: Bool, control: Bool, t: mut Letras, leer: ref Key[FsRead], escribir: ref Key[FsWrite], s: ref Sonido, db: ref Db, v: ref sdl.Ventana) effects { par, extern, alloc, clock.read, fs.read, fs.write } {
     retro.atiende(mut a, Evento.Pulsa(k, mayus, control), mut t, ref leer, ref escribir, ref s, ref db, ref v, 1120, 720);
 }
 
-fn que_hay(a: ref App) -> Text effects { alloc } {
-    let mut r = a.nombres[a.pestana] + ":";
-    for f in a.fichas { r = r + " " + f.ruta; }
-    r + " | elegida " + a.elegida.to_text()
+fn clic(a: mut App, x: I32, y: I32, t: mut Letras, leer: ref Key[FsRead], escribir: ref Key[FsWrite], s: ref Sonido, db: ref Db, v: ref sdl.Ventana) effects { par, extern, alloc, clock.read, fs.read, fs.write } {
+    retro.atiende(mut a, Evento.Raton(x, y), mut t, ref leer, ref escribir, ref s, ref db, ref v, 1120, 720);
+    retro.atiende(mut a, Evento.Boton(x, y, 1, true, 1), mut t, ref leer, ref escribir, ref s, ref db, ref v, 1120, 720);
+    retro.atiende(mut a, Evento.Boton(x, y, 1, false, 1), mut t, ref leer, ref escribir, ref s, ref db, ref v, 1120, 720);
 }
+
+fn que_hay(a: ref App) -> Text effects { alloc } {
+    let mut r = "sitio " + a.lugar.to_text() + ":";
+    for f in a.fichas { r = r + " [" + f.ruta + "|" + f.titulo + "]"; }
+    r + " elegida " + a.elegida.to_text()
+}
+
+/// Falla si no es lo que se esperaba.
+fn es(que: Text, bien: Bool, a: ref App) -> Result[(), Text] effects { alloc } { if bien { Ok(()) } else { Err(que + ". " + que_hay(ref a) + ". Aviso: " + a.aviso) } }
 
 fn main(c: Key[Console], leer: Key[FsRead], escribir: Key[FsWrite], tiempo: Key[Clock]) -> Result[(), Text] effects { par, extern, console.print, alloc, clock.read, fs.read, fs.write } {
     let db = retro.abre_coleccion(ref leer, ref escribir)?;
     let v = sdl.abrir_ventana(ref "Prueba", 1120, 720)?;
     let s = sdl.abrir_sonido(48000, 2)?;
     let mut t = estilo.abre_letras()?;
+    let mut l = lienzo.nuevo(1120, 720);
     let mut a = retro.nueva(ref leer, ref db, 1);
     while a.faltan.len() > 0 { retro.mira(mut a, ref leer, ref s, ref db); }
-    tecla(mut a, Tecla.Borrar, false, false, mut t, ref leer, ref escribir, ref s, ref db, ref v);
-    c.print(que_hay(ref a));
-    // Todas las que se ven, a "mía 1".
+    es("No empieza en la biblioteca", a.lugar == 1 and a.fichas.len() > 2 and a.fichas[0].ruta == "bib:fav" and a.fichas[1].ruta == "bib:aqui", ref a)?;
+    // Lo de este ordenador, con el ratón.
+    clic(mut a, 120, 185, mut t, ref leer, ref escribir, ref s, ref db, ref v);
+    let n = a.fichas.len();
+    es("No abre la carpeta, o tiene menos de tres canciones", a.lugar == 3 and n >= 3, ref a)?;
+    // Todas a una lista nueva. El menú: el letrero y las listas; la última línea es la de hacer otra.
     tecla(mut a, Tecla.Letra("l"), true, true, mut t, ref leer, ref escribir, ref s, ref db, ref v);
+    es("No sale el menú de las listas", a.menu.len() == 1, ref a)?;
+    tecla(mut a, Tecla.Arriba, false, false, mut t, ref leer, ref escribir, ref s, ref db, ref v);
+    tecla(mut a, Tecla.Intro, false, false, mut t, ref leer, ref escribir, ref s, ref db, ref v);
+    es("No pregunta el nombre", a.pregunta and a.para.len() == n, ref a)?;
     for x in ["m", "í", "a", "x"] { tecla(mut a, Tecla.Letra(x.copy()), false, false, mut t, ref leer, ref escribir, ref s, ref db, ref v); }
     tecla(mut a, Tecla.Borrar, false, false, mut t, ref leer, ref escribir, ref s, ref db, ref v);
     tecla(mut a, Tecla.Espacio, false, false, mut t, ref leer, ref escribir, ref s, ref db, ref v);
     tecla(mut a, Tecla.Letra("1"), false, false, mut t, ref leer, ref escribir, ref s, ref db, ref v);
-    tecla(mut a, Tecla.Intro, false, false, mut t, ref leer, ref escribir, ref s, ref db, ref v);
-    // Y otra vez la primera: no se repite.
-    tecla(mut a, Tecla.Letra("l"), false, true, mut t, ref leer, ref escribir, ref s, ref db, ref v);
-    c.print("propone: " + a.nombre);
-    tecla(mut a, Tecla.Intro, false, false, mut t, ref leer, ref escribir, ref s, ref db, ref v);
-    // A su pestaña: detrás de "todo" y "favoritas".
-    tecla(mut a, Tecla.Tabulador, false, false, mut t, ref leer, ref escribir, ref s, ref db, ref v);
-    tecla(mut a, Tecla.Tabulador, false, false, mut t, ref leer, ref escribir, ref s, ref db, ref v);
-    c.print(que_hay(ref a));
-    tecla(mut a, Tecla.Abajo, true, true, mut t, ref leer, ref escribir, ref s, ref db, ref v);
-    c.print(que_hay(ref a));
-    tecla(mut a, Tecla.Suprimir, false, false, mut t, ref leer, ref escribir, ref s, ref db, ref v);
-    c.print(que_hay(ref a));
-    tecla(mut a, Tecla.Intro, false, false, mut t, ref leer, ref escribir, ref s, ref db, ref v);
-    tecla(mut a, Tecla.Letra("l"), false, true, mut t, ref leer, ref escribir, ref s, ref db, ref v);
-    let mut l = lienzo.nuevo(1120, 720);
     retro.pinta(mut l, mut t, ref a, 0);
+    tecla(mut a, Tecla.Intro, false, false, mut t, ref leer, ref escribir, ref s, ref db, ref v);
+    es("No se ha quedado donde estaba", not a.pregunta and a.lugar == 3 and a.fichas.len() == n, ref a)?;
+    c.print(a.aviso.copy());
+    // Atrás, y a la lista nueva, que es la tercera.
     tecla(mut a, Tecla.Escape, false, false, mut t, ref leer, ref escribir, ref s, ref db, ref v);
-    // Al quitar la última, la lista desaparece y se vuelve a "todo".
-    while a.pestana == 2 and a.nombres[2].starts_with("·") { tecla(mut a, Tecla.Suprimir, false, false, mut t, ref leer, ref escribir, ref s, ref db, ref v); }
-    c.print(que_hay(ref a));
-    match escribir.write_bytes("foto.bmp", lienzo.foto(ref l)) {
-        Ok(_) => Ok(()),
-        Err(e) => Err(e.to_text()),
-    }
+    es("No vuelve a la biblioteca", a.lugar == 1 and a.elegida == 1, ref a)?;
+    es("No está la lista nueva", a.fichas.len() > 2 and a.fichas[2].titulo == "mía 1", ref a)?;
+    clic(mut a, 120, 243, mut t, ref leer, ref escribir, ref s, ref db, ref v);
+    es("No abre la lista", a.lugar == 2 and a.fichas.len() == n, ref a)?;
+    let primera = a.fichas[0].ruta.copy();
+    // La primera, un puesto abajo.
+    tecla(mut a, Tecla.Abajo, true, true, mut t, ref leer, ref escribir, ref s, ref db, ref v);
+    es("No cambia de sitio", a.fichas[1].ruta == primera and a.elegida == 1, ref a)?;
+    // El corazón de la fila.
+    clic(mut a, 378, 160 + 26 + 13, mut t, ref leer, ref escribir, ref s, ref db, ref v);
+    es("No es favorita", a.fichas[1].favorita and a.mis[0].cuantas == 1, ref a)?;
+    tecla(mut a, Tecla.Suprimir, false, false, mut t, ref leer, ref escribir, ref s, ref db, ref v);
+    es("No la quita", a.fichas.len() == n - 1 and a.fichas[1].ruta != primera, ref a)?;
+    retro.pinta(mut l, mut t, ref a, 0);
+    match escribir.write_bytes("foto.bmp", lienzo.foto(ref l)) { Ok(_) => {}, Err(e) => { return Err(e.to_text()); }, }
+    tecla(mut a, Tecla.Escape, false, false, mut t, ref leer, ref escribir, ref s, ref db, ref v);
+    // Borrarla pregunta antes; la primera línea que hace algo es la de borrar.
+    tecla(mut a, Tecla.Suprimir, false, false, mut t, ref leer, ref escribir, ref s, ref db, ref v);
+    es("Borra sin preguntar", a.menu.len() == 1 and a.mis.len() == 2, ref a)?;
+    tecla(mut a, Tecla.Escape, false, false, mut t, ref leer, ref escribir, ref s, ref db, ref v);
+    es("Cerrar la pregunta la ha borrado", a.menu.len() == 0 and a.mis.len() == 2, ref a)?;
+    tecla(mut a, Tecla.Suprimir, false, false, mut t, ref leer, ref escribir, ref s, ref db, ref v);
+    tecla(mut a, Tecla.Abajo, false, false, mut t, ref leer, ref escribir, ref s, ref db, ref v);
+    tecla(mut a, Tecla.Intro, false, false, mut t, ref leer, ref escribir, ref s, ref db, ref v);
+    es("No la borra", a.mis.len() == 1 and a.lugar == 1, ref a)?;
+    // En las favoritas sigue estando la que se marcó.
+    clic(mut a, 120, 127, mut t, ref leer, ref escribir, ref s, ref db, ref v);
+    es("No está en las favoritas", a.lugar == 2 and a.fichas.len() == 1 and a.fichas[0].ruta == primera, ref a)?;
+    c.print("todo bien");
+    Ok(())
 }

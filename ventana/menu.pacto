@@ -3,6 +3,7 @@ module ventana.menu level 1
 use musica.coleccion.{Ficha}
 use ventana.lienzo
 use ventana.lienzo.{Lienzo}
+use ventana.iconos
 use ventana.estilo
 use ventana.estilo.{Letras, claro, medio, tenue, realce, blanco, ambar, mayor, menor}
 
@@ -12,8 +13,9 @@ use ventana.estilo.{Letras, claro, medio, tenue, realce, blanco, ambar, mayor, m
 /// Cómo está lo que dice una línea: si no se marca, si se pone y se quita, o si es la elegida entre varias.
 pub enum Marca { Sin, SiNo(puesta: Bool), Una(puesta: Bool) }
 
-/// Una línea: lo que dice, qué hace y con qué. Si no hace nada (0), es un letrero que separa lo de arriba de lo de abajo.
-pub type Linea { dice: Text, que: U32, dato: Text, marca: Marca }
+/// Una línea: su icono (0, ninguno), lo que dice, qué hace y con qué. Si no hace nada (0), es un letrero que separa lo de arriba de
+/// lo de abajo.
+pub type Linea { icono: U32, dice: Text, que: U32, dato: Text, marca: Marca }
 
 /// Un menú abierto. `de` es la canción para la que se abrió, si es para una. `va` es la línea elegida, o cuántas hay si ninguna.
 /// Sale en `x`, `y`, hacia abajo o hacia arriba, sin pasar de `tope` por la derecha. Si no cabe entero, `primera` es la primera que se ve.
@@ -24,12 +26,18 @@ fn borde() -> I32 { 6 }
 fn ancho_marca(m: ref Marca) -> I32 { match m { Marca.Sin => 0, Marca.SiNo(_) => 44, Marca.Una(_) => 26 } }
 
 /// Un letrero.
-pub fn letrero(dice: Text) -> Linea { Linea { dice: dice, que: 0, dato: "", marca: Marca.Sin } }
+pub fn letrero(dice: Text) -> Linea { Linea { icono: 0, dice: dice, que: 0, dato: "", marca: Marca.Sin } }
 
 /// Una línea que hace algo.
-pub fn hace(dice: Text, que: U32, dato: Text) -> Linea { Linea { dice: dice, que: que, dato: dato, marca: Marca.Sin } }
+pub fn hace(dice: Text, que: U32, dato: Text) -> Linea { Linea { icono: 0, dice: dice, que: que, dato: dato, marca: Marca.Sin } }
 
-/// Un interruptor pequeño, o el punto de la elegida.
+/// Lo mismo, con un icono delante.
+pub fn con(icono: U32, dice: Text, que: U32, dato: Text) -> Linea { Linea { icono: icono, dice: dice, que: que, dato: dato, marca: Marca.Sin } }
+
+/// Lo que se apartan las letras para dejar sitio a los iconos, si alguna línea lleva.
+fn sangra(l: ref List[Linea]) -> I32 { for x in l { if x.icono > 0 { return 26; } } 0 }
+
+/// Un interruptor pequeño, o la señal de las que están puestas.
 fn pinta_marca(l: mut Lienzo, m: ref Marca, x: I32, y: I32) {
     match m {
         Marca.Sin => {},
@@ -37,14 +45,14 @@ fn pinta_marca(l: mut Lienzo, m: ref Marca, x: I32, y: I32) {
             lienzo.redonda(mut l, x - 28, y - 8, 28, 16, 8, if si { ambar() } else { tenue() }, 255);
             lienzo.redonda(mut l, if si { x - 14 } else { x - 26 }, y - 6, 12, 12, 6, if si { realce() } else { medio() }, 255);
         },
-        Marca.Una(si) => { if si { lienzo.redonda(mut l, x - 10, y - 4, 8, 8, 4, ambar(), 255); } },
+        Marca.Una(si) => { if si { iconos.pequeno(mut l, iconos.vale(), x - 7, y, ambar(), realce()); } },
     }
 }
 
 /// Un menú nuevo, del ancho de lo más largo que dice.
 pub fn abre(t: mut Letras, de: List[Ficha], lineas: List[Linea], x: I32, y: I32, sube: Bool, tope: I32) -> Menu effects { extern, alloc } {
     let mut an: I32 = 170;
-    for l in lineas { an = mayor(an, lienzo.mide(mut t.normal, ref l.dice) + 36 + ancho_marca(ref l.marca)); }
+    for l in lineas { an = mayor(an, lienzo.mide(mut t.normal, ref l.dice) + 36 + ancho_marca(ref l.marca) + (if l.que > 0 { sangra(ref lineas) } else { 0 })); }
     let ninguna = lineas.len();
     Menu { de: de, lineas: lineas, va: ninguna, primera: 0, x: x, y: y, an: menor(an, 340), sube: sube, tope: tope }
 }
@@ -125,9 +133,13 @@ pub fn pinta(l: mut Lienzo, t: mut Letras, m: ref Menu) effects { extern, alloc 
         let ly = y + borde() + fila * alto();
         if i < m.lineas.len() {
             let letrero = m.lineas[i].que == 0;
-            if letrero and k > 0 { lienzo.caja(mut l, x + 1, ly, m.an - 2, 1, tenue()); }
+            // Dos letreros seguidos son una pregunta y lo que pasa si se dice que sí: van juntos.
+            if letrero and k > 0 and m.lineas[i - 1].que > 0 { lienzo.caja(mut l, x + 1, ly, m.an - 2, 1, tenue()); }
             if i == m.va { lienzo.redonda(mut l, x + 4, ly, m.an - 8, alto(), 5, tenue(), 255); }
-            let _d = lienzo.escribe(mut l, mut t.normal, x + 16, ly + 19, m.an - 28 - ancho_marca(ref m.lineas[i].marca), ref m.lineas[i].dice, if letrero { medio() } else { if i == m.va { blanco() } else { claro() } });
+            let va = i == m.va;
+            let dx = if letrero { 0 } else { sangra(ref m.lineas) };
+            if m.lineas[i].icono > 0 { iconos.pequeno(mut l, m.lineas[i].icono, x + 24, ly + alto() / 2, if va { blanco() } else { claro() }, if va { tenue() } else { realce() }); }
+            let _d = lienzo.escribe(mut l, mut t.normal, x + 16 + dx, ly + 19, m.an - 28 - dx - ancho_marca(ref m.lineas[i].marca), ref m.lineas[i].dice, if letrero { medio() } else { if i == m.va { blanco() } else { claro() } });
             pinta_marca(mut l, ref m.lineas[i].marca, x + m.an - 14, ly + alto() / 2);
         }
     }

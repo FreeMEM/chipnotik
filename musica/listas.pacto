@@ -1,0 +1,361 @@
+module musica.listas level 1
+
+use comun.llano
+use musica.coleccion
+use musica.coleccion.{Ficha}
+use bibliotecas.sqlite
+use bibliotecas.sqlite.{Dato, Db, Fallo}
+
+// Las listas de la persona: sus favoritas y las que haga. Viven en la base de datos de la colección, así que valen sin red y sin
+// cuenta. Si hay una cuenta de la web conectada, además se tienen iguales allí: aquí se hace el cambio y se apunta lo que hay que
+// mandar, y ventana/igualar lo manda cuando puede. Esto no habla con la red ni pinta nada.
+//
+// En una lista caben canciones de la web ("web:" y su número) y ficheros de la carpeta (su ruta). Un fichero que vino de la web se
+// guarda por su número: es la misma canción, y así no sale dos veces. La web solo sabe de las suyas: las de la carpeta se quedan en
+// este ordenador, y conservan su sitio entre las demás.
+
+/// Una lista. `n` es su número aquí: el 0 son las favoritas. `codigo` es el que tiene en la web, o "" si allí no está.
+pub type Lista { n: I64, codigo: Text, nombre: Text, cuantas: I64, en_web: I64 }
+
+/// Algo que falta por mandar a la web: "pon", "quita", "nueva", "nombre", "orden" o "borra". En "borra", `id` es el código.
+pub type Cambio { n: I64, que: Text, lista: I64, id: Text }
+
+fn es_web(ruta: ref Text) -> Bool { ruta.starts_with("web:") }
+
+fn id_de(ruta: ref Text) -> Text effects { alloc } { ruta.split(":")[1].copy() }
+
+fn haz(db: ref Db, sql: Text, v: List[Dato]) -> Result[(), Fallo] effects { extern, alloc, fs.read, fs.write } { sqlite.ejecutar(ref db, ref sql, ref v) }
+
+fn cuenta_de(db: ref Db, sql: Text, v: List[Dato]) -> Result[I64, Fallo] effects { extern, alloc, fs.read, fs.write } { sqlite.entero(ref db, ref sql, ref v) }
+
+// Lo que ha dado, o nada si la base de datos ha fallado: para quien no puede hacer nada mejor.
+/// Un texto, o "".
+pub fn texto(r: Result[Text, Fallo]) -> Text effects { alloc } { match r { Ok(x) => x.copy(), Err(_) => "" } }
+/// Un número, o 0.
+pub fn numero(r: Result[I64, Fallo]) -> I64 { match r { Ok(x) => x, Err(_) => 0 } }
+/// Sí o no; y si no se sabe, no.
+pub fn es(r: Result[Bool, Fallo]) -> Bool { match r { Ok(x) => x, Err(_) => false } }
+/// Unas listas, o ninguna.
+pub fn las(r: Result[List[Lista], Fallo]) -> List[Lista] effects { alloc } { match r { Ok(x) => x.copy(), Err(_) => [] } }
+/// Unos números, o ninguno.
+pub fn numeros(r: Result[List[I64], Fallo]) -> List[I64] effects { alloc } { match r { Ok(x) => x.copy(), Err(_) => [] } }
+/// Unos cambios, o ninguno.
+pub fn cambios(r: Result[List[Cambio], Fallo]) -> List[Cambio] effects { alloc } { match r { Ok(x) => x.copy(), Err(_) => [] } }
+/// Unas canciones, o ninguna.
+pub fn fichas(r: Result[List[Ficha], Fallo]) -> List[Ficha] effects { alloc } { match r { Ok(x) => x.copy(), Err(_) => [] } }
+
+/// Pasa aquí las favoritas y las listas de las versiones que las guardaban de otra manera. Solo la primera vez, y sin borrar nada.
+pub fn prepara(db: ref Db) -> Result[(), Fallo] effects { extern, alloc, fs.read, fs.write } {
+    haz(ref db, "insert or ignore into listas values (0, '', 'Favoritas', -1)", [])?;
+    if coleccion.ajuste(ref db, ref "listas de ahora")? != "" { return Ok(()); }
+    haz(ref db, "begin", [])?;
+    haz(ref db, "insert into listas (codigo, nombre, en_web) select '', lista, -1 from (select distinct lista from en_lista order by lista collate nocase)", [])?;
+    let suya = "coalesce((select 'web:' || w.id from de_web w where w.ruta = c.ruta limit 1), c.ruta)";
+    haz(ref db, "insert or ignore into piezas select l.n, " + suya + ", e.orden, c.titulo, c.autor, c.formato, '' from en_lista e join listas l on l.nombre = e.lista and l.n > 0 join canciones c on c.ruta = e.ruta order by e.orden", [])?;
+    haz(ref db, "insert or ignore into piezas select 0, " + suya + ", row_number() over (order by c.maquina, c.autor collate nocase, c.titulo collate nocase), c.titulo, c.autor, c.formato, '' from canciones c where c.favorita = 1", [])?;
+    coleccion.guarda(ref db, ref "listas de ahora", ref "1")?;
+    haz(ref db, "commit", [])
+}
+
+/// Todas, con las favoritas delante y las demás por su nombre.
+pub fn todas(db: ref Db) -> Result[List[Lista], Fallo] effects { extern, alloc, fs.read, fs.write } {
+    let nada: List[Dato] = [];
+    let mut l: List[Lista] = [];
+    for f in sqlite.consultar(ref db, ref "select l.n, l.codigo, l.nombre, (select count(*) from piezas p where p.lista = l.n and (substr(p.ruta, 1, 4) = 'web:' or exists (select 1 from canciones c where c.ruta = p.ruta))), l.en_web from listas l order by l.n > 0, l.nombre collate nocase, l.n", ref nada)? {
+        l.push(Lista { n: coleccion.entero(ref f[0]), codigo: coleccion.texto(ref f[1]), nombre: coleccion.texto(ref f[2]), cuantas: coleccion.entero(ref f[3]), en_web: coleccion.entero(ref f[4]) });
+    }
+    Ok(l)
+}
+
+/// Una por su número: ninguna o una.
+pub fn una(db: ref Db, n: I64) -> Result[List[Lista], Fallo] effects { extern, alloc, fs.read, fs.write } {
+    let mut r: List[Lista] = [];
+    for l in todas(ref db)? { if l.n == n { r.push(l.copy()); } }
+    Ok(r)
+}
+
+/// La ruta con la que se guarda una canción: si el fichero vino de la web, su número allí.
+pub fn suya(db: ref Db, ruta: ref Text) -> Result[Text, Fallo] effects { extern, alloc, fs.read, fs.write } {
+    if es_web(ref ruta) { return Ok(ruta.copy()); }
+    let v = [Dato.Texto(ruta.copy())];
+    for f in sqlite.consultar(ref db, ref "select 'web:' || id from de_web where ruta = ? limit 1", ref v)? { return Ok(coleccion.texto(ref f[0])); }
+    Ok(ruta.copy())
+}
+
+/// ¿Está en esa lista?
+pub fn esta(db: ref Db, n: I64, ruta: ref Text) -> Result[Bool, Fallo] effects { extern, alloc, fs.read, fs.write } {
+    let r = suya(ref db, ref ruta)?;
+    Ok(cuenta_de(ref db, "select count(*) from piezas where lista = ? and ruta = ?", [Dato.Entero(n), Dato.Texto(r)])? > 0)
+}
+
+/// En qué listas está, sin las favoritas.
+pub fn donde_esta(db: ref Db, ruta: ref Text) -> Result[List[I64], Fallo] effects { extern, alloc, fs.read, fs.write } {
+    let v = [Dato.Texto(suya(ref db, ref ruta)?)];
+    let mut l: List[I64] = [];
+    for f in sqlite.consultar(ref db, ref "select lista from piezas where ruta = ? and lista > 0", ref v)? { l.push(coleccion.entero(ref f[0])); }
+    Ok(l)
+}
+
+fn como(orden: U32) -> Text {
+    if orden == 1 { return "2 collate nocase, 3 collate nocase"; }
+    if orden == 2 { return "3 collate nocase, 2 collate nocase"; }
+    if orden == 3 { return "5 collate nocase, 3 collate nocase, 2 collate nocase"; }
+    "p.orden"
+}
+
+/// Lo que hay en una lista y tiene todas las palabras de `que`. El orden: 0, como está; 1, por título; 2, por autor; 3, por máquina.
+/// Un fichero que ya no está en la carpeta no sale, pero tampoco se olvida: puede volver.
+pub fn piezas(db: ref Db, n: I64, que: ref Text, orden: U32) -> Result[List[Ficha], Fallo] effects { extern, alloc, fs.read, fs.write } {
+    saca_piezas(ref db, "p.lista = ?", [Dato.Entero(n)], ref que, como(orden))
+}
+
+/// Las canciones de la web que están en alguna lista y no se han bajado: las que faltan al buscar en toda la biblioteca.
+pub fn sin_bajar(db: ref Db, que: ref Text) -> Result[List[Ficha], Fallo] effects { extern, alloc, fs.read, fs.write } {
+    saca_piezas(ref db, "substr(p.ruta, 1, 4) = 'web:' and c.ruta is null group by p.ruta", [], ref que, como(1))
+}
+
+fn saca_piezas(db: ref Db, cuales: Text, v: List[Dato], que: ref Text, orden: Text) -> Result[List[Ficha], Fallo] effects { extern, alloc, fs.read, fs.write } {
+    let web = "substr(p.ruta, 1, 4) = 'web:'";
+    let sql = "select p.ruta, case when " + web + " and p.titulo <> '' then p.titulo else coalesce(c.titulo, '') end, case when " + web + " then p.autor else coalesce(c.autor, '') end, case when " + web + " then p.formato else coalesce(c.formato, '') end, case when " + web + " then p.maquina else coalesce(c.maquina, '') end, 1, coalesce(c.segundos, 0), exists (select 1 from piezas g where g.lista = 0 and g.ruta = p.ruta) from piezas p left join de_web w on " + web + " and w.id = substr(p.ruta, 5) left join canciones c on c.ruta = coalesce(w.ruta, p.ruta) where (" + web + " or c.ruta is not null) and " + cuales + " order by " + orden;
+    let buscado = llano.llano(ref que);
+    let palabras = buscado.split(" ");
+    let mut l: List[Ficha] = [];
+    for f in sqlite.consultar(ref db, ref sql, ref v)? {
+        let x = coleccion.ficha(ref f);
+        if coleccion.casa(ref x, ref palabras) { l.push(x); }
+    }
+    Ok(l)
+}
+
+// ---- Cambiarlas
+
+/// Una lista nueva, que se queda vacía. Si ya hay una que se llame así, es esa. Da su número, o -1 si el nombre no vale.
+pub fn nueva(db: ref Db, nombre: ref Text) -> Result[I64, Fallo] effects { extern, alloc, fs.read, fs.write } {
+    let t = nombre.trim().copy();
+    if t == "" or t.byte_len() > 240 { return Ok(-1); }
+    let busco = llano.llano(ref t);
+    for l in todas(ref db)? { if llano.llano(ref l.nombre) == busco { return Ok(l.n); } }
+    haz(ref db, "insert into listas (codigo, nombre, en_web) values ('', ?, -1)", [Dato.Texto(t)])?;
+    let n = cuenta_de(ref db, "select max(n) from listas", [])?;
+    if cuenta(ref db)? != "" { apunta(ref db, "nueva", n, "")?; }
+    Ok(n)
+}
+
+/// Mete una canción: en las favoritas, la primera; en las demás, la última. Da falso si ya estaba.
+pub fn mete(db: ref Db, n: I64, f: ref Ficha) -> Result[Bool, Fallo] effects { extern, alloc, fs.read, fs.write } {
+    let ruta = suya(ref db, ref f.ruta)?;
+    if esta(ref db, n, ref ruta)? { return Ok(false); }
+    // De un fichero bajado, `maquina` es su carpeta: la de verdad llega al igualar con la web.
+    let maquina = if f.ruta == ruta and es_web(ref ruta) { f.maquina.copy() } else { "" };
+    let sitio = if n == 0 { "min(orden), 1) - 1" } else { "max(orden), 0) + 1" };
+    haz(ref db, "insert into piezas select ?, ?, coalesce(" + sitio + ", ?, ?, ?, ? from piezas where lista = ?", [Dato.Entero(n), Dato.Texto(ruta.copy()), Dato.Texto(f.titulo.copy()), Dato.Texto(f.autor.copy()), Dato.Texto(f.formato.copy()), Dato.Texto(maquina), Dato.Entero(n)])?;
+    if es_web(ref ruta) { apunta_pieza(ref db, "pon", n, ref ruta)?; }
+    Ok(true)
+}
+
+/// Saca una canción. El fichero no se toca.
+pub fn saca(db: ref Db, n: I64, ruta: ref Text) -> Result[(), Fallo] effects { extern, alloc, fs.read, fs.write } {
+    let r = suya(ref db, ref ruta)?;
+    haz(ref db, "delete from piezas where lista = ? and ruta = ?", [Dato.Entero(n), Dato.Texto(r.copy())])?;
+    if es_web(ref r) { apunta_pieza(ref db, "quita", n, ref r)?; }
+    Ok(())
+}
+
+/// Cambia de sitio dos canciones de una lista. El de las favoritas es siempre el mismo: las últimas, primero.
+pub fn intercambia(db: ref Db, n: I64, una: ref Text, otra: ref Text) -> Result[(), Fallo] effects { extern, alloc, fs.read, fs.write } {
+    if n == 0 { return Ok(()); }
+    haz(ref db, "update piezas set orden = (select sum(p.orden) from piezas p where p.ruta in (?, ?) and p.lista = ?) - orden where ruta in (?, ?) and lista = ?", [Dato.Texto(una.copy()), Dato.Texto(otra.copy()), Dato.Entero(n), Dato.Texto(una.copy()), Dato.Texto(otra.copy()), Dato.Entero(n)])?;
+    if codigo(ref db, n)? != "" and es_web(ref una) and es_web(ref otra) { apunta(ref db, "orden", n, "")?; }
+    Ok(())
+}
+
+/// Le cambia el nombre. Da falso si no vale o ya hay otra que se llama así.
+pub fn nombra(db: ref Db, n: I64, nombre: ref Text) -> Result[Bool, Fallo] effects { extern, alloc, fs.read, fs.write } {
+    let t = nombre.trim().copy();
+    if n <= 0 or t == "" or t.byte_len() > 240 { return Ok(false); }
+    let busco = llano.llano(ref t);
+    for l in todas(ref db)? { if l.n != n and llano.llano(ref l.nombre) == busco { return Ok(false); } }
+    haz(ref db, "update listas set nombre = ? where n = ?", [Dato.Texto(t), Dato.Entero(n)])?;
+    if codigo(ref db, n)? != "" { apunta(ref db, "nombre", n, "")?; }
+    Ok(true)
+}
+
+/// Borra una lista, aquí y en la cuenta. Sus canciones siguen donde estaban. Las favoritas no se borran.
+pub fn borra(db: ref Db, n: I64) -> Result[(), Fallo] effects { extern, alloc, fs.read, fs.write } {
+    if n <= 0 { return Ok(()); }
+    let c = codigo(ref db, n)?;
+    tira(ref db, n)?;
+    if c != "" { apunta(ref db, "borra", -1, c)?; }
+    Ok(())
+}
+
+fn tira(db: ref Db, n: I64) -> Result[(), Fallo] effects { extern, alloc, fs.read, fs.write } {
+    haz(ref db, "delete from pendientes where lista = ?", [Dato.Entero(n)])?;
+    haz(ref db, "delete from piezas where lista = ?", [Dato.Entero(n)])?;
+    haz(ref db, "delete from listas where n = ?", [Dato.Entero(n)])
+}
+
+// ---- La cuenta
+
+/// De quién es la cuenta con la que se tienen iguales, o "".
+pub fn cuenta(db: ref Db) -> Result[Text, Fallo] effects { extern, alloc, fs.read, fs.write } { coleccion.ajuste(ref db, ref "cuenta de la web") }
+
+/// El código que tiene una lista en la web, o "".
+pub fn codigo(db: ref Db, n: I64) -> Result[Text, Fallo] effects { extern, alloc, fs.read, fs.write } {
+    let v = [Dato.Entero(n)];
+    for f in sqlite.consultar(ref db, ref "select codigo from listas where n = ?", ref v)? { return Ok(coleccion.texto(ref f[0])); }
+    Ok("")
+}
+
+/// Apunta algo para la web. De una misma cosa solo vale lo último: lo de antes se olvida.
+fn apunta(db: ref Db, que: Text, lista: I64, id: Text) -> Result[(), Fallo] effects { extern, alloc, fs.read, fs.write } {
+    if cuenta(ref db)? == "" { return Ok(()); }
+    if que == "pon" or que == "quita" { haz(ref db, "delete from pendientes where lista = ? and id = ? and que in ('pon', 'quita')", [Dato.Entero(lista), Dato.Texto(id.copy())])?; }
+    if que == "orden" or que == "nombre" { haz(ref db, "delete from pendientes where lista = ? and que = ?", [Dato.Entero(lista), Dato.Texto(que.copy())])?; }
+    haz(ref db, "insert into pendientes (que, lista, id) values (?, ?, ?)", [Dato.Texto(que), Dato.Entero(lista), Dato.Texto(id)])
+}
+
+/// Una lista que solo estaba aquí sube entera en cuanto tiene algo de la web.
+fn sube(db: ref Db, n: I64) -> Result[(), Fallo] effects { extern, alloc, fs.read, fs.write } {
+    apunta(ref db, "nueva", n, "")?;
+    let v = [Dato.Entero(n)];
+    for f in sqlite.consultar(ref db, ref "select substr(ruta, 5) from piezas where lista = ? and substr(ruta, 1, 4) = 'web:' order by orden", ref v)? { apunta(ref db, "pon", n, coleccion.texto(ref f[0]))?; }
+    Ok(())
+}
+
+fn apunta_pieza(db: ref Db, que: Text, n: I64, ruta: ref Text) -> Result[(), Fallo] effects { extern, alloc, fs.read, fs.write } {
+    if cuenta(ref db)? == "" { return Ok(()); }
+    let solo_aqui = n > 0 and codigo(ref db, n)? == "" and cuenta_de(ref db, "select count(*) from pendientes where lista = ? and que = 'nueva'", [Dato.Entero(n)])? == 0;
+    if solo_aqui { if que == "pon" { return sube(ref db, n); } return Ok(()); }
+    apunta(ref db, que, n, id_de(ref ruta))
+}
+
+/// Se ha conectado a la cuenta de esa persona. Lo que hubiera hecho aquí sin cuenta sube a ella.
+pub fn conecta(db: ref Db, nombre: ref Text) -> Result[(), Fallo] effects { extern, alloc, fs.read, fs.write } {
+    let era = cuenta(ref db)?;
+    if nombre == "" or era == nombre { return Ok(()); }
+    if era != "" { desconecta(ref db)?; }
+    haz(ref db, "begin", [])?;
+    coleccion.guarda(ref db, ref "cuenta de la web", ref nombre)?;
+    // De la última a la primera: en la web, la última que llega va delante.
+    let v: List[Dato] = [];
+    for f in sqlite.consultar(ref db, ref "select substr(ruta, 5) from piezas where lista = 0 and substr(ruta, 1, 4) = 'web:' order by orden desc", ref v)? { apunta(ref db, "pon", 0, coleccion.texto(ref f[0]))?; }
+    for f in sqlite.consultar(ref db, ref "select n from listas l where n > 0 and (exists (select 1 from piezas p where p.lista = l.n and substr(p.ruta, 1, 4) = 'web:') or not exists (select 1 from piezas p where p.lista = l.n)) order by 1", ref v)? { sube(ref db, coleccion.entero(ref f[0]))?; }
+    haz(ref db, "commit", [])
+}
+
+/// Se deja la cuenta: lo suyo se va con ella, y sigue en la web. Se queda lo de la carpeta de este ordenador.
+pub fn desconecta(db: ref Db) -> Result[(), Fallo] effects { extern, alloc, fs.read, fs.write } {
+    haz(ref db, "begin", [])?;
+    haz(ref db, "delete from pendientes", [])?;
+    haz(ref db, "delete from piezas where substr(ruta, 1, 4) = 'web:' and (lista = 0 or lista in (select n from listas where codigo <> ''))", [])?;
+    haz(ref db, "delete from listas where n > 0 and codigo <> '' and not exists (select 1 from piezas p where p.lista = listas.n)", [])?;
+    haz(ref db, "update listas set codigo = '', en_web = -1", [])?;
+    coleccion.guarda(ref db, ref "cuenta de la web", ref "")?;
+    haz(ref db, "commit", [])
+}
+
+/// Lo primero que falta por mandar: nada o uno.
+pub fn por_mandar(db: ref Db) -> Result[List[Cambio], Fallo] effects { extern, alloc, fs.read, fs.write } {
+    let nada: List[Dato] = [];
+    let mut l: List[Cambio] = [];
+    for f in sqlite.consultar(ref db, ref "select n, que, lista, id from pendientes order by n limit 1", ref nada)? {
+        l.push(Cambio { n: coleccion.entero(ref f[0]), que: coleccion.texto(ref f[1]), lista: coleccion.entero(ref f[2]), id: coleccion.texto(ref f[3]) });
+    }
+    Ok(l)
+}
+
+/// Cuántos cambios faltan por mandar.
+pub fn faltan(db: ref Db) -> Result[I64, Fallo] effects { extern, alloc, fs.read, fs.write } { cuenta_de(ref db, "select count(*) from pendientes", []) }
+
+/// Ese cambio ya está, o no puede ser.
+pub fn hecho(db: ref Db, c: ref Cambio) -> Result[(), Fallo] effects { extern, alloc, fs.read, fs.write } { haz(ref db, "delete from pendientes where n = ?", [Dato.Entero(c.n)]) }
+
+/// La web ha creado una lista que solo estaba aquí, y este es su código. Si mientras tanto se ha borrado, se borra también allí.
+pub fn pon_codigo(db: ref Db, n: I64, suyo: ref Text) -> Result[(), Fallo] effects { extern, alloc, fs.read, fs.write } {
+    if una(ref db, n)?.len() == 0 { return apunta(ref db, "borra", -1, suyo.copy()); }
+    haz(ref db, "update listas set codigo = ? where n = ?", [Dato.Texto(suyo.copy()), Dato.Entero(n)])
+}
+
+/// Las canciones de la web que hay en una lista, en su orden: sus números separados por comas.
+pub fn en_orden(db: ref Db, n: I64) -> Result[Text, Fallo] effects { extern, alloc, fs.read, fs.write } {
+    let v = [Dato.Entero(n)];
+    let mut t = "";
+    for f in sqlite.consultar(ref db, ref "select substr(ruta, 5) from piezas where lista = ? and substr(ruta, 1, 4) = 'web:' order by orden", ref v)? { t = (if t == "" { "" } else { t + "," }) + coleccion.texto(ref f[0]); }
+    Ok(t)
+}
+
+/// Las listas que hay en la cuenta. Da los números de las que hay que traer: las favoritas siempre, y las que han cambiado.
+pub fn pon_las_de_la_web(db: ref Db, suyas: ref List[Lista]) -> Result[List[I64], Fallo] effects { extern, alloc, fs.read, fs.write } {
+    let mut traer: List[I64] = [0];
+    haz(ref db, "begin", [])?;
+    let mios = todas(ref db)?;
+    for s in suyas {
+        let mut n: I64 = -1;
+        for m in mios { if m.codigo == s.codigo { n = m.n; } }
+        if n < 0 {
+            // La misma lista, hecha por separado aquí y allí: se juntan.
+            let busco = llano.llano(ref s.nombre);
+            for m in mios { if n < 0 and m.n > 0 and m.codigo == "" and llano.llano(ref m.nombre) == busco { n = m.n; } }
+            if n > 0 {
+                haz(ref db, "update listas set codigo = ? where n = ?", [Dato.Texto(s.codigo.copy()), Dato.Entero(n)])?;
+            } else {
+                haz(ref db, "insert into listas (codigo, nombre, en_web) values (?, ?, -1)", [Dato.Texto(s.codigo.copy()), Dato.Texto(s.nombre.copy())])?;
+                n = cuenta_de(ref db, "select max(n) from listas", [])?;
+            }
+        }
+        haz(ref db, "update listas set nombre = ? where n = ?", [Dato.Texto(s.nombre.copy()), Dato.Entero(n)])?;
+        if cuenta_de(ref db, "select en_web from listas where n = ?", [Dato.Entero(n)])? != s.cuantas { traer.push(n); }
+    }
+    // Las que ya no están allí se van de aquí, menos lo que tuvieran de la carpeta.
+    for m in mios {
+        let mut sigue = m.codigo == "";
+        for s in suyas { if s.codigo == m.codigo { sigue = true; } }
+        if not sigue {
+            haz(ref db, "delete from piezas where lista = ? and substr(ruta, 1, 4) = 'web:'", [Dato.Entero(m.n)])?;
+            if cuenta_de(ref db, "select count(*) from piezas where lista = ?", [Dato.Entero(m.n)])? == 0 { tira(ref db, m.n)?; } else { haz(ref db, "update listas set codigo = '', en_web = -1 where n = ?", [Dato.Entero(m.n)])?; }
+        }
+    }
+    haz(ref db, "commit", [])?;
+    Ok(traer)
+}
+
+/// Lo que lleva una lista en la web, en su orden. Las de la carpeta se quedan detrás de la que tenían delante. Da falso, y no toca
+/// nada, si aquí hay cambios suyos por mandar: primero van ellos.
+pub fn pon_piezas(db: ref Db, n: I64, suyas: ref List[Ficha], cuantas: I64) -> Result[Bool, Fallo] effects { extern, alloc, fs.read, fs.write } {
+    if cuenta_de(ref db, "select count(*) from pendientes where lista = ?", [Dato.Entero(n)])? > 0 or una(ref db, n)?.len() == 0 { return Ok(false); }
+    let v = [Dato.Entero(n)];
+    // Cada una de la carpeta, con la de la web que lleva delante, o "" si ninguna.
+    let mut mias: List[Text] = [];
+    let mut tras: List[Text] = [];
+    let mut delante = "";
+    for f in sqlite.consultar(ref db, ref "select ruta from piezas where lista = ? order by orden", ref v)? {
+        let r = coleccion.texto(ref f[0]);
+        if es_web(ref r) { delante = r.copy(); } else { mias.push(r.copy()); tras.push(delante.copy()); }
+    }
+    haz(ref db, "begin", [])?;
+    haz(ref db, "delete from piezas where lista = ? and substr(ruta, 1, 4) = 'web:'", [Dato.Entero(n)])?;
+    let mut k: I64 = 0;
+    let mut puestas: List[Bool] = [];
+    for _m in mias { puestas.push(false); }
+    for i in 0..suyas.len() + 2 {
+        // Primero las que no tenían nada delante, luego cada una de la web con las suyas, y al final las que se han quedado sueltas.
+        let mut de = "";
+        if i > 0 and i <= suyas.len() {
+            let x = ref suyas[i - 1];
+            de = x.ruta.copy();
+            k += 1;
+            haz(ref db, "insert or ignore into piezas values (?, ?, ?, ?, ?, ?, ?)", [Dato.Entero(n), Dato.Texto(x.ruta.copy()), Dato.Entero(k), Dato.Texto(x.titulo.copy()), Dato.Texto(x.autor.copy()), Dato.Texto(x.formato.copy()), Dato.Texto(x.maquina.copy())])?;
+        }
+        for j in 0..mias.len() {
+            if not puestas[j] and (tras[j] == de or i > suyas.len()) {
+                puestas[j] = true;
+                k += 1;
+                haz(ref db, "update piezas set orden = ? where lista = ? and ruta = ?", [Dato.Entero(k), Dato.Entero(n), Dato.Texto(mias[j].copy())])?;
+            }
+        }
+    }
+    haz(ref db, "update listas set en_web = ? where n = ?", [Dato.Entero(cuantas), Dato.Entero(n)])?;
+    haz(ref db, "commit", [])?;
+    Ok(true)
+}

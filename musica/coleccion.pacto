@@ -25,7 +25,8 @@ pub type Ficha {
     favorita: Bool,
 }
 
-fn texto(d: ref Dato) -> Text effects { alloc } {
+/// Lo que dice una columna, como texto.
+pub fn texto(d: ref Dato) -> Text effects { alloc } {
     match d {
         Dato.Texto(t) => t.copy(),
         Dato.Entero(n) => n.to_text(),
@@ -33,7 +34,8 @@ fn texto(d: ref Dato) -> Text effects { alloc } {
     }
 }
 
-fn entero(d: ref Dato) -> I64 {
+/// Lo que dice una columna, como número.
+pub fn entero(d: ref Dato) -> I64 {
     match d {
         Dato.Entero(n) => n,
         _ => 0,
@@ -60,6 +62,13 @@ pub fn abrir(leer: ref Key[FsRead], escribir: ref Key[FsWrite]) -> Result[Db, Fa
     sqlite.ejecutar(ref db, ref "create table if not exists numeros (ruta text primary key, lista text not null)", ref nada)?;
     // Las que se han bajado de la web, con el número que tienen en ella.
     sqlite.ejecutar(ref db, ref "create table if not exists de_web (id text primary key, ruta text not null)", ref nada)?;
+    sqlite.ejecutar(ref db, ref "create index if not exists de_web_ruta on de_web (ruta)", ref nada)?;
+    // Las listas, lo que llevan y lo que falta por mandar a la cuenta de la web. De ellas se ocupa musica/listas. Antes estaban en
+    // `en_lista` y en la columna `favorita`, que se quedan para quien vuelva a una versión anterior.
+    sqlite.ejecutar(ref db, ref "create table if not exists listas (n integer primary key, codigo text not null, nombre text not null, en_web integer not null)", ref nada)?;
+    sqlite.ejecutar(ref db, ref "create table if not exists piezas (lista integer not null, ruta text not null, orden integer not null, titulo text not null, autor text not null, formato text not null, maquina text not null, primary key (lista, ruta))", ref nada)?;
+    sqlite.ejecutar(ref db, ref "create index if not exists piezas_ruta on piezas (ruta)", ref nada)?;
+    sqlite.ejecutar(ref db, ref "create table if not exists pendientes (n integer primary key autoincrement, que text not null, lista integer not null, id text not null)", ref nada)?;
     // Los ficheros que no son canciones, para no volver a mirarlos cada vez. Se olvidan a los siete días, y cuando el programa
     // aprende un formato: si no, los que ya estaban no saldrían nunca.
     sqlite.ejecutar(ref db, ref "create table if not exists otros (ruta text primary key, sabe integer not null, dia integer not null)", ref nada)?;
@@ -174,49 +183,45 @@ pub fn apuntadas(db: ref Db) -> Result[List[Text], Fallo] effects { extern, allo
     Ok(l)
 }
 
-fn ficha(f: ref List[Dato]) -> Ficha effects { alloc } {
+/// Si es de las favoritas. Las bajadas de la web se guardan con el número que tienen allí.
+fn gusta() -> Text { "exists (select 1 from piezas p where p.lista = 0 and p.ruta = coalesce((select 'web:' || w.id from de_web w where w.ruta = c.ruta limit 1), c.ruta))" }
+
+/// ¿Tiene todas esas palabras en el título, el autor, la ruta o el formato? Van ya en minúsculas y sin acentos.
+pub fn casa(f: ref Ficha, palabras: ref List[Text]) -> Bool effects { alloc } {
+    // Se miran aquí, y no en SQLite, porque a él "Música" y "musica" no le parecen iguales.
+    let junto = f.titulo + " " + f.autor + " " + f.ruta + " " + f.formato;
+    let donde = llano.llano(ref junto);
+    for p in palabras { if not donde.contains(p) { return false; } }
+    true
+}
+
+/// La ficha de una fila con sus ocho columnas.
+pub fn ficha(f: ref List[Dato]) -> Ficha effects { alloc } {
     Ficha {
         ruta: texto(ref f[0]), titulo: texto(ref f[1]), autor: texto(ref f[2]), formato: texto(ref f[3]), maquina: texto(ref f[4]),
         canciones: entero(ref f[5]), segundos: entero(ref f[6]), favorita: entero(ref f[7]) != 0,
     }
 }
 
-/// Las canciones que tienen todas las palabras de `busca` en el título, el autor, la ruta o el formato. `lista` es "" (todas),
-/// "*" (favoritas), "videos", "maquina:carpeta" o "lista:x".
+/// Las canciones de la carpeta que tienen todas las palabras de `busca` en el título, el autor, la ruta o el formato. `lista` es ""
+/// (todas), "videos" o "maquina:carpeta".
 pub fn busca(db: ref Db, lista: ref Text, que: ref Text) -> Result[List[Ficha], Fallo] effects { extern, alloc, fs.read, fs.write } {
-    let mut sql = "select c.ruta, c.titulo, c.autor, c.formato, c.maquina, c.canciones, c.segundos, c.favorita from canciones c";
+    let mut sql = "select c.ruta, c.titulo, c.autor, c.formato, c.maquina, c.canciones, c.segundos, " + gusta() + " from canciones c";
     let mut v: List[Dato] = [];
-    let mut orden = " order by c.maquina, c.autor collate nocase, c.titulo collate nocase";
-    if lista == "*" {
-        sql = sql + " where c.favorita = 1";
-    } else {
-        if lista.starts_with("maquina:") {
-            // Las que están dentro de esa carpeta: "maquina:" son ocho letras.
-            sql = sql + " where substr(c.ruta, 1, length(?) - 7) = substr(?, 9) || '/'";
-            v.push(Dato.Texto(lista.copy()));
-            v.push(Dato.Texto(lista.copy()));
-        } else {
-            if lista == "" or lista == "videos" { sql = sql + (if lista == "" { " where 1" } else { " where c.formato = 'Vídeo'" }); } else {
-                sql = sql + " join en_lista e on e.ruta = c.ruta where 'lista:' || e.lista = ?";
-                v.push(Dato.Texto(lista.copy()));
-                orden = " order by e.orden";
-            }
-        }
+    if lista.starts_with("maquina:") {
+        // Las que están dentro de esa carpeta: "maquina:" son ocho letras.
+        sql = sql + " where substr(c.ruta, 1, length(?) - 7) = substr(?, 9) || '/'";
+        v.push(Dato.Texto(lista.copy()));
+        v.push(Dato.Texto(lista.copy()));
     }
-    let todo = sql + orden;
+    if lista == "videos" { sql = sql + " where c.formato = 'Vídeo'"; }
+    let todo = sql + " order by c.maquina, c.autor collate nocase, c.titulo collate nocase";
     let buscado = llano.llano(ref que);
     let palabras = buscado.split(" ");
     let mut l: List[Ficha] = [];
     for f in sqlite.consultar(ref db, ref todo, ref v)? {
         let x = ficha(ref f);
-        let mut vale = true;
-        if que != "" {
-            // Las palabras se miran aquí, y no en SQLite, porque a él "Música" y "musica" no le parecen iguales.
-            let junto = x.titulo + " " + x.autor + " " + x.ruta + " " + x.formato;
-            let donde = llano.llano(ref junto);
-            for p in palabras { if not donde.contains(p) { vale = false; } }
-        }
-        if vale { l.push(x); }
+        if que == "" or casa(ref x, ref palabras) { l.push(x); }
     }
     Ok(l)
 }
@@ -257,34 +262,6 @@ fn carpetas_de(db: ref Db, base: ref Text) -> Result[List[Text], Fallo] effects 
     Ok(l)
 }
 
-/// Los nombres de las listas propias, en orden. Una lista existe mientras tenga alguna canción.
-pub fn listas(db: ref Db) -> Result[List[Text], Fallo] effects { extern, alloc, fs.read, fs.write } {
-    let nada: List[Dato] = [];
-    let mut l: List[Text] = [];
-    for f in sqlite.consultar(ref db, ref "select distinct lista from en_lista order by lista collate nocase", ref nada)? { l.push(texto(ref f[0])); }
-    Ok(l)
-}
-
-/// Pone una canción al final de una lista. Si ya estaba, la deja donde está.
-pub fn mete(db: ref Db, lista: ref Text, ruta: ref Text) -> Result[(), Fallo] effects { extern, alloc, fs.read, fs.write } {
-    let v = [Dato.Texto(lista.copy()), Dato.Texto(ruta.copy()), Dato.Texto(lista.copy())];
-    sqlite.ejecutar(ref db, ref "insert or ignore into en_lista select ?, ?, coalesce(max(orden), 0) + 1 from en_lista where lista = ?", ref v)
-}
-
-/// Quita una canción de una lista. El fichero no se toca.
-pub fn saca(db: ref Db, lista: ref Text, ruta: ref Text) -> Result[(), Fallo] effects { extern, alloc, fs.read, fs.write } {
-    let v = [Dato.Texto(lista.copy()), Dato.Texto(ruta.copy())];
-    sqlite.ejecutar(ref db, ref "delete from en_lista where lista = ? and ruta = ?", ref v)
-}
-
-/// Cambia de sitio dos canciones de una lista.
-pub fn intercambia(db: ref Db, lista: ref Text, una: ref Text, otra: ref Text) -> Result[(), Fallo] effects { extern, alloc, fs.read, fs.write } {
-    let v = [
-        Dato.Texto(una.copy()), Dato.Texto(otra.copy()), Dato.Texto(lista.copy()), Dato.Texto(una.copy()), Dato.Texto(otra.copy()), Dato.Texto(lista.copy()),
-    ];
-    sqlite.ejecutar(ref db, ref "update en_lista set orden = (select sum(e.orden) from en_lista e where e.ruta in (?, ?) and e.lista = ?) - orden where ruta in (?, ?) and lista = ?", ref v)
-}
-
 /// La ruta de una canción de la web que ya se bajó, o "".
 pub fn de_la_web(db: ref Db, id: ref Text) -> Text effects { extern, alloc, fs.read, fs.write } {
     let v = [Dato.Texto(id.copy())];
@@ -302,12 +279,6 @@ pub fn llega_de_la_web(leer: ref Key[FsRead], db: ref Db, id: ref Text, ruta: re
     let w = [Dato.Texto(id.copy()), Dato.Texto(ruta.copy())];
     sqlite.ejecutar(ref db, ref "insert or replace into de_web values (?, ?)", ref w)?;
     Ok(true)
-}
-
-/// Marca una canción como favorita, o deja de hacerlo.
-pub fn favorita(db: ref Db, ruta: ref Text, si: Bool) -> Result[(), Fallo] effects { extern, alloc, fs.read, fs.write } {
-    let v = [Dato.Entero(if si { 1 } else { 0 }), Dato.Texto(ruta.copy())];
-    sqlite.ejecutar(ref db, ref "update canciones set favorita = ? where ruta = ?", ref v)
 }
 
 /// Apunta que se ha escuchado una vez más.
@@ -341,8 +312,9 @@ pub fn ajuste(db: ref Db, clave: ref Text) -> Result[Text, Fallo] effects { exte
 /// La ficha de un fichero, si está apuntado: ninguna o una.
 pub fn una(db: ref Db, ruta: ref Text) -> Result[List[Ficha], Fallo] effects { extern, alloc, fs.read, fs.write } {
     let v = [Dato.Texto(ruta.copy())];
+    let sql = "select c.ruta, c.titulo, c.autor, c.formato, c.maquina, c.canciones, c.segundos, " + gusta() + " from canciones c where c.ruta = ?";
     let mut l: List[Ficha] = [];
-    for f in sqlite.consultar(ref db, ref "select ruta, titulo, autor, formato, maquina, canciones, segundos, favorita from canciones where ruta = ?", ref v)? { l.push(ficha(ref f)); }
+    for f in sqlite.consultar(ref db, ref sql, ref v)? { l.push(ficha(ref f)); }
     Ok(l)
 }
 
@@ -360,6 +332,12 @@ pub fn es_video(ruta: ref Text) -> Bool effects { alloc } {
     for t in ruta.split(".") { fin = t.copy(); }
     let videos: List[Text] = ["MP4", "M4V", "WEBM", "MKV", "AVI", "MOV", "OGV", "MPG", "MPEG"];
     videos.contains(fin.to_upper())
+}
+
+/// Cuántas canciones hay en la carpeta.
+pub fn cuantas(db: ref Db) -> I64 effects { extern, alloc, fs.read, fs.write } {
+    let nada: List[Dato] = [];
+    match sqlite.entero(ref db, ref "select count(*) from canciones", ref nada) { Ok(n) => n, Err(_) => 0 }
 }
 
 /// ¿Hay algún vídeo en la colección?

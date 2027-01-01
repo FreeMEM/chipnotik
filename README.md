@@ -28,17 +28,28 @@ Only Linux on x86-64 for now.
 `Chipnotik` inside your music folder. It comes without songs: there are thousands on [Modland](https://modland.com) and
 [Aminet](https://aminet.net).
 
-To change folders from the window, click "Elegir carpeta", next to the search box, or drag the folder onto the window: it closes and
+To change folders from the window, choose another one from the three lines at the top right, or drag the folder onto the window: it closes and
 opens again there. If you drag single songs, it copies them to `añadidas`, inside your folder, and plays the first one. Songs that
 keep their samples in separate files (TFMX, for example) need all of them: drag them together.
 
-Above the list there is a filter for each folder inside yours: `amiga`, `c64`, `msx`… If everything is inside a single one, you get the
-folders inside it.
+### Search and Your library
 
-To put what is playing in a list, press "+ lista", next to the heart: you get your lists and "Lista nueva…" (new list). For any other
-song, use the right button. Songs from the web go to the lists in your account, and the ones in your folder, to lists kept in the folder.
+There are two places at the top left. "Buscar" (search) is the whole site: tunes and demos, with their filters. "Tu biblioteca" (your
+library) is what is yours:
 
-It reads the files of that folder and writes in it `coleccion.db`, with your favorites and lists, and whatever you drag. The window
+- **Favoritas** (favorites): what you mark with the heart.
+- **En este ordenador** (on this computer): the music in your folder, with a filter for each folder inside: `amiga`, `c64`, `msx`…
+- **Your playlists**: the ones you make with "Nueva lista" (new playlist). Songs from the web and from your folder fit together.
+
+Point at a song and you get a heart and three dots. The three dots, or the right button, show all you can do with it: queue it, favorite
+it or add it to a playlist. The one that is playing has the heart and "+ Lista" at the bottom. Point at a playlist and you get the button
+that plays it without opening it.
+
+All this works without an account and offline. If you connect your account, favorites and playlists are the same on the site and on your
+other machines: what you change offline is sent when the connection is back. Songs from your folder that are not on the site stay on this
+computer.
+
+It reads the files of that folder and writes in it `coleccion.db`, with your favorites and playlists, and whatever you drag. The window
 is in Spanish.
 
 | Key | What it does |
@@ -49,14 +60,15 @@ is in Spanish.
 | Shift + Left, Right | another song inside the same file |
 | Control + arrows | another file; volume |
 | Control + F | favorite |
-| right button | what you can do with a song: play it, queue it, favorite it, put it in a list |
-| Control + L | put it in a list by typing its name |
+| right button | what you can do with a song or a playlist |
+| Escape, side mouse button | back to the library |
+| Control + L | add it to a playlist |
 | Delete | take it out of the list on screen |
 | Control + K | the queue, what plays next; Enter jumps to one, Delete removes it and Control + Shift + arrows move it |
 | Control + N | add to the queue |
 | Control + O | choose another music folder |
-| Control + E | go to the web, or back to your music |
-| Tab | next folder; on the web, tunes, demos or your account |
+| Control + E | switch between search and your library |
+| Tab | next filter: the folder or, when searching, tunes or demos |
 | Control + S, R, G | shuffle, repeat, same loudness for all |
 | Control + P | show or hide the patterns, like in a tracker; if the song has none, the notes each voice is playing |
 | Control + , | preferences |
@@ -85,8 +97,8 @@ It only talks to the [Chipnotik site](https://chipnotik.freemem.space), to Modla
 you watch a video. When you have listened to a tune or a demo from the web for half a minute it tells the site which one, to count its
 plays; you can turn that off in the preferences. It says nothing about the music in your folder, and needs no account.
 
-If you have one, "mi cuenta" shows your favorites and playlists from the site, and what you change here changes there too. To connect
-it, Chipnotik shows a code and opens your browser, where you say yes: the password is never typed here. What stays on your computer is a
+If you have one, your favorites and playlists are the same here and on the site. Connect it in "Tu biblioteca", "Conecta tu cuenta":
+Chipnotik shows a code and opens your browser, where you say yes: the password is never typed here. What stays on your computer is a
 key that only works for favorites and playlists, in `~/.config/chipnotik/cuenta`. Remove it from the program itself or from your profile
 on the site. [How it works](docs/CUENTA.md), in Spanish.
 

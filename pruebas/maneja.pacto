@@ -10,7 +10,7 @@ use ventana.estilo
 // Maneja el reproductor con órdenes escritas, una por línea, como lo haría una persona:
 //
 //   escribe TEXTO   borra   intro   tab   escape   abajo N   control LETRA   clic X Y   doble X Y   derecho X Y
-//   suprime   baja (Ctrl+Mayús+Abajo)
+//   suprime   baja (Ctrl+Mayús+Abajo)   raton X Y   atras (el botón lateral)
 //   espera MILÉSIMAS   foto NOMBRE   dice
 //
 // "dice" cuenta qué hay en la lista y qué suena. Con SDL_VIDEODRIVER=dummy y SDL_AUDIODRIVER=dummy ni se ve ni se oye.
@@ -65,6 +65,8 @@ fn main(c: Key[Console], leer: Key[FsRead], escribir: Key[FsWrite], tiempo: Key[
             eventos.push(Evento.Boton(numero(ref o, 1), numero(ref o, 2), 1, true, if que == "doble" { 2 } else { 1 }));
             eventos.push(Evento.Boton(numero(ref o, 1), numero(ref o, 2), 1, false, 1));
         }
+        if que == "raton" { eventos.push(Evento.Raton(numero(ref o, 1), numero(ref o, 2))); }
+        if que == "atras" { eventos.push(Evento.Boton(0, 0, 4, true, 1)); }
         if que == "espera" { espera = numero(ref o, 1); }
         for e in eventos { retro.atiende(mut a, e.copy(), mut t, ref leer, ref escribir, ref s, ref db, ref v, 1120, 720); }
         let t0 = sdl.ahora();
@@ -86,6 +88,7 @@ fn main(c: Key[Console], leer: Key[FsRead], escribir: Key[FsWrite], tiempo: Key[
             if a.en_video { c.print("  vídeo, va por " + a.video_va.to_text() + " de " + a.video_dura.to_text() + (if a.en_marcha { "" } else { ", en pausa" })); }
         }
         if que == "foto" {
+            retro.acomoda(mut a, mut t, 720);
             retro.pinta(mut l, mut t, ref a, sdl.pendientes(ref s));
             match escribir.write_bytes(o.split(" ")[1] + ".bmp", lienzo.foto(ref l)) { Ok(_) => {}, Err(e) => { return Err(e.to_text()); }, }
         }
