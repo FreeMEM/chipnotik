@@ -11,7 +11,7 @@ use ventana.estilo
 //
 //   escribe TEXTO   borra   intro   tab   escape   abajo N   control LETRA   clic X Y   doble X Y   derecho X Y
 //   suprime   baja (Ctrl+Mayús+Abajo)   raton X Y   atras (el botón lateral)
-//   espera MILÉSIMAS   foto NOMBRE   dice
+//   espera MILÉSIMAS   foto NOMBRE   dice   tamano AN AL   barre (la pinta en muchos tamaños de ventana)
 //
 // "dice" cuenta qué hay en la lista y qué suena. Con SDL_VIDEODRIVER=dummy y SDL_AUDIODRIVER=dummy ni se ve ni se oye.
 
@@ -68,7 +68,7 @@ fn main(c: Key[Console], leer: Key[FsRead], escribir: Key[FsWrite], tiempo: Key[
         if que == "raton" { eventos.push(Evento.Raton(numero(ref o, 1), numero(ref o, 2))); }
         if que == "atras" { eventos.push(Evento.Boton(0, 0, 4, true, 1)); }
         if que == "espera" { espera = numero(ref o, 1); }
-        for e in eventos { retro.atiende(mut a, e.copy(), mut t, ref leer, ref escribir, ref s, ref db, ref v, 1120, 720); }
+        for e in eventos { retro.atiende(mut a, e.copy(), mut t, ref leer, ref escribir, ref s, ref db, ref v, l.an, l.al); }
         let t0 = sdl.ahora();
         let mut otra = true;
         while otra {
@@ -87,8 +87,26 @@ fn main(c: Key[Console], leer: Key[FsRead], escribir: Key[FsWrite], tiempo: Key[
             for x in a.sonando { c.print("  suena, va por " + (x.pos / 48).to_text() + " y dura " + (x.dura / 48).to_text()); }
             if a.en_video { c.print("  vídeo, va por " + a.video_va.to_text() + " de " + a.video_dura.to_text() + (if a.en_marcha { "" } else { ", en pausa" })); }
         }
+        if que == "tamano" { l = lienzo.nuevo(retro.ancho_minimo(numero(ref o, 1)), retro.alto_minimo(numero(ref o, 2))); }
+        // La pinta en muchos tamaños, como quien arrastra la esquina: si alguno no se puede, aquí se cierra.
+        if que == "barre" {
+            let mut an: I32 = 1;
+            let mut van: U64 = 0;
+            while an < 1500 {
+                let mut al: I32 = 1;
+                while al < 1000 {
+                    let mut otro = lienzo.nuevo(retro.ancho_minimo(an), retro.alto_minimo(al));
+                    retro.acomoda(mut a, mut t, otro.al);
+                    retro.pinta(mut otro, mut t, ref a, sdl.pendientes(ref s));
+                    van = van + 1;
+                    al = al + (if al < 400 { 399 } else { 83 });
+                }
+                an = an + (if an < 600 { 599 } else { 47 });
+            }
+            c.print("pintada en " + van.to_text() + " tamaños");
+        }
         if que == "foto" {
-            retro.acomoda(mut a, mut t, 720);
+            retro.acomoda(mut a, mut t, l.al);
             retro.pinta(mut l, mut t, ref a, sdl.pendientes(ref s));
             match escribir.write_bytes(o.split(" ")[1] + ".bmp", lienzo.foto(ref l)) { Ok(_) => {}, Err(e) => { return Err(e.to_text()); }, }
         }
