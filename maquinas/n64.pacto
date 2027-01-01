@@ -225,7 +225,8 @@ fn traduce(m: mut N64, a: U32, escribe: Bool) -> U32 {
     let p = a >> 12;
     let k = p & 63;
     // El último bit dice que ahí también se puede escribir.
-    if m.de[k] == p << 1 or m.de[k] == (p << 1 | 1) { if not escribe or m.de[k] & 1 == 1 { return m.a_que[k] | a & 4095; } }
+    let sabe = m.de[k];
+    if sabe >> 1 == p and (not escribe or sabe & 1 == 1) { return m.a_que[k] | a & 4095; }
     let asid = m.c0[10] & 255;
     for i in 0..32 {
         let mascara = m.tlb[i * 4] | 8191;

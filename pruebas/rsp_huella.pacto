@@ -1,0 +1,59 @@
+module pruebas.rsp_huella level 1
+
+use maquinas.rsp
+
+// Le da al RSP de la Nintendo 64 programas al azar: cuentas de ocho en ocho, con los acumuladores, las marcas y las divisiones, y también las
+// cargas y las órdenes normales. Saca una huella de cómo quedan los registros, las marcas y la memoria. Sirve para cambiarlo por dentro sin que
+// cambie lo que hace: tiene que seguir dando BIEN. Si se arregla algo a propósito, se pone aquí la huella nueva.
+fn azar(x: mut U64) -> U32 { x = (x * 1103515245 + 12345) & 2147483647; x >> 8 }
+fn junta(h: mut U64, x: U64) { h = (h ^ x) *% 1099511628211; }
+
+/// Una orden al azar, de las que no paran el chip ni llaman a la consola.
+fn orden(z: mut U64) -> U32 {
+    let q = azar(mut z) % 16;
+    let baja: U32 = azar(mut z) & 65535;
+    let regs: U32 = (azar(mut z) & 1023) << 16;
+    if q < 11 { return 1241513984 | regs & 31391744 | baja; }
+    if q < 12 { return 3355443200 | regs | (azar(mut z) % 12) << 11 | baja & 2047; }
+    if q < 13 { return 3892314112 | regs | (azar(mut z) % 12) << 11 | baja & 2047; }
+    if q < 14 { return 1207959552 | (azar(mut z) & 3) << 22 | regs & 2031616 | baja & 65408; }
+    if q < 15 {
+        // De registro a registro, sin los saltos ni la que para el chip.
+        let f = azar(mut z) % 16;
+        let g: U32 = if f < 8 { f } else { f + 24 };
+        return regs | baja & 65472 | g;
+    }
+    let k = azar(mut z) % 24;
+    let op: U32 = if k < 8 { k + 8 } else { if k < 14 { k + 24 } else { if k < 18 { k + 26 } else { k - 17 } } };
+    op << 26 | regs | baja
+}
+
+fn main(c: Key[Console]) -> Result[(), Text] effects { console.print, alloc } {
+    let mut z: U64 = 64;
+    let mut h: U64 = 1469598103934665603;
+    let mut ram: List[U32] = [];
+    for _i in 0..1024 { ram.push(0); }
+    let mut hechas: U64 = 0;
+    for vez in 0..600 {
+        let mut a = rsp.nuevo();
+        for i in 0..4096 { a.datos[i] = azar(mut z) & 255; }
+        for i in 0..1024 { a.codigo[i] = orden(mut z); }
+        for i in 1..32 { a.r[i] = azar(mut z) << 12 ^ azar(mut z); }
+        // Los números de los extremos son los que desbordan: que salgan a menudo.
+        for i in 0..256 {
+            let k = azar(mut z) % 12;
+            a.v[i] = if k == 0 { 32768 } else { if k == 1 { 32767 } else { if k == 2 { 65535 } else { if k == 3 { 0 } else { azar(mut z) & 65535 } } } };
+        }
+        a.estado = 0;
+        for _t in 0..16 {
+            hechas += rsp.corre(mut a, mut ram, 100);
+            for x in a.v { junta(mut h, x); }
+            for x in a.r { junta(mut h, x); }
+            junta(mut h, a.lleva); junta(mut h, a.distinto); junta(mut h, a.menor); junta(mut h, a.mayor); junta(mut h, a.extremo); junta(mut h, a.sale);
+        }
+        for x in a.datos { junta(mut h, x); }
+        if vez == 599 { junta(mut h, rsp.donde(ref a)); }
+    }
+    c.print((if h == 14360531619681416744 { "BIEN" } else { "MAL: huella " + h.to_text() }) + ", " + hechas.to_text() + " órdenes");
+    Ok(())
+}
