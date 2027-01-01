@@ -2,13 +2,17 @@ module maquinas.rsp level 1
 
 // El RSP de la Nintendo 64: un procesador pequeño que hace ocho cuentas a la vez, y que en los juegos mezcla el sonido. Lleva dentro
 // 4 KB de datos y 4 KB de programa, que copia él mismo de la memoria de la consola.
+//
+// Cada acumulador es de 48 bits, y va en dos trozos: los 32 de arriba, con signo, y los 16 de abajo. En uno de 64 bits sería más corto, pero en
+// un PowerPC de 32 cada cuenta son varias, y esto es lo que más gasta de la consola. Las cuentas que dan la vuelta (`+%`, `*%`) no se pasan: los
+// números son de 16 bits. Si se toca algo, `pruebas/rsp_huella.pacto` dice si sigue haciendo lo mismo.
 
 pub type Rsp {
     r: Array[U32, 32],
     /// Los 32 registros de ocho números, seguidos.
     v: Array[U32, 256],
-    /// Los ocho acumuladores, de 48 bits.
-    acu: Array[I64, 8],
+    /// Los ocho acumuladores: lo de arriba, con signo, y los 16 bits de abajo.
+    alto: Array[I32, 8], bajo: Array[U32, 8],
     /// Las marcas de cada una de las ocho cuentas: lo que se lleva, si eran distintos, y las dos de comparar.
     lleva: U32, distinto: U32, menor: U32, mayor: U32, extremo: U32,
     datos: Array[U8, 4096],
@@ -25,12 +29,12 @@ pub type Rsp {
     entra: U32, sale: U32, doble: Bool,
     inversos: List[U32], raices: List[U32],
     /// Qué número del segundo registro va con cada cuenta, según la manera de repartirlos.
-    reparte: Array[U64, 128],
+    reparte: Array[U32, 128],
 }
 
 /// Un RSP parado.
 pub fn nuevo() -> Rsp effects { alloc } {
-    let mut reparte: Array[U64, 128] = Array.fill(0);
+    let mut reparte: Array[U32, 128] = Array.fill(0);
     for e in 0..16 {
         for i in 0..8 {
             let q: U64 = if e < 2 { i } else { if e < 4 { (i & 6) | (e & 1) } else { if e < 8 { (i & 4) | (e & 3) } else { e & 7 } } };
@@ -49,7 +53,7 @@ pub fn nuevo() -> Rsp effects { alloc } {
         raices.push((b >> 1) & 65535);
     }
     Rsp {
-        r: Array.fill(0), v: Array.fill(0), acu: Array.fill(0), lleva: 0, distinto: 0, menor: 0, mayor: 0, extremo: 0, datos: Array.fill(0), codigo: Array.fill(0),
+        r: Array.fill(0), v: Array.fill(0), alto: Array.fill(0), bajo: Array.fill(0), lleva: 0, distinto: 0, menor: 0, mayor: 0, extremo: 0, datos: Array.fill(0), codigo: Array.fill(0),
         pc: 0, sig: 4, aqui: 0, alli: 0, estado: 1, semaforo: 0, dpc: Array.fill(0), avisa: false, entra: 0, sale: 0, doble: false,
         inversos: inversos, raices: raices, reparte: reparte,
     }
@@ -154,14 +158,15 @@ pub fn empieza_en(s: mut Rsp, a: U32) { s.pc = a & 4092; s.sig = (s.pc + 4) & 40
 
 /// Trabaja hasta que acaba o hasta que ha hecho `tope` órdenes. Dice cuántas ha hecho.
 pub fn corre(s: mut Rsp, ram: mut List[U32], tope: U64) -> U64 {
-    let mut n: U64 = 0;
-    while s.estado & 1 == 0 and n < tope {
+    let mut n: U32 = 0;
+    let cuantas: U32 = if tope > 4000000000 { 4000000000 } else { tope };
+    while n < cuantas and s.estado & 1 == 0 {
         let w = s.codigo[(s.pc >> 2) & 1023];
         let aqui = s.pc;
         s.pc = s.sig;
         s.sig = (s.pc + 4) & 4092;
         orden(mut s, mut ram, w, aqui);
-        n += 1;
+        n = n +% 1;
     }
     n
 }
@@ -170,16 +175,17 @@ fn negativo(x: U32) -> Bool { x > 2147483647 }
 
 fn orden(s: mut Rsp, ram: mut List[U32], w: U32, aqui: U32) {
     let op = w >> 26;
+    // La mitad de las órdenes son de las de ocho en ocho: van antes que nada.
+    if op == 18 { if (w >> 25) & 1 == 1 { vector(mut s, w); } else { mueve(mut s, w); } return (); }
     let a = s.r[(w >> 21) & 31];
+    if op == 50 { carga(mut s, w, a); return (); }
+    if op == 58 { descarga(mut s, w, a); return (); }
     let jt = (w >> 16) & 31;
     let b = s.r[jt];
     let im = w & 65535;
     let ims: U32 = if im > 32767 { im | 4294901760 } else { im };
     let mut x: U32 = 0;
     match op {
-        18 => { if (w >> 25) & 1 == 1 { vector(mut s, w); } else { mueve(mut s, w); } return (); },
-        50 => { carga(mut s, w, a); return (); },
-        58 => { descarga(mut s, w, a); return (); },
         0 => {
             let rd = (w >> 11) & 31;
             let n = (w >> 6) & 31;
@@ -398,74 +404,88 @@ fn descarga(s: mut Rsp, w: U32, base: U32) {
     }
 }
 
-fn con_signo(x: I64) -> I64 { (x ^ 32768) -% 32768 }
+/// Los 16 bits de un número, con su signo. Con el `&` delante, en PowerPC es una sola orden.
+fn con_signo(x: U32) -> I32 { let y: I32 = x & 65535; (y ^ 32768) -% 32768 }
 
-/// Deja un número en los 48 bits del acumulador.
-fn cabe48(x: I64) -> I64 { (x +% 140737488355328 & 281474976710655) -% 140737488355328 }
+fn corta(x: I32) -> U32 { let y = if x > 32767 { 32767 } else { if x < 0 - 32768 { 0 - 32768 } else { x } }; y & 65535 }
 
-fn corta(x: I64) -> U32 { let y = if x > 32767 { 32767 } else { if x < 0 - 32768 { 0 - 32768 } else { x } }; y & 65535 }
-
-fn corta_sin_signo(x: I64) -> U32 { if x < 0 { 0 } else { if x > 32767 { 65535 } else { x & 65535 } } }
+fn corta_sin_signo(x: I32) -> U32 { if x < 0 { 0 } else { if x > 32767 { 65535 } else { x & 65535 } } }
 
 /// La parte baja del acumulador, si la alta no se ha salido.
-fn corta_bajo(x: I64) -> U32 { let y = x >> 16; if y > 32767 { 65535 } else { if y < 0 - 32768 { 0 } else { x & 65535 } } }
+fn corta_bajo(alto: I32, bajo: U32) -> U32 { if alto > 32767 { 65535 } else { if alto < 0 - 32768 { 0 } else { bajo } } }
 
-/// Pone la parte baja del acumulador sin tocar el resto.
-fn bajo(acu: I64, x: I64) -> I64 { acu -% (acu & 65535) +% (x & 65535) }
+/// El segundo registro, ya repartido como diga la orden: tal cual, un solo número para todas las cuentas, o mitad y mitad.
+fn segundo(s: ref Rsp, vt: U32, e: U32) -> Array[U32, 8] {
+    let mut b: Array[U32, 8] = Array.fill(0);
+    if e > 7 { let x = s.v[(vt + (e & 7)) & 255]; for i in 0..8 { b[i] = x; } return b; }
+    if e < 2 { for i in 0..8 { let k: U32 = i; b[i] = s.v[(vt + k) & 255]; } return b; }
+    for i in 0..8 { let k: U32 = i; b[i] = s.v[(vt + s.reparte[(e * 8 + k) & 127]) & 255]; }
+    b
+}
+
+/// Multiplicar: `f` dice qué números llevan signo, dónde cae el resultado y si se suma a lo que había. El primer registro se lee según se
+/// escribe el de llegada: cada cuenta solo mira su número, así que da igual que sean el mismo. El segundo viene repartido, y por eso copiado.
+fn multiplica(f: U32, v: mut Array[U32, 256], vs: U32, vd: U32, b: ref Array[U32, 8], alto: mut Array[I32, 8], bajo: mut Array[U32, 8]) {
+    match f {
+        0 => { for i in 0..8 { let k: U32 = i; let a = v[(vs + k) & 255]; let p = con_signo(a) *% con_signo(b[i]); let h = (p +% 16384) >> 15; let q: U32 = p & 32767; alto[i] = h; bajo[i] = (q *% 2 +% 32768) & 65535; v[(vd + k) & 255] = corta(h); } },
+        1 => { for i in 0..8 { let k: U32 = i; let a = v[(vs + k) & 255]; let p = con_signo(a) *% con_signo(b[i]); let h = (p +% 16384) >> 15; let q: U32 = p & 32767; alto[i] = h; bajo[i] = (q *% 2 +% 32768) & 65535; v[(vd + k) & 255] = corta_sin_signo(h); } },
+        4 => { for i in 0..8 { let k: U32 = i; let a = v[(vs + k) & 255]; let x = a *% b[i] >> 16; alto[i] = 0; bajo[i] = x; v[(vd + k) & 255] = x; } },
+        5 => { for i in 0..8 { let k: U32 = i; let a = v[(vs + k) & 255]; let y: I32 = b[i] & 65535; let p = con_signo(a) *% y; let h = p >> 16; alto[i] = h; bajo[i] = p & 65535; v[(vd + k) & 255] = h & 65535; } },
+        6 => { for i in 0..8 { let k: U32 = i; let a = v[(vs + k) & 255]; let y: I32 = a & 65535; let p = y *% con_signo(b[i]); let x: U32 = p & 65535; alto[i] = p >> 16; bajo[i] = x; v[(vd + k) & 255] = x; } },
+        7 => { for i in 0..8 { let k: U32 = i; let a = v[(vs + k) & 255]; let p = con_signo(a) *% con_signo(b[i]); alto[i] = p; bajo[i] = 0; v[(vd + k) & 255] = corta(p); } },
+        8 => { for i in 0..8 { let k: U32 = i; let a = v[(vs + k) & 255]; let p = con_signo(a) *% con_signo(b[i]); let q: U32 = p & 32767; let l = bajo[i] +% q *% 2; let u: I32 = l >> 16; let h = alto[i] +% (p >> 15) +% u; alto[i] = h; bajo[i] = l & 65535; v[(vd + k) & 255] = corta(h); } },
+        9 => { for i in 0..8 { let k: U32 = i; let a = v[(vs + k) & 255]; let p = con_signo(a) *% con_signo(b[i]); let q: U32 = p & 32767; let l = bajo[i] +% q *% 2; let u: I32 = l >> 16; let h = alto[i] +% (p >> 15) +% u; alto[i] = h; bajo[i] = l & 65535; v[(vd + k) & 255] = corta_sin_signo(h); } },
+        12 => { for i in 0..8 { let k: U32 = i; let a = v[(vs + k) & 255]; let l = bajo[i] +% (a *% b[i] >> 16); let u: I32 = l >> 16; let h = alto[i] +% u; let x = l & 65535; alto[i] = h; bajo[i] = x; v[(vd + k) & 255] = corta_bajo(h, x); } },
+        13 => { for i in 0..8 { let k: U32 = i; let a = v[(vs + k) & 255]; let y: I32 = b[i] & 65535; let p = con_signo(a) *% y; let q: U32 = p & 65535; let l = bajo[i] +% q; let u: I32 = l >> 16; let h = alto[i] +% (p >> 16) +% u; alto[i] = h; bajo[i] = l & 65535; v[(vd + k) & 255] = corta(h); } },
+        14 => { for i in 0..8 { let k: U32 = i; let a = v[(vs + k) & 255]; let y: I32 = a & 65535; let p = y *% con_signo(b[i]); let q: U32 = p & 65535; let l = bajo[i] +% q; let u: I32 = l >> 16; let h = alto[i] +% (p >> 16) +% u; let x = l & 65535; alto[i] = h; bajo[i] = x; v[(vd + k) & 255] = corta_bajo(h, x); } },
+        _ => { for i in 0..8 { let k: U32 = i; let a = v[(vs + k) & 255]; let h = alto[i] +% con_signo(a) *% con_signo(b[i]); alto[i] = h; v[(vd + k) & 255] = corta(h); } },
+    }
+}
 
 fn vector(s: mut Rsp, w: U32) {
     let f = w & 63;
-    let e: U64 = (w >> 21) & 15;
-    let vt: U64 = ((w >> 16) & 31) * 8;
-    let vs: U64 = ((w >> 11) & 31) * 8;
-    let vd: U64 = ((w >> 6) & 31) * 8;
     if f > 47 { sola(mut s, w); return (); }
-    let mut a: Array[I64, 8] = Array.fill(0);
-    let mut b: Array[I64, 8] = Array.fill(0);
-    for i in 0..8 { a[i] = s.v[(vs + i) & 255]; b[i] = s.v[(vt + s.reparte[(e * 8 + i) & 127]) & 255]; }
+    let e = (w >> 21) & 15;
+    let vs = ((w >> 11) & 31) * 8;
+    let vd = ((w >> 6) & 31) * 8;
+    let b = segundo(ref s, ((w >> 16) & 31) * 8, e);
     if f < 16 {
-        match f {
-            0 => { for i in 0..8 { let x = con_signo(a[i]) *% con_signo(b[i]) *% 2 +% 32768; s.acu[i] = x; s.v[(vd + i) & 255] = corta(x >> 16); } },
-            1 => { for i in 0..8 { let x = con_signo(a[i]) *% con_signo(b[i]) *% 2 +% 32768; s.acu[i] = x; s.v[(vd + i) & 255] = corta_sin_signo(x >> 16); } },
-            4 => { for i in 0..8 { let x = a[i] *% b[i] >> 16; s.acu[i] = x; s.v[(vd + i) & 255] = x & 65535; } },
-            5 => { for i in 0..8 { let x = con_signo(a[i]) *% b[i]; s.acu[i] = x; s.v[(vd + i) & 255] = (x >> 16) & 65535; } },
-            6 => { for i in 0..8 { let x = a[i] *% con_signo(b[i]); s.acu[i] = x; s.v[(vd + i) & 255] = x & 65535; } },
-            7 => { for i in 0..8 { let x = con_signo(a[i]) *% con_signo(b[i]); s.acu[i] = x *% 65536; s.v[(vd + i) & 255] = corta(x); } },
-            8 => { for i in 0..8 { let x = cabe48(s.acu[i] +% con_signo(a[i]) *% con_signo(b[i]) *% 2); s.acu[i] = x; s.v[(vd + i) & 255] = corta(x >> 16); } },
-            9 => { for i in 0..8 { let x = cabe48(s.acu[i] +% con_signo(a[i]) *% con_signo(b[i]) *% 2); s.acu[i] = x; s.v[(vd + i) & 255] = corta_sin_signo(x >> 16); } },
-            12 => { for i in 0..8 { let x = cabe48(s.acu[i] +% (a[i] *% b[i] >> 16)); s.acu[i] = x; s.v[(vd + i) & 255] = corta_bajo(x); } },
-            13 => { for i in 0..8 { let x = cabe48(s.acu[i] +% con_signo(a[i]) *% b[i]); s.acu[i] = x; s.v[(vd + i) & 255] = corta(x >> 16); } },
-            14 => { for i in 0..8 { let x = cabe48(s.acu[i] +% a[i] *% con_signo(b[i])); s.acu[i] = x; s.v[(vd + i) & 255] = corta_bajo(x); } },
-            15 => { for i in 0..8 { let x = cabe48(s.acu[i] +% con_signo(a[i]) *% con_signo(b[i]) *% 65536); s.acu[i] = x; s.v[(vd + i) & 255] = corta(x >> 16); } },
-            _ => {},
-        }
+        // Las cuatro que no existen no hacen nada.
+        if f == 2 or f == 3 or f == 10 or f == 11 { return (); }
+        multiplica(f, mut s.v, vs, vd, ref b, mut s.alto, mut s.bajo);
         return ();
     }
-    let mut d: Array[I64, 8] = Array.fill(0);
+    let mut a: Array[U32, 8] = Array.fill(0);
+    for i in 0..8 { let k: U32 = i; a[i] = s.v[(vs + k) & 255]; }
+    let mut d: Array[U32, 8] = Array.fill(0);
+    if f == 29 {
+        for i in 0..8 { d[i] = if e == 8 { let x: U32 = s.alto[i] >> 16 & 65535; x } else { if e == 9 { let x: U32 = s.alto[i] & 65535; x } else { if e == 10 { s.bajo[i] } else { 0 } } }; }
+    } else { otras(mut s, f, ref a, ref b, mut d); }
+    for i in 0..8 { let k: U32 = i; s.v[(vd + k) & 255] = d[i]; }
+}
+
+/// Sumar, restar, comparar y las de bits. Dejan en el acumulador la cuenta y en `d` lo que va al registro.
+fn otras(s: mut Rsp, f: U32, a: ref Array[U32, 8], b: ref Array[U32, 8], d: mut Array[U32, 8]) {
     match f {
-        16 => { for i in 0..8 { let x = con_signo(a[i]) + con_signo(b[i]) + (s.lleva >> i & 1); s.acu[i] = bajo(s.acu[i], x); s.v[(vd + i) & 255] = corta(x); } s.lleva = 0; s.distinto = 0; return (); },
-        17 => { for i in 0..8 { let q: I64 = s.lleva >> i & 1; let x = con_signo(a[i]) - con_signo(b[i]) - q; s.acu[i] = bajo(s.acu[i], x); s.v[(vd + i) & 255] = corta(x); } s.lleva = 0; s.distinto = 0; return (); },
+        16 => { for i in 0..8 { let q: I32 = s.lleva >> i & 1; let x = con_signo(a[i]) +% con_signo(b[i]) +% q; s.bajo[i] = x & 65535; d[i] = corta(x); } s.lleva = 0; s.distinto = 0; return (); },
+        17 => { for i in 0..8 { let q: I32 = s.lleva >> i & 1; let x = con_signo(a[i]) -% con_signo(b[i]) -% q; s.bajo[i] = x & 65535; d[i] = corta(x); } s.lleva = 0; s.distinto = 0; return (); },
         19 => {
             for i in 0..8 {
                 let x = con_signo(a[i]);
                 let y = con_signo(b[i]);
-                let z = if x < 0 { 0 - y } else { if x == 0 { 0 } else { y } };
-                s.acu[i] = bajo(s.acu[i], z);
-                s.v[(vd + i) & 255] = corta(z);
+                let z = if x < 0 { 0 -% y } else { if x == 0 { 0 } else { y } };
+                s.bajo[i] = z & 65535;
+                d[i] = corta(z);
             }
             return ();
         },
-        20 => { let mut q: U32 = 0; for i in 0..8 { let x = a[i] + b[i]; d[i] = x; if x > 65535 { q = q | 1 << i; } } s.lleva = q; s.distinto = 0; },
+        20 => { let mut q: U32 = 0; for i in 0..8 { let x = a[i] +% b[i]; d[i] = x & 65535; if x > 65535 { q = q | 1 << i; } } s.lleva = q; s.distinto = 0; },
         21 => {
             let mut q: U32 = 0;
             let mut n: U32 = 0;
-            for i in 0..8 { let x = a[i] - b[i]; d[i] = x; if x < 0 { q = q | 1 << i; } if x != 0 { n = n | 1 << i; } }
+            for i in 0..8 { let x = a[i]; let y = b[i]; d[i] = (x -% y) & 65535; if x < y { q = q | 1 << i; } if x != y { n = n | 1 << i; } }
             s.lleva = q;
             s.distinto = n;
-        },
-        29 => {
-            for i in 0..8 { let x = s.acu[i]; s.v[(vd + i) & 255] = if e == 8 { (x >> 32) & 65535 } else { if e == 9 { (x >> 16) & 65535 } else { if e == 10 { x & 65535 } else { 0 } } }; }
-            return ();
         },
         32 => { compara(mut s, ref a, ref b, mut d, 0); },
         33 => { compara(mut s, ref a, ref b, mut d, 1); },
@@ -478,12 +498,12 @@ fn vector(s: mut Rsp, w: U32) {
                 let m: U32 = 1 << i;
                 if s.lleva & m != 0 {
                     if s.distinto & m == 0 {
-                        let x = a[i] + b[i];
+                        let x = a[i] +% b[i];
                         let cero = x & 65535 == 0;
                         let si = if s.extremo & m != 0 { cero or x < 65536 } else { cero and x < 65536 };
                         le = if si { le | m } else { le & (255 ^ m) };
                     }
-                    d[i] = if le & m != 0 { 0 - b[i] } else { a[i] };
+                    d[i] = if le & m != 0 { (0 -% b[i]) & 65535 } else { a[i] };
                 } else {
                     if s.distinto & m == 0 { ge = if a[i] >= b[i] { ge | m } else { ge & (255 ^ m) }; }
                     d[i] = if ge & m != 0 { b[i] } else { a[i] };
@@ -506,14 +526,14 @@ fn vector(s: mut Rsp, w: U32) {
                 let x = con_signo(a[i]);
                 let y = con_signo(b[i]);
                 if (a[i] ^ b[i]) & 32768 != 0 {
-                    let z = x + y;
+                    let z = x +% y;
                     co = co | m;
                     if y < 0 { ge = ge | m; }
-                    if z <= 0 { le = le | m; d[i] = 0 - b[i]; } else { d[i] = a[i]; }
+                    if z <= 0 { le = le | m; d[i] = (0 -% b[i]) & 65535; } else { d[i] = a[i]; }
                     if z == 0 - 1 { ex = ex | m; }
                     if z != 0 and a[i] != (b[i] ^ 65535) { ne = ne | m; }
                 } else {
-                    let z = x - y;
+                    let z = x -% y;
                     if y < 0 { le = le | m; }
                     if z >= 0 { ge = ge | m; d[i] = b[i]; } else { d[i] = a[i]; }
                     if z != 0 and a[i] != (b[i] ^ 65535) { ne = ne | m; }
@@ -534,10 +554,10 @@ fn vector(s: mut Rsp, w: U32) {
                 let y = con_signo(b[i]);
                 if (a[i] ^ b[i]) & 32768 != 0 {
                     if y < 0 { ge = ge | m; }
-                    if x + y + 1 <= 0 { le = le | m; d[i] = b[i] ^ 65535; } else { d[i] = a[i]; }
+                    if x +% y < 0 { le = le | m; d[i] = b[i] ^ 65535; } else { d[i] = a[i]; }
                 } else {
                     if y < 0 { le = le | m; }
-                    if x - y >= 0 { ge = ge | m; d[i] = b[i]; } else { d[i] = a[i]; }
+                    if x >= y { ge = ge | m; d[i] = b[i]; } else { d[i] = a[i]; }
                 }
             }
             s.menor = le;
@@ -554,13 +574,13 @@ fn vector(s: mut Rsp, w: U32) {
         44 => { for i in 0..8 { d[i] = a[i] ^ b[i]; } },
         45 => { for i in 0..8 { d[i] = a[i] ^ b[i] ^ 65535; } },
         // Las que no existen suman sin guardar nada.
-        _ => { for i in 0..8 { let x = a[i] + b[i]; s.acu[i] = bajo(s.acu[i], x); s.v[(vd + i) & 255] = 0; } return (); },
+        _ => { for i in 0..8 { s.bajo[i] = (a[i] +% b[i]) & 65535; d[i] = 0; } return (); },
     }
-    for i in 0..8 { s.acu[i] = bajo(s.acu[i], d[i]); s.v[(vd + i) & 255] = d[i] & 65535; }
+    for i in 0..8 { s.bajo[i] = d[i]; }
 }
 
 /// Las cuatro comparaciones: menor, igual, distinto y mayor o igual.
-fn compara(s: mut Rsp, a: ref Array[I64, 8], b: ref Array[I64, 8], d: mut Array[I64, 8], cual: U32) {
+fn compara(s: mut Rsp, a: ref Array[U32, 8], b: ref Array[U32, 8], d: mut Array[U32, 8], cual: U32) {
     let mut q: U32 = 0;
     for i in 0..8 {
         let m: U32 = 1 << i;
@@ -580,10 +600,10 @@ fn compara(s: mut Rsp, a: ref Array[I64, 8], b: ref Array[I64, 8], d: mut Array[
 /// Las que hacen una sola cuenta: dividir, la raíz y mover un número.
 fn sola(s: mut Rsp, w: U32) {
     let f = w & 63;
-    let e: U64 = (w >> 21) & 15;
-    let vt: U64 = ((w >> 16) & 31) * 8;
-    let de: U64 = (w >> 11) & 7;
-    let vd: U64 = ((w >> 6) & 31) * 8;
+    let e = (w >> 21) & 15;
+    let vt = ((w >> 16) & 31) * 8;
+    let de = (w >> 11) & 7;
+    let vd = ((w >> 6) & 31) * 8;
     if f > 54 { return (); }
     let x = s.v[(vt + (e & 7)) & 255];
     let mut y: U32 = 0;
@@ -599,7 +619,8 @@ fn sola(s: mut Rsp, w: U32) {
             y = s.sale & 65535;
         },
     }
-    for i in 0..8 { let q: I64 = s.v[(vt + s.reparte[(e * 8 + i) & 127]) & 255]; s.acu[i] = bajo(s.acu[i], q); }
+    let b = segundo(ref s, vt, e);
+    for i in 0..8 { s.bajo[i] = b[i]; }
     s.v[(vd + de) & 255] = y;
 }
 
