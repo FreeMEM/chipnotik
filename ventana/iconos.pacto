@@ -255,13 +255,19 @@ pub fn pequeno(l: mut Lienzo, cual: U32, x: I32, y: I32, color: U32, debajo: U32
     }
 }
 
+/// Lo que miden de alto las tres barras de la que suena.
+pub fn altos_barras(fuerza: F32) -> Array[I32, 3] {
+    let f = if fuerza < 0.0 { 0.0 } else { if fuerza > 1.0 { 1.0 } else { fuerza } };
+    let r: Array[I32, 3] = [(4.0 + 7.0 * f).to_i64(), (4.0 + 10.0 * f).to_i64(), (4.0 + 4.5 * f).to_i64()];
+    r
+}
+
 /// Tres barras que suben y bajan con la música, en la que suena. `fuerza` va de 0 a 1, y quietas son 0.
 pub fn barras(l: mut Lienzo, x: I32, y: I32, fuerza: F32, color: U32) {
-    let f = if fuerza < 0.0 { 0.0 } else { if fuerza > 1.0 { 1.0 } else { fuerza } };
-    let altos: Array[F32, 3] = [0.7, 1.0, 0.45];
+    let altos = altos_barras(fuerza);
     for i in 0..3 {
         let c: I32 = i;
-        let alto: I32 = (4.0 + 10.0 * f * altos[i]).to_i64();
+        let alto = altos[i];
         lienzo.caja(mut l, x + c * 4, y - alto, 3, alto, color);
     }
 }

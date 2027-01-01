@@ -12,6 +12,7 @@ use ventana.estilo
 //   escribe TEXTO   borra   intro   tab   escape   abajo N   control LETRA   clic X Y   doble X Y   derecho X Y
 //   suprime   baja (Ctrl+Mayús+Abajo)   raton X Y   atras (el botón lateral)
 //   espera MILÉSIMAS   foto NOMBRE   dice   tamano AN AL   barre (la pinta en muchos tamaños de ventana)
+//   compara CUADROS (pintar solo lo que se mueve da lo mismo que pintarlo todo)
 //
 // "dice" cuenta qué hay en la lista y qué suena. Con SDL_VIDEODRIVER=dummy y SDL_AUDIODRIVER=dummy ni se ve ni se oye.
 
@@ -104,6 +105,43 @@ fn main(c: Key[Console], leer: Key[FsRead], escribir: Key[FsWrite], tiempo: Key[
                 an = an + (if an < 600 { 599 } else { 47 });
             }
             c.print("pintada en " + van.to_text() + " tamaños");
+        }
+        // N cuadros seguidos, pintando solo lo que se mueve y pintándolo todo en otro lienzo: tienen que salir iguales, punto por punto.
+        if que == "compara" {
+            let mut p = retro.sin_pintar();
+            let mut otro = lienzo.nuevo(l.an, l.al);
+            let mut enteros: U64 = 0;
+            let mut iguales: U64 = 0;
+            let mut trozos: U64 = 0;
+            let mut mal: U64 = 0;
+            let mut uno: U64 = 0;
+            let mut dos: U64 = 0;
+            for k in 0..numero(ref o, 1) {
+                let t0 = sdl.ahora();
+                while sdl.ahora() - t0 < 33 {
+                    retro.alimenta(mut a, ref leer, ref s, ref db);
+                    retro.mira(mut a, ref leer, ref s, ref db);
+                    let _n = retro.mira_web(mut a, ref leer, ref escribir, ref s, ref db);
+                    sdl.esperar(4);
+                }
+                retro.acomoda(mut a, mut t, l.al);
+                let van = sdl.pendientes(ref s);
+                let t1 = tiempo.now_ms();
+                // Sin el repaso de cada segundo, que taparía lo que se olvide.
+                retro.repinta(mut l, mut t, ref a, van, mut p, k == 0, 5);
+                let t2 = tiempo.now_ms();
+                retro.pinta(mut otro, mut t, ref a, van);
+                let t3 = tiempo.now_ms();
+                uno += t2 - t1;
+                dos += t3 - t2;
+                if p.trozos.len() == 0 { iguales += 1; } else { if p.trozos[2] == l.an { enteros += 1; } else { trozos += p.trozos.len() / 4; } }
+                let mut distintos: U64 = 0;
+                let mut donde = "";
+                let fila: U64 = l.an;
+                for i in 0..l.px.len() { if l.px[i] != otro.px[i] { distintos += 1; if distintos < 5 { donde = donde + " " + (i % fila).to_text() + "," + (i / fila).to_text(); } } }
+                if distintos > 0 { mal += 1; if mal < 4 { c.print("  cuadro " + k.to_text() + ": " + distintos.to_text() + " puntos distintos, los primeros en" + donde); } }
+            }
+            c.print("compara: " + mal.to_text() + " cuadros distintos, " + enteros.to_text() + " enteros, " + iguales.to_text() + " sin nada, " + trozos.to_text() + " trozos; " + uno.to_text() + " ms contra " + dos.to_text());
         }
         if que == "foto" {
             retro.acomoda(mut a, mut t, l.al);
