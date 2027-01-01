@@ -14,6 +14,13 @@ pub fn es(d: ref List[U8]) -> Bool effects { alloc } {
     bytes.u32b(ref d, 8) > 0 and bytes.u32b(ref d, 8) <= 128 and bytes.u8(ref d, 12) <= 15 and bytes.u8(ref d, 142) <= 127
 }
 
+/// ¿Es un patrón sin nada escrito?
+fn mudo(d: ref List[U8], celdas: U64, patron: U64) -> Bool {
+    let base = celdas + patron * 512;
+    for i in base..base + 512 { if d[i] != 0 { return false; } }
+    true
+}
+
 /// Lee un TCB.
 pub fn leer(d: ref List[U8]) -> Option[Modulo] effects { alloc } {
     if not es(ref d) { return None; }
@@ -37,6 +44,8 @@ pub fn leer(d: ref List[U8]) -> Option[Modulo] effects { alloc } {
         let o: U32 = bytes.u8(ref d, 14 + i);
         if o < patrones { m.ordenes.push(o); }
     }
+    // Algunas acaban en un minuto de patrones vacíos: se deja uno, para que se apague lo que suena.
+    while m.ordenes.len() > 2 and mudo(ref d, celdas, m.ordenes[m.ordenes.len() - 1]) and mudo(ref d, celdas, m.ordenes[m.ordenes.len() - 2]) { let _o = m.ordenes.pop(); }
     if m.ordenes.len() == 0 { return None; }
     let guarda = nueva and bytes.u16b(ref d, valores + 22) == 2;
     for q in 0..patrones {
