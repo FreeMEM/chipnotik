@@ -48,6 +48,7 @@ PactoVentana *pacto_sdl_abre(const uint8_t *titulo, int32_t an, int32_t al) {
     PactoVentana *v = calloc(1, sizeof *v);
     if (!v) { SDL_QuitSubSystem(SDL_INIT_VIDEO); return NULL; }
     v->w = SDL_CreateWindow((const char *)titulo, an, al, SDL_WINDOW_RESIZABLE);
+    if (v->w) SDL_SetWindowMinimumSize(v->w, 700, 420);         // (el de retro.ancho_minimo y alto_minimo; no todos los escritorios hacen caso)
     // En X11 nadie avisa de que la ventana está en otro escritorio, y enseñar un cuadro esperando a la pantalla puede tardar
     // entonces un segundo entero: el sonido se quedaría sin nada. Allí se copian los píxeles y no se espera.
     const char *sistema = SDL_GetCurrentVideoDriver();
@@ -122,7 +123,9 @@ static void pinta_capa(PactoVentana *v) {
 }
 
 static bool presenta(PactoVentana *v) {
-    if (!SDL_RenderClear(v->r) || !SDL_RenderTexture(v->r, v->lienzo, NULL, NULL)) return false;
+    // Un punto del lienzo es uno de la ventana: si la ventana es menor, se ve hasta donde quepa, sin encogerlo.
+    SDL_FRect donde = { 0, 0, (float)v->an, (float)v->al };
+    if (!SDL_RenderClear(v->r) || !SDL_RenderTexture(v->r, v->lienzo, NULL, &donde)) return false;
     pinta_capa(v);
     return SDL_RenderPresent(v->r);
 }

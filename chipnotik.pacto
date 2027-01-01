@@ -38,8 +38,12 @@ fn main(salida: Key[Console], leer: Key[FsRead], escribir: Key[FsWrite], tiempo:
         let visible = sdl.se_ve(ref v);
         if not quieto or visible and not se_veia { cambia = true; }
         se_veia = visible;
-        let m = sdl.tamano(ref v);
-        if m[0] != l.an or m[1] != l.al { if m[0] > 0 and m[1] > 0 { l = lienzo.nuevo(m[0], m[1]); cambia = true; } }
+        let mide = sdl.tamano(ref v);
+        if mide[0] > 0 and mide[1] > 0 {
+            let an = retro.ancho_minimo(mide[0]);
+            let al = retro.alto_minimo(mide[1]);
+            if an != l.an or al != l.al { l = lienzo.nuevo(an, al); cambia = true; }
+        }
         // Sesenta cuadros por segundo como mucho mientras alguien la maneja o hay algo que preparar; si solo suena, treinta.
         let prepara = a.faltan.len() + a.llegan.len() + a.mide.len() + a.vueltas.len() > 0;
         let ritmo: U64 = if prepara or sdl.ahora() - tocada < 1000 { 16 } else { 33 };
