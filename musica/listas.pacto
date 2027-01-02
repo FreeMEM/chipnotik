@@ -169,6 +169,25 @@ pub fn intercambia(db: ref Db, n: I64, una: ref Text, otra: ref Text) -> Result[
     Ok(())
 }
 
+/// Lleva una canción de una lista al puesto que tiene otra; las que hay en medio se corren uno. En las favoritas no hace nada.
+pub fn lleva(db: ref Db, n: I64, una: ref Text, donde: ref Text) -> Result[(), Fallo] effects { extern, alloc, fs.read, fs.write } {
+    if n == 0 or una == donde { return Ok(()); }
+    let mut sitios: List[I64] = [];
+    for r in [una.copy(), donde.copy()] {
+        let v = [Dato.Entero(n), Dato.Texto(r.copy())];
+        for f in sqlite.consultar(ref db, ref "select orden from piezas where lista = ? and ruta = ?", ref v)? { sitios.push(coleccion.entero(ref f[0])); }
+    }
+    if sitios.len() != 2 { return Ok(()); }
+    let de = sitios[0];
+    let a = sitios[1];
+    let baja = a > de;
+    haz(ref db, "update piezas set orden = case when ruta = ? then ? else orden + ? end where lista = ? and orden between ? and ?", [
+        Dato.Texto(una.copy()), Dato.Entero(a), Dato.Entero(if baja { -1 } else { 1 }), Dato.Entero(n), Dato.Entero(if baja { de } else { a }), Dato.Entero(if baja { a } else { de }),
+    ])?;
+    if codigo(ref db, n)? != "" and es_web(ref una) { apunta(ref db, "orden", n, "")?; }
+    Ok(())
+}
+
 /// Le cambia el nombre. Da falso si no vale o ya hay otra que se llama así.
 pub fn nombra(db: ref Db, n: I64, nombre: ref Text) -> Result[Bool, Fallo] effects { extern, alloc, fs.read, fs.write } {
     let t = nombre.trim().copy();

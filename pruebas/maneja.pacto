@@ -10,7 +10,7 @@ use ventana.estilo
 // Maneja el reproductor con órdenes escritas, una por línea, como lo haría una persona:
 //
 //   escribe TEXTO   borra   intro   tab   escape   abajo N   control LETRA   clic X Y   doble X Y   derecho X Y
-//   suprime   baja (Ctrl+Mayús+Abajo)   raton X Y   atras (el botón lateral)
+//   suprime   baja (Ctrl+Mayús+Abajo)   raton X Y   atras (el botón lateral)   coge X Y   suelta X Y
 //   espera MILÉSIMAS   foto NOMBRE   dice   tamano AN AL   barre (la pinta en muchos tamaños de ventana)
 //   compara CUADROS (pintar solo lo que se mueve da lo mismo que pintarlo todo)
 //
@@ -67,6 +67,10 @@ fn main(c: Key[Console], leer: Key[FsRead], escribir: Key[FsWrite], tiempo: Key[
             eventos.push(Evento.Boton(numero(ref o, 1), numero(ref o, 2), 1, false, 1));
         }
         if que == "raton" { eventos.push(Evento.Raton(numero(ref o, 1), numero(ref o, 2))); }
+        if que == "coge" or que == "suelta" {
+            eventos.push(Evento.Raton(numero(ref o, 1), numero(ref o, 2)));
+            eventos.push(Evento.Boton(numero(ref o, 1), numero(ref o, 2), 1, que == "coge", 1));
+        }
         if que == "atras" { eventos.push(Evento.Boton(0, 0, 4, true, 1)); }
         if que == "espera" { espera = numero(ref o, 1); }
         for e in eventos { retro.atiende(mut a, e.copy(), mut t, ref leer, ref escribir, ref s, ref db, ref v, l.an, l.al); }

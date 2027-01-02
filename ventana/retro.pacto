@@ -45,7 +45,7 @@ use musica.vueltas.{Buscador}
 //
 // Escribir busca en lo que se ve. Intro toca, el espacio para y sigue, las flechas mueven la lista y saltan diez segundos. Ctrl+L, el
 // botón derecho o los tres puntos de una canción abren el menú para meterla en una lista; con mayúsculas, Ctrl+L mete todas las que se
-// ven. Dentro de una lista, Supr quita una y Ctrl+Mayús con las flechas la cambia de sitio.
+// ven. Dentro de una lista, Supr quita una, y se cambia de sitio arrastrándola o con Ctrl+Mayús y las flechas.
 //
 // Ctrl+O o el botón "Elegir carpeta" elige otra carpeta de música. La llave del programa es la de una carpeta y no puede crecer: el
 // programa acaba y dice cuál quiere (`mudanza`), y quien lo lanzó lo abre en ella. Una carpeta arrastrada hace lo mismo; un
@@ -194,8 +194,13 @@ pub type App {
     completa: Bool,
     raton_x: I32,
     raton_y: I32,
-    /// Qué se arrastra: 0 nada, 1 el tiempo, 2 el volumen.
+    /// Qué se arrastra: 0 nada, 1 el tiempo, 2 el volumen, 3 una canción de la lista.
     arrastra: U32,
+    /// La canción que se ha cogido para cambiarla de sitio: su fila más uno, o 0; cuál es, a qué altura se cogió y cuándo se corrió la lista.
+    coge: U64,
+    cogida: Text,
+    coge_y: I32,
+    corrida: U64,
     acaba: Bool,
     /// Qué se ve a la izquierda, y qué se veía la última vez de la biblioteca.
     lugar: U32,
@@ -1348,16 +1353,104 @@ fn quita_de_lista(a: mut App, db: ref Db) effects { extern, alloc, clock.read, f
     sigue_en(mut a, ref db);
 }
 
+/// ¿Se puede cambiar el orden de lo que se ve? En la cola, sí; y en una lista, si se ve entera y como está.
+fn se_ordena(a: ref App) -> Bool { a.fichas.len() > 1 and (a.en_cola or a.lugar == la_lista() and a.lista != 0 and a.busca == "" and a.orden == 0) }
+
 fn cambia_de_sitio(a: mut App, db: ref Db, abajo: Bool, filas: U64) effects { extern, alloc, clock.read, fs.read, fs.write } {
     if a.en_cola { mueve_en_cola(mut a, ref db, abajo, filas); return (); }
-    // Solo tiene sentido en una lista que se ve entera y como está.
-    if a.lugar != la_lista() or a.lista == 0 or a.busca != "" or a.orden != 0 or a.fichas.len() < 2 { return (); }
+    if not se_ordena(ref a) { return (); }
     if (abajo and a.elegida + 1 >= a.fichas.len()) or (not abajo and a.elegida == 0) { return (); }
     let otra = if abajo { a.elegida + 1 } else { a.elegida - 1 };
     let _i = listas.intercambia(ref db, a.lista, ref a.fichas[a.elegida].ruta, ref a.fichas[otra].ruta);
     igualar.cambiado(mut a.igual);
     refresca(mut a, ref db);
     mueve(mut a, if abajo { 1 } else { -1 }, filas);
+}
+
+// ---- Cambiar de sitio arrastrando
+
+/// Coge la de esa fila. La que suena va siempre la primera en la cola, y de ahí no se mueve.
+fn coge(a: mut App, i: U64, y: I32) effects { alloc } requires i < a.fichas.len() "hay una canción ahí" {
+    if not se_ordena(ref a) or a.en_cola and i == 0 { return (); }
+    a.coge = i + 1;
+    a.cogida = a.fichas[i].ruta.copy();
+    a.coge_y = y;
+}
+
+fn deja_de_arrastrar(a: mut App) { a.coge = 0; a.arrastra = 0; }
+
+/// Delante de qué fila caería si se soltara ahora: de 0 a cuantas haya. -1 es que está fuera de la lista.
+fn cae(a: ref App, arriba: I32, al: I32) -> I64 {
+    if a.raton_x < 0 or a.raton_x >= ancho_lista() or a.raton_y < arriba - 40 or a.raton_y >= al { return -1; }
+    let alto = alto_fila(ref a);
+    let k: U64 = (menor(mayor(a.raton_y, arriba), al - 29) - arriba + alto / 2) / alto;
+    let n = a.fichas.len();
+    let g = if a.primera + k < n { a.primera + k } else { n };
+    if a.en_cola and g == 0 { 1 } else { g }
+}
+
+/// La suelta donde está el ratón. Si entretanto la lista ha cambiado, no hace nada.
+fn suelta_fila(a: mut App, db: ref Db, arriba: I32, al: I32) effects { extern, alloc, clock.read, fs.read, fs.write } {
+    let g = cae(ref a, arriba, al);
+    let cual = a.coge;
+    deja_de_arrastrar(mut a);
+    if cual == 0 or cual > a.fichas.len() or g < 0 or not se_ordena(ref a) { return (); }
+    let de = cual - 1;
+    if a.fichas[de].ruta != a.cogida { return (); }
+    let hueco: U64 = g;
+    // Al irse de arriba, las de debajo suben una.
+    let a_cual = if hueco > de { hueco - 1 } else { hueco };
+    if a_cual == de or a_cual >= a.fichas.len() { return (); }
+    if a.en_cola {
+        let sale = a.va + de;
+        if sale >= a.cola.len() or a.cola[sale] != a.cogida { return (); }
+        let mut nueva: List[Text] = [];
+        for i in 0..a.cola.len() { if i != sale { nueva.push(a.cola[i].copy()); } }
+        a.cola = nueva;
+        let ruta = a.cogida.copy();
+        let sitio = a.va + a_cual;
+        mete_en_cola(mut a, sitio, ref ruta);
+    } else {
+        let _l = listas.lleva(ref db, a.lista, ref a.cogida, ref a.fichas[a_cual].ruta);
+        igualar.cambiado(mut a.igual);
+    }
+    a.elegida = a_cual;
+    refresca(mut a, ref db);
+}
+
+/// Con una cogida y el ratón en el borde, la lista corre sola.
+fn corre_lista(a: mut App, arriba: I32, al: I32) effects { extern, clock.read } {
+    if a.arrastra != 3 or sdl.ahora() - a.corrida < 60 { return (); }
+    let n = a.fichas.len();
+    if a.raton_y < arriba + 14 and a.primera > 0 { a.primera -= 1; a.corrida = sdl.ahora(); }
+    if a.raton_y > al - 28 - 14 and a.primera + filas_que_caben(ref a, al, arriba) < n { a.primera += 1; a.corrida = sdl.ahora(); }
+}
+
+/// ¿Se está arrastrando una canción? Entonces no se puede dormir: en los bordes la lista corre aunque el ratón esté quieto.
+pub fn arrastrando(a: ref App) -> Bool { a.arrastra == 3 }
+
+/// Dónde caería, y la canción junto al ratón.
+fn pinta_arrastre(l: mut Lienzo, t: mut Letras, a: ref App, arriba: I32, al: I32) effects { extern, alloc } {
+    if a.arrastra != 3 or a.coge == 0 or a.coge > a.fichas.len() { return (); }
+    let an = ancho_lista();
+    let alto = alto_fila(ref a);
+    let de = a.coge - 1;
+    if de >= a.primera { let k: I32 = de - a.primera; lienzo.sombra(mut l, 0, arriba + k * alto, an - 12, alto, 150); }
+    let g = cae(ref a, arriba, al);
+    if g >= 0 {
+        let hueco: U64 = g;
+        let k: I32 = if hueco > a.primera { hueco - a.primera } else { 0 };
+        let y = mayor(arriba + 1, arriba + k * alto - 1);
+        lienzo.redonda(mut l, 8, y - 3, 7, 7, 3, ambar(), 255);
+        lienzo.caja(mut l, 14, y - 1, an - 28, 2, ambar());
+    }
+    let f = ref a.fichas[de];
+    let mide = menor(lienzo.mide(mut t.normal, ref f.titulo), 230);
+    let x = menor(mayor(a.raton_x + 12, 8), an - mide - 40);
+    let y = menor(mayor(a.raton_y - 13, arriba), al - 28 - alto);
+    lienzo.redonda(mut l, x - 1, y - 1, mide + 26, alto + 2, 8, tenue(), 255);
+    lienzo.redonda(mut l, x, y, mide + 24, alto, 7, realce(), 255);
+    let _t = lienzo.escribe(mut l, mut t.normal, x + 12, y + 18, mide + 2, ref f.titulo, blanco());
 }
 
 /// Va a otro sitio. Al volver a la web, lo que se buscaba sigue ahí.
@@ -1711,6 +1804,8 @@ fn pie_lista(a: ref App) -> Text effects { alloc } {
     if a.llegan.len() > 0 or a.faltan.len() > 0 { return "Mirando " + (a.faltan.len() + a.llegan.len()).to_text() + " ficheros…"; }
     if en_web(ref a) and not a.en_cola { return cuantas_web(ref a); }
     if a.busca != "" and not a.en_cola { return canciones_n(a.fichas.len()) + " con esas palabras"; }
+    if a.arrastra == 3 { return "Suéltala en su sitio, o pulsa Escape"; }
+    if se_ordena(ref a) and not a.igual.sin_red { return "Arrastra las canciones para ordenarlas"; }
     if enlinea.conectada(ref a.web) {
         if a.igual.sin_red { return "Sin conexión. Tus listas siguen aquí"; }
         let quien = enlinea.de_quien(ref a.web);
@@ -1730,7 +1825,7 @@ fn pinta_lista(l: mut Lienzo, t: mut Letras, a: ref App) effects { extern, alloc
     if a.lugar == la_cuenta() and not a.en_cola { pinta_cuenta(mut l, mut t, ref a, arriba); } else { pinta_vacio(mut l, mut t, ref a, arriba); }
     lienzo.recorta(mut l, 0, arriba, an, l.al - arriba - 28);
     let filas: U64 = mayor(0, (l.al - arriba - 28) / alto_fila(ref a) + 1);
-    let sobre = if a.menu.len() > 0 { a.fichas.len() } else { fila_en(ref a, arriba, a.raton_x, a.raton_y, l.al) };
+    let sobre = if a.menu.len() > 0 or a.arrastra == 3 { a.fichas.len() } else { fila_en(ref a, arriba, a.raton_x, a.raton_y, l.al) };
     for k in 0..filas {
         let i = a.primera + k;
         if i < a.fichas.len() {
@@ -1739,6 +1834,7 @@ fn pinta_lista(l: mut Lienzo, t: mut Letras, a: ref App) effects { extern, alloc
             if en_estantes(ref a) { pinta_estante(mut l, mut t, ref a, i, y, i == sobre); } else { pinta_ficha(mut l, mut t, ref a, i, y, i == sobre); }
         }
     }
+    pinta_arrastre(mut l, mut t, ref a, arriba, al);
     lienzo.entero(mut l);
     // La barra.
     let n: I32 = a.fichas.len();
@@ -2639,7 +2735,8 @@ fn sin_ultima(t: ref Text) -> Text effects { alloc } {
 fn filas_que_caben(a: ref App, al: I32, arriba: I32) -> U64 { mayor(1, (al - arriba - 28) / alto_fila(ref a)) }
 
 /// Si la lista está bajada y debajo sobra sitio, la sube: no se esconde lo de arriba sin necesidad. Hay que llamarla antes de pintar.
-pub fn acomoda(a: mut App, t: mut Letras, al: I32) effects { extern, alloc } {
+pub fn acomoda(a: mut App, t: mut Letras, al: I32) effects { extern, alloc, clock.read } {
+    if a.arrastra == 3 { let arriba = alto_lista(mut t, ref a); corre_lista(mut a, arriba, al); }
     if a.primera == 0 { return (); }
     let caben = filas_que_caben(ref a, al, alto_lista(mut t, ref a));
     let n = a.fichas.len();
@@ -2942,7 +3039,7 @@ fn clic_izquierda(a: mut App, t: mut Letras, x: I32, y: I32, veces: I32, an: I32
     if cerca(x, x_amor(), 14) { gusta(mut a, ref db, ref f, not f.favorita); return (); }
     // La que ya suena se para y sigue; las demás, empiezan.
     if x < 28 and es_la_actual(ref a, i) { marcha(mut a, ref s); return (); }
-    if x < 28 or veces == 2 { toca_elegida(mut a, ref leer, ref s, ref db); }
+    if x < 28 or veces == 2 { toca_elegida(mut a, ref leer, ref s, ref db); } else { coge(mut a, i, y); }
 }
 
 /// El botón derecho, en una de la lista: abre su menú.
@@ -3009,16 +3106,20 @@ pub fn atiende(a: mut App, e: Evento, t: mut Letras, leer: ref Key[FsRead], escr
         Evento.Soltado(ruta) => { suelta(mut a, ref v, ref ruta, ref leer, ref escribir); },
         Evento.Carpeta(ruta) => { se_muda(mut a, ref v, ref ruta); },
         Evento.SinDialogo => { a.aviso = "Aquí no hay con qué elegir una carpeta: arrástrala a la ventana"; },
-        Evento.Pulsa(k, mayus, control) => { a.aviso = ""; if a.menu.len() > 0 { if tecla_menu(mut a, k.copy(), al, ref leer, ref s, ref db) { return (); } } let filas = filas_que_caben(ref a, al, alto_lista(mut t, ref a)); pulsa(mut a, k.copy(), mayus, control, ref leer, ref s, ref db, ref v, filas); },
+        Evento.Pulsa(k, mayus, control) => { a.aviso = ""; if a.arrastra == 3 { deja_de_arrastrar(mut a); return (); } a.coge = 0; if a.menu.len() > 0 { if tecla_menu(mut a, k.copy(), al, ref leer, ref s, ref db) { return (); } } let filas = filas_que_caben(ref a, al, alto_lista(mut t, ref a)); pulsa(mut a, k.copy(), mayus, control, ref leer, ref s, ref db, ref v, filas); },
         Evento.Raton(x, y) => {
             a.raton_x = x;
             a.raton_y = y;
             a.movido = sdl.ahora();
+            // Un temblor al hacer clic no es arrastrar.
+            if a.coge > 0 and a.arrastra == 0 and (y > a.coge_y + 6 or y < a.coge_y - 6) { a.arrastra = 3; }
             if a.menu.len() > 0 { menu.apunta(mut a.menu[0], x, y, al); return (); }
             if a.arrastra == 0 { let _r = raton_en_video(mut a, x, y, an, al); }
             if a.arrastra == 2 { pon_volumen(mut a, ref s, volumen_en(x, an)); }
         },
         Evento.Boton(x, y, cual, baja, veces) => {
+            // Otro botón con una canción cogida: se queda donde estaba.
+            if a.arrastra == 3 and baja { deja_de_arrastrar(mut a); return (); }
             if a.menu.len() > 0 and baja {
                 // Fuera del menú, el clic solo lo cierra; el derecho abre otro donde caiga.
                 if menu.dentro(ref a.menu[0], x, y, al) { menu.apunta(mut a.menu[0], x, y, al); a.aviso = ""; hace_menu(mut a, ref leer, ref s, ref db); return (); }
@@ -3033,7 +3134,8 @@ pub fn atiende(a: mut App, e: Evento, t: mut Letras, leer: ref Key[FsRead], escr
             if cual == 3 and baja and not a.pregunta { a.aviso = ""; clic_derecho(mut a, mut t, x, y, an, al, ref db); }
             if not baja {
                 if a.arrastra == 1 { tiempo_en(mut a, ref s, x, an); }
-                a.arrastra = 0;
+                if a.arrastra == 3 { a.raton_x = x; a.raton_y = y; let arriba = alto_lista(mut t, ref a); suelta_fila(mut a, ref db, arriba, al); }
+                deja_de_arrastrar(mut a);
             }
         },
         Evento.Rueda(x, _, pasos) => {
@@ -3301,7 +3403,7 @@ pub fn nueva(leer: ref Key[FsRead], db: ref Db, azar: U64) -> App effects { exte
     let mut a = App {
         fichas: [], nombres: [], listas: [], pestana: 0, busca: "", pregunta: false, nombra: -1, nombre: "", para: [], menu: [], elegida: 0, primera: 0, cola: [], va: 0, ordenada: [], puestas: 0, de_lista: 0, cabeza: "", en_cola: false, detras: [], detras_elegida: 0, detras_primera: 0, movida: false, sonando: [], actual: [],
         en_marcha: true, al_azar: false, repite: false, iguala: true, dice_oidas: true, partitura: true, energia: 0.0, mide: [], es_la_primera: false, vueltas: [], volumen: 0.85, faltan: [], aviso: "", fallo_web: "", rehecha: 0, costo: 0, llegan: [], llegados: 0, sonara: "", mudanza: "", pide_carpeta: false, pide_menu: 0, pide_de: 0, azar: azar +% 88172645463325252,
-        completa: false, raton_x: 0, raton_y: 0, arrastra: 0, acaba: false, lugar: biblioteca(), ultimo: biblioteca(), lista: 0, orden: 0, mis: [], aqui: 0, carpeta: "", busca_web: "", de_donde: "", abierta: 0, web: enlinea.nueva(), igual: igualar.nuevo(), suena: "", fallidas: 0, escena: [], en_video: false, video_va: 0.0, video_dura: 0.0, oido: 0, visto: 0, contada: false, vistas: [], cabe: [], encima: false, aprieta: false, movido: 0, sin_raton: false, en_vela: false, pide_completa: 0, siguen: [], hoja: [], de_antes: [], hay_musica: false, mide_an: 0, mide_al: 0,
+        completa: false, raton_x: 0, raton_y: 0, arrastra: 0, coge: 0, cogida: "", coge_y: 0, corrida: 0, acaba: false, lugar: biblioteca(), ultimo: biblioteca(), lista: 0, orden: 0, mis: [], aqui: 0, carpeta: "", busca_web: "", de_donde: "", abierta: 0, web: enlinea.nueva(), igual: igualar.nuevo(), suena: "", fallidas: 0, escena: [], en_video: false, video_va: 0.0, video_dura: 0.0, oido: 0, visto: 0, contada: false, vistas: [], cabe: [], encima: false, aprieta: false, movido: 0, sin_raton: false, en_vela: false, pide_completa: 0, siguen: [], hoja: [], de_antes: [], hay_musica: false, mide_an: 0, mide_al: 0,
     };
     match coleccion.ajuste(ref db, ref "iguala") { Ok(v) => { a.iguala = v != "no"; }, Err(_) => {}, }
     a.dice_oidas = sistema.lee(ref "oidas") != "no";

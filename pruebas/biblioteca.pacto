@@ -93,6 +93,14 @@ fn pasa(c: ref Key[Console], db: ref Db) -> Result[U64, Fallo] effects { extern,
     listas.intercambia(ref db, 2, ref "web:8", ref "web:9")?;
     listas.intercambia(ref db, 2, ref "web:8", ref "web:9")?;
     mal += mira(ref c, "de sitio", rutas(ref db, 2)? + " / " + listas.en_orden(ref db, 2)?, "a.mod web:9 web:8 / 9,8");
+    // Llevarla a otro puesto: las de en medio se corren, hacia arriba y hacia abajo.
+    listas.lleva(ref db, 2, ref "web:8", ref "a.mod")?;
+    mal += mira(ref c, "la última, la primera", rutas(ref db, 2)?, "web:8 a.mod web:9");
+    listas.lleva(ref db, 2, ref "web:8", ref "web:9")?;
+    listas.lleva(ref db, 2, ref "no está", ref "web:9")?;
+    listas.lleva(ref db, 2, ref "web:9", ref "no está")?;
+    listas.lleva(ref db, 2, ref "web:9", ref "web:9")?;
+    mal += mira(ref c, "la primera, la última", rutas(ref db, 2)?, "a.mod web:9 web:8");
     // Con algo por mandar no se pisa lo de aquí.
     mal += mira(ref c, "espera", llega(ref db, [pieza("web:1", "Uno")])?.to_text(), "false");
     mal += mira(ref c, "orden una vez", manda(ref db)?, "pon2:9 orden2");
