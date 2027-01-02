@@ -863,6 +863,15 @@ fn suenan(a: mut App, l: List[Ficha], cual: U64, de: Text, leer: ref Key[FsRead]
     pon(mut a, ref leer, ref s, ref db, ref ruta, 999);
 }
 
+/// El botón de tocar, la barra espaciadora y la tecla del teclado. Con algo puesto, para o sigue. Sin nada, toca la canción elegida; si lo
+/// elegido no es una canción, lo último que se escuchó, y si nunca se ha escuchado nada, una al azar.
+fn toca_o_para(a: mut App, leer: ref Key[FsRead], s: ref Sonido, db: ref Db) effects { par, extern, alloc, clock.read, fs.read, fs.write } {
+    if a.sonando.len() > 0 or a.en_video or a.web.baja.len() > 0 { marcha(mut a, ref s); return (); }
+    if a.elegida < a.fichas.len() and clase(ref a.fichas[a.elegida]) == 0 { toca_elegida(mut a, ref leer, ref s, ref db); return (); }
+    if a.recientes.len() > 0 { let l = a.recientes.copy(); suenan(mut a, l, 0, "oido", ref leer, ref s, ref db); return (); }
+    if a.hay_musica { empieza(mut a, 2, ref leer, ref s, ref db); }
+}
+
 /// Lo que hay en un sitio de la biblioteca: "fav", "aqui", "oido" o "lista:3".
 fn de_estante(a: ref App, db: ref Db, que: ref Text) -> List[Ficha] effects { extern, alloc, fs.read, fs.write } {
     if que == "aqui" { return match coleccion.busca(ref db, ref "", ref "") { Ok(l) => l, Err(_) => [] }; }
@@ -1969,6 +1978,31 @@ type Onda { recta: Bool, y0: I32, y1: I32 }
 
 /// La onda de un canal. Empieza donde cruza el cero hacia arriba, para que no tiemble. Da lo que ha pintado.
 fn pinta_onda(l: mut Lienzo, t: ref Tocador, canal: U64, atras: U64, x: I32, y: I32, an: I32, al: I32, color: U32) -> Onda {
+    let puntos: U64 = an / 2;
+    let e = encuadra(ref t, canal, atras, y, an, al);
+    let mut antes = altura(ref t, canal, ref e, 0);
+    let mut alta = antes;
+    let mut baja = antes;
+    for k in 0..puntos {
+        let ahora = altura(ref t, canal, ref e, k);
+        let i: I32 = k * 2;
+        let entre = (antes + ahora) * 0.5;
+        lienzo.trazo(mut l, x + i, antes, entre, 1.6, color);
+        lienzo.trazo(mut l, x + i + 1, entre, ahora, 1.6, color);
+        if ahora < alta { alta = ahora; }
+        if ahora > baja { baja = ahora; }
+        antes = ahora;
+    }
+    Onda { recta: alta == baja and alta == e.medio_y, y0: (alta - 0.8).to_i64() - 1, y1: (baja + 0.8).to_i64() + 2 }
+}
+
+/// Desde dónde se dibuja una onda y a qué tamaño.
+type Encuadre { hace: U64, centro: F32, escala: F32, medio_y: F32 }
+
+/// La altura de la onda en su punto `k`, en el lienzo.
+fn altura(t: ref Tocador, canal: U64, e: ref Encuadre, k: U64) -> F32 { e.medio_y - (tocador.traza(ref t, canal, e.hace - k) - e.centro) * e.escala }
+
+fn encuadra(t: ref Tocador, canal: U64, atras: U64, y: I32, an: I32, al: I32) -> Encuadre {
     // Un punto cada dos píxeles: unos 50 milisegundos en la caja más ancha.
     let puntos: U64 = an / 2;
     let mut hace = atras + puntos + 160;
@@ -1988,21 +2022,36 @@ fn pinta_onda(l: mut Lienzo, t: ref Tocador, canal: U64, atras: U64, x: I32, y: 
     // Lo que falta hasta llenar la caja, sin estirar lo que apenas suena.
     let mitad = (maximo - minimo) * 0.5;
     let escala = al.to_f32() * 0.42 / (if mitad > 0.25 { mitad } else { 0.25 });
-    let medio_y = y.to_f32() + al.to_f32() * 0.5;
-    let mut antes = medio_y - (tocador.traza(ref t, canal, hace) - centro) * escala;
-    let mut alta = antes;
-    let mut baja = antes;
-    for k in 0..puntos {
-        let ahora = medio_y - (tocador.traza(ref t, canal, hace - k) - centro) * escala;
-        let i: I32 = k * 2;
-        let entre = (antes + ahora) * 0.5;
-        lienzo.trazo(mut l, x + i, antes, entre, 1.6, color);
-        lienzo.trazo(mut l, x + i + 1, entre, ahora, 1.6, color);
-        if ahora < alta { alta = ahora; }
-        if ahora > baja { baja = ahora; }
-        antes = ahora;
+    Encuadre { hace: hace, centro: centro, escala: escala, medio_y: y.to_f32() + al.to_f32() * 0.5 }
+}
+
+/// Las mismas ondas para quien las pinta con la tarjeta gráfica: en `p.graficas`, y el lienzo ni se toca. Si `todas`, también las quietas.
+fn cuenta_ondas(t: ref Tocador, atras: U64, color: U32, x: I32, y: I32, an: I32, al: I32, franja: Bool, todas: Bool, p: mut Pintado) effects { alloc } {
+    let n: I32 = t.canales;
+    let r = reparte_ondas(n, an, al, franja);
+    if r[1] == 0 { return (); }
+    let ancho = r[1] - 12;
+    let alto = r[2];
+    while p.ondas.len() < t.canales { p.ondas.push(Onda { recta: false, y0: 0, y1: 0 }); }
+    for c in 0..n {
+        let canal: U64 = c;
+        let puntos: U64 = ancho / 2;
+        if not todas and p.ondas[canal].recta and canal_quieto(ref t, canal, atras, puntos) { continue; }
+        let cy = y + (c / r[0]) * (alto + 8);
+        let e = encuadra(ref t, canal, atras, cy, ancho, alto);
+        for v in [x + (c % r[0]) * (r[1] + 8) + 6, cy + 2, ancho, alto - 4, color & 16777215, puntos + 1] { p.graficas.push(v); }
+        // Nunca se salen del hueco: quien las pinte no tiene que recortar.
+        let arriba = (cy + 2).to_f32();
+        let abajo = (cy + alto - 3).to_f32();
+        let mut recta = true;
+        for k in 0..puntos + 1 {
+            let h = altura(ref t, canal, ref e, if k == 0 { 0 } else { k - 1 });
+            if h != e.medio_y { recta = false; }
+            let cabe = if h < arriba { arriba } else { if h > abajo { abajo } else { h } };
+            p.graficas.push((cabe * 16.0 + 0.5).to_i64());
+        }
+        p.ondas[canal].recta = recta;
     }
-    Onda { recta: alta == baja and alta == medio_y, y0: (alta - 0.8).to_i64() - 1, y1: (baja + 0.8).to_i64() + 2 }
 }
 
 /// ¿Está el canal quieto en todo lo que mira `pinta_onda`?
@@ -2030,7 +2079,7 @@ fn reparte_ondas(n: I32, an: I32, al: I32, franja: Bool) -> Array[I32, 3] {
     r
 }
 
-fn pinta_ondas(l: mut Lienzo, t: ref Tocador, atras: U64, color: U32, x: I32, y: I32, an: I32, al: I32, franja: Bool) {
+fn pinta_ondas(l: mut Lienzo, t: ref Tocador, atras: U64, color: U32, x: I32, y: I32, an: I32, al: I32, franja: Bool, vacias: Bool) {
     let n: I32 = t.canales;
     let r = reparte_ondas(n, an, al, franja);
     let ancho = r[1];
@@ -2040,6 +2089,7 @@ fn pinta_ondas(l: mut Lienzo, t: ref Tocador, atras: U64, color: U32, x: I32, y:
         let cx = x + (c % r[0]) * (ancho + 8);
         let cy = y + (c / r[0]) * (alto + 8);
         lienzo.redonda(mut l, cx, cy, ancho, alto, 8, panel(), 255);
+        if vacias { continue; }
         lienzo.recorta(mut l, cx + 6, cy + 2, ancho - 12, alto - 4);
         let _o = pinta_onda(mut l, ref t, c, atras, cx + 6, cy, ancho - 12, alto, color);
         lienzo.entero(mut l);
@@ -2231,7 +2281,10 @@ fn pinta_datos(l: mut Lienzo, t: mut Letras, a: ref App, x: I32, an: I32, hueco:
 }
 
 /// Pinta la ventana entera.
-pub fn pinta(l: mut Lienzo, t: mut Letras, a: ref App, pendientes: U64) effects { extern, alloc } {
+pub fn pinta(l: mut Lienzo, t: mut Letras, a: ref App, pendientes: U64) effects { extern, alloc } { pinta_con(mut l, mut t, ref a, pendientes, false); }
+
+/// Con `vacias`, las cajas de las ondas se quedan sin onda.
+fn pinta_con(l: mut Lienzo, t: mut Letras, a: ref App, pendientes: U64, vacias: Bool) effects { extern, alloc } {
     let total = l.an;
     let al = l.al;
     if a.completa and a.en_video { lienzo.caja(mut l, 0, 0, total, al, negro()); return (); }
@@ -2261,7 +2314,7 @@ pub fn pinta(l: mut Lienzo, t: mut Letras, a: ref App, pendientes: U64) effects 
             let _p = lienzo.escribe(mut l, mut t.normal, l.an - 28 - ancho_boton(), 74, ancho_boton(), ref dice, if a.partitura { ambar() } else { medio() });
         }
         let r = reparte_dibujos(ref a, hueco);
-        if r[0] > 0 { pinta_ondas(mut l, ref a.sonando[0], pendientes / 8, color, x, alto_cabeza(), an, r[0], r[2] > 0); }
+        if r[0] > 0 { pinta_ondas(mut l, ref a.sonando[0], pendientes / 8, color, x, alto_cabeza(), an, r[0], r[2] > 0, vacias); }
         if r[2] > 0 { rejilla.pinta(mut l, mut t, ref a.sonando[0], pendientes / 8, color, x, alto_cabeza() + r[1], an, r[2]); }
         if r[0] == 0 and r[2] == 0 { pinta_datos(mut l, mut t, ref a, x, an, hueco); }
     } else if a.actual.len() > 0 {
@@ -2314,10 +2367,18 @@ pub type Pintado {
     ondas: List[Onda],
     /// Los trozos que ha cambiado la última vez: de cuatro en cuatro, x, y, ancho y alto. Sin ninguno, la ventana sigue igual.
     trozos: List[I32],
+    /// Lo pone quien pueda pintar las ondas con la tarjeta gráfica. Entonces sus cajas se quedan vacías en el lienzo y las ondas van en
+    /// `graficas`, una detrás de otra: x, y, ancho y alto del hueco, el color (rojo, verde y azul), cuántas alturas y las alturas, una cada
+    /// dos puntos de ancho y en dieciseisavos de punto. Un canal callado que ya ha ido no se repite. Con algo encima de las ondas van en el
+    /// lienzo, como siempre, y `graficas` queda vacía.
+    aparte: Bool,
+    graficas: List[I32],
+    /// Si la última vez fueron aparte.
+    fueron: Bool,
 }
 
 /// Nada pintado todavía.
-pub fn sin_pintar() -> Pintado { Pintado { firma: 0, cuando: 0, rejilla: 0, barra: 0, ondas: [], trozos: [] } }
+pub fn sin_pintar() -> Pintado { Pintado { firma: 0, cuando: 0, rejilla: 0, barra: 0, ondas: [], trozos: [], aparte: false, graficas: [], fueron: false } }
 
 fn apunta_trozo(p: mut Pintado, x: I32, y: I32, an: I32, al: I32) effects { alloc } { p.trozos.push(x); p.trozos.push(y); p.trozos.push(an); p.trozos.push(al); }
 
@@ -2391,20 +2452,26 @@ pub fn repinta(l: mut Lienzo, t: mut Letras, a: ref App, pendientes: U64, p: mut
     let hueco = l.al - alto_cabeza() - alto_pie() - 14;
     let r = reparte_dibujos(ref a, hueco);
     p.trozos = [];
-    if todo or not sola or f != p.firma or ahora >= p.cuando + cada_repaso(ref a) {
-        pinta(mut l, mut t, ref a, pendientes);
+    p.graficas = [];
+    // El letrero de debajo del ratón va encima de todo.
+    let letrero = ayuda(mut t, ref a, l.an, l.al) != "";
+    let aparte = p.aparte and sola and r[0] > 0 and not letrero;
+    if todo or not sola or f != p.firma or aparte != p.fueron or ahora >= p.cuando + cada_repaso(ref a) {
+        pinta_con(mut l, mut t, ref a, pendientes, aparte);
+        p.fueron = aparte;
         p.firma = f;
         p.cuando = ahora;
         p.ondas = [];
         p.rejilla = if sola and r[2] > 0 { rejilla.firma(ref a.sonando[0], atras, r[2]) } else { 0 };
         p.barra = firma_barra(ref a, pendientes, l.an);
         apunta_trozo(mut p, 0, 0, l.an, l.al);
+        if aparte { cuenta_ondas(ref a.sonando[0], atras, color_de(ref a.actual[0].formato), x, alto_cabeza(), an, r[0], r[2] > 0, true, mut p); }
         return ();
     }
     let color = color_de(ref a.actual[0].formato);
-    // El letrero de debajo del ratón va encima de todo: se repone en lo que se rehace, que tiene que estar limpio porque transparenta.
-    let letrero = ayuda(mut t, ref a, l.an, l.al) != "";
-    if r[0] > 0 { mueve_ondas(mut l, ref a.sonando[0], atras, color, x, alto_cabeza(), an, r[0], r[2] > 0, letrero, mut p); }
+    // El letrero se repone en lo que se rehace, que tiene que estar limpio porque transparenta.
+    if aparte { cuenta_ondas(ref a.sonando[0], atras, color, x, alto_cabeza(), an, r[0], r[2] > 0, false, mut p); }
+    if r[0] > 0 and not aparte { mueve_ondas(mut l, ref a.sonando[0], atras, color, x, alto_cabeza(), an, r[0], r[2] > 0, letrero, mut p); }
     if r[2] > 0 {
         let y = alto_cabeza() + r[1];
         let va = rejilla.firma(ref a.sonando[0], atras, r[2]);
@@ -2933,8 +3000,8 @@ pub fn pieza(a: ref App, pendientes: U64) -> Pieza effects { alloc } {
 pub fn obedece(a: mut App, o: Orden, leer: ref Key[FsRead], s: ref Sonido, db: ref Db) effects { par, extern, alloc, clock.read, fs.read, fs.write } {
     let hay = a.sonando.len() > 0 or a.en_video;
     match o {
-        Orden.Cambia => { if hay { marcha(mut a, ref s); } else { toca_elegida(mut a, ref leer, ref s, ref db); } },
-        Orden.Sigue => { if hay { if not a.en_marcha { marcha(mut a, ref s); } } else { toca_elegida(mut a, ref leer, ref s, ref db); } },
+        Orden.Cambia => { toca_o_para(mut a, ref leer, ref s, ref db); },
+        Orden.Sigue => { if hay { if not a.en_marcha { marcha(mut a, ref s); } } else { toca_o_para(mut a, ref leer, ref s, ref db); } },
         Orden.Para => { if hay and a.en_marcha { marcha(mut a, ref s); } },
         Orden.Acaba => { if hay { if a.en_marcha { marcha(mut a, ref s); } salta_a(mut a, ref s, 0); } },
         Orden.Siguiente => { otra(mut a, ref leer, ref s, ref db, true); },
@@ -2998,7 +3065,7 @@ fn pulsa(a: mut App, k: Tecla, mayus: Bool, control: Bool, leer: ref Key[FsRead]
         Tecla.Fin => { mueve(mut a, 1000000, filas); },
         Tecla.Intro => { if a.lugar == la_cuenta() and not a.en_cola { pulsa_cuenta(mut a, 1); } else { toca_elegida(mut a, ref leer, ref s, ref db); } },
         Tecla.Espacio => {
-            if a.busca == "" { marcha(mut a, ref s); } else { a.busca = a.busca + " "; }
+            if a.busca == "" { toca_o_para(mut a, ref leer, ref s, ref db); } else { a.busca = a.busca + " "; }
         },
         Tecla.Escape => {
             if en_web(ref a) and a.web.abierto > 0 { let abierta = enlinea.abierta(ref a.web); pulsa_pestana(mut a, ref db, abierta); return (); }
@@ -3127,7 +3194,7 @@ fn clic(a: mut App, t: mut Letras, x: I32, y: I32, veces: I32, an: I32, al: I32,
     if y > by - 26 {
         if x > volumen_x(an) - 12 { a.arrastra = 2; pon_volumen(mut a, ref s, volumen_en(x, an)); return (); }
         if cerca(x, boton_x(0, an), 22) { otra(mut a, ref leer, ref s, ref db, false); }
-        if cerca(x, boton_x(1, an), 26) { if a.sonando.len() == 0 and not a.en_video { toca_elegida(mut a, ref leer, ref s, ref db); } else { marcha(mut a, ref s); } }
+        if cerca(x, boton_x(1, an), 26) { toca_o_para(mut a, ref leer, ref s, ref db); }
         if cerca(x, boton_x(2, an), 22) { otra(mut a, ref leer, ref s, ref db, true); }
         if cerca(x, boton_x(3, an), 28) { let si = not a.al_azar; pon_azar(mut a, si); }
         if cerca(x, boton_x(4, an), 28) { a.repite = not a.repite; }

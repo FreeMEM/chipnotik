@@ -59,7 +59,7 @@ is in Spanish.
 | Key | What it does |
 | --- | --- |
 | type | search |
-| Enter, Space | play the chosen one; pause |
+| Enter, Space | play the chosen one; pause. When you have just opened it, Space resumes what you last listened to |
 | Left, Right | 10 seconds back or forward |
 | Shift + Left, Right | another song inside the same file |
 | Control + arrows | another file; volume |

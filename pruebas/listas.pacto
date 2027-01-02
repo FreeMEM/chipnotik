@@ -1,5 +1,7 @@
 module pruebas.listas level 1
 
+use musica.listas
+use musica.coleccion
 use bibliotecas.sdl
 use bibliotecas.sdl.{Evento, Tecla, Sonido}
 use bibliotecas.sqlite.{Db}
@@ -144,6 +146,16 @@ fn main(c: Key[Console], leer: Key[FsRead], escribir: Key[FsWrite], tiempo: Key[
     retro.pinta(mut l, mut t, ref a, 0);
     tecla(mut a, Tecla.Escape, false, false, mut t, ref leer, ref escribir, ref s, ref db, ref v);
     es("No se van los atajos", not a.atajos and a.lugar == 2, ref a)?;
+    // Recién abierto, la barra espaciadora se pone a tocar en vez de abrir el sitio elegido: una cualquiera, o lo último que se escuchó.
+    let mut otra = retro.nueva(ref leer, ref db, 7);
+    tecla(mut otra, Tecla.Espacio, false, false, mut t, ref leer, ref escribir, ref s, ref db, ref v);
+    es("No se pone a tocar", otra.actual.len() == 1 and otra.en_marcha and otra.lugar == 1, ref otra)?;
+    for f in listas.fichas(coleccion.una(ref db, ref primera)) { let _o = listas.oida(ref db, ref f); }
+    let mut vuelve = retro.nueva(ref leer, ref db, 8);
+    tecla(mut vuelve, Tecla.Espacio, false, false, mut t, ref leer, ref escribir, ref s, ref db, ref v);
+    es("No sigue con lo último escuchado", vuelve.actual.len() == 1 and vuelve.actual[0].ruta == primera and vuelve.en_marcha and vuelve.lugar == 1, ref vuelve)?;
+    tecla(mut vuelve, Tecla.Espacio, false, false, mut t, ref leer, ref escribir, ref s, ref db, ref v);
+    es("No se para", not vuelve.en_marcha, ref vuelve)?;
     c.print("todo bien");
     Ok(())
 }

@@ -57,7 +57,7 @@ Lee los ficheros de esa carpeta y escribe en ella `coleccion.db`, con tus favori
 | Tecla | Qué hace |
 | --- | --- |
 | escribir | busca |
-| Intro, Espacio | toca la elegida; para y sigue |
+| Intro, Espacio | toca la elegida; para y sigue. Recién abierto, Espacio sigue con lo último que escuchaste |
 | Izquierda, Derecha | 10 segundos atrás o adelante |
 | Mayús + Izquierda, Derecha | otra canción del mismo fichero |
 | Control + flechas | otro fichero; volumen |
