@@ -48,11 +48,12 @@ fn main(salida: Key[Console], leer: Key[FsRead], escribir: Key[FsWrite], tiempo:
             let al = retro.alto_minimo(mide[1]);
             if an != l.an or al != l.al { l = lienzo.nuevo(an, al); cambia = true; todo = true; }
         }
-        // Sesenta cuadros por segundo como mucho mientras alguien la maneja o hay algo que preparar; si solo suena, treinta.
+        // Sesenta cuadros por segundo como mucho mientras alguien la maneja o hay algo que preparar; si solo suena, treinta, y con solo
+        // texto, cuatro. Aunque falte para pintar no se duerme más de treinta milésimas, que hay que dar de comer al sonido.
         let prepara = a.faltan.len() + a.llegan.len() + a.mide.len() + a.vueltas.len() > 0;
-        let ritmo: U64 = if prepara or sdl.ahora() - tocada < 1000 { 16 } else { 33 };
+        let ritmo: U64 = if prepara or sdl.ahora() - tocada < 1000 { 16 } else { retro.ritmo(ref a) };
         let van = sdl.ahora() - pintado;
-        let mut espera: I32 = if quieto and not cambia { 100 } else { if visible and van < ritmo { ritmo - van } else { if visible { 0 } else { 15 } } };
+        let mut espera: I32 = if quieto and not cambia { 100 } else { if visible and van < ritmo { if ritmo - van < 30 { ritmo - van } else { 30 } } else { if visible { 0 } else { 15 } } };
         let mut hay = true;
         while hay {
             match sdl.evento(ref v, espera) {

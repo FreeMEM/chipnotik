@@ -6,6 +6,7 @@ use bibliotecas.sistema
 use ventana.lienzo
 use ventana.retro
 use ventana.estilo
+use ventana.menu.{Marca}
 
 // Maneja el reproductor con órdenes escritas, una por línea, como lo haría una persona:
 //
@@ -91,7 +92,8 @@ fn main(c: Key[Console], leer: Key[FsRead], escribir: Key[FsWrite], tiempo: Key[
             for i in 0..a.fichas.len() { if i < 3 { c.print("  " + a.fichas[i].ruta + " | " + a.fichas[i].titulo + " | " + a.fichas[i].autor + " | " + a.fichas[i].formato + " | " + a.fichas[i].maquina); } }
             for x in a.recientes { c.print("  reciente " + x.ruta + " | " + x.titulo + " | " + x.autor + " | " + x.maquina); }
             for x in a.actual { c.print("  actual " + x.ruta + " | " + x.titulo + " | " + x.autor); }
-            for x in a.sonando { c.print("  suena, va por " + (x.pos / 48).to_text() + " y dura " + (x.dura / 48).to_text()); }
+            for x in a.sonando { c.print("  suena, va por " + (x.pos / 48).to_text() + " y dura " + (x.dura / 48).to_text() + (if x.ondas { "" } else { ", sin ondas" }) + (if x.notas { "" } else { ", sin notas" })); }
+            for m in a.menu { for x in m.lineas { match x.marca { Marca.SiNo(si) => c.print("  casilla " + x.dice + ": " + (if si { "sí" } else { "no" })), _ => {}, } } }
             if a.en_video { c.print("  vídeo, va por " + a.video_va.to_text() + " de " + a.video_dura.to_text() + (if a.en_marcha { "" } else { ", en pausa" })); }
         }
         if que == "tamano" { l = lienzo.nuevo(retro.ancho_minimo(numero(ref o, 1)), retro.alto_minimo(numero(ref o, 2))); }

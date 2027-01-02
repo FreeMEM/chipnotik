@@ -1,0 +1,40 @@
+module pruebas.solo_texto level 1
+
+use musica.fichero
+use musica.tocador
+
+// Lee rutas de "lista" y toca cada canción dos veces, guardando las ondas para dibujarlas y sin guardarlas: tiene que sonar lo mismo.
+// Dice también las milésimas que se lleva cada vez. A los cinco segundos la segunda empieza a guardarlas, como quien quita "Solo texto".
+fn main(c: Key[Console], leer: Key[FsRead], tiempo: Key[Clock]) -> Result[(), Text] effects { console.print, alloc, clock.read, fs.read, extern, par } {
+    let lista = match leer.read_bytes("lista") { Ok(t) => t.utf8().unwrap_or(""), Err(e) => { return Err(e.to_text()); }, };
+    let mut mal: U64 = 0;
+    for ruta in lista.split("\n") {
+        if ruta == "" { continue; }
+        let d = match fichero.lee(ref leer, ref ruta) { Ok(b) => b, Err(_) => [], };
+        let Some(x) = tocador.nuevo(d.copy(), 0, 60, 48000) else { c.print("no\t" + ruta); continue; };
+        let Some(y) = tocador.nuevo(d, 0, 60, 48000) else { continue; };
+        let mut a = x;
+        let mut b = y;
+        tocador.observa(mut b, false, false);
+        let mut con: U64 = 0;
+        let mut sin: U64 = 0;
+        let mut iguales = true;
+        for i in 0..8 {
+            if i == 5 { tocador.observa(mut b, true, true); }
+            let mut m: List[I16] = [];
+            let mut n: List[I16] = [];
+            let t0 = tiempo.now_ms();
+            tocador.toca(mut a, mut m, 48000);
+            let t1 = tiempo.now_ms();
+            tocador.toca(mut b, mut n, 48000);
+            let t2 = tiempo.now_ms();
+            if i < 5 { con += t1 - t0; sin += t2 - t1; }
+            if m != n { iguales = false; }
+        }
+        // Lo último que ha guardado la segunda es lo mismo que ha guardado la primera, menos lo que se escribe de oído.
+        for i in 0..a.canales { for k in 0..800 { if tocador.traza(ref a, i, k) != tocador.traza(ref b, i, k) { iguales = false; } } }
+        if not iguales { mal += 1; }
+        c.print((if iguales { "igual" } else { "DISTINTO" }) + "\t" + con.to_text() + "\t" + sin.to_text() + "\t" + ruta);
+    }
+    if mal == 0 { c.print("todo bien"); Ok(()) } else { Err(mal.to_text() + " no suenan igual") }
+}

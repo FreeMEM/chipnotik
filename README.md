@@ -86,6 +86,9 @@ you play from the web is counted there. Others belong to your system. On Linux, 
 notification when the song changes, only when you cannot see the window. If you choose a pair of headphones and unplug them, sound goes
 to the system output until they are back. They are kept in `~/.config/chipnotik/preferencias`.
 
+The waves and the patterns can be turned off one by one, or all at once with "Solo texto" (text only), which leaves the facts about the
+song. It sounds the same and uses less CPU, which helps on a slow machine.
+
 ### Videos
 
 Videos in your folder (MP4, WebM, MKV, AVI, MOV, OGV and MPEG) show up in the list like any other piece and have their own filter,

@@ -165,6 +165,8 @@ pub type App {
     dice_oidas: Bool,
     /// Enseñar la partitura debajo de las ondas, si la canción la tiene.
     partitura: Bool,
+    /// Dibujar la onda de cada voz. Sin ondas ni partitura queda solo texto, que es lo que menos procesador gasta.
+    ondas: Bool,
     energia: F64,
     mide: List[Medida],
     /// Se abrió el fichero sin pedir ninguna canción de dentro.
@@ -774,6 +776,7 @@ fn suena_fichero(a: mut App, leer: ref Key[FsRead], s: ref Sonido, db: ref Db, r
                         ficha[0].canciones = cuantas;
                     }
                     a.sonando.push(t);
+                    tocador.observa(mut a.sonando[0], a.ondas, a.partitura);
                     a.es_la_primera = cual == 999;
                     match coleccion.dura(ref db, ref ruta, esta) {
                         Some(x) => { if x.ms > 0 { tocador.pon_dura(mut a.sonando[0], x.ms, x.baja); } },
@@ -781,7 +784,7 @@ fn suena_fichero(a: mut App, leer: ref Key[FsRead], s: ref Sonido, db: ref Db, r
                     }
                     match coleccion.fuerza(ref db, ref ruta, esta) {
                         Some(e) => { a.energia = e; },
-                        None => { match tocador.nuevo_con(otra_vez, esta, 0, 48000, ref salen) { Some(o) => { a.mide.push(Medida { t: o, m: sonoridad.nuevo(), gastado: 0 }); }, None => {}, } },
+                        None => { match tocador.nuevo_con(otra_vez, esta, 0, 48000, ref salen) { Some(o) => { a.mide.push(Medida { t: o, m: sonoridad.nuevo(), gastado: 0 }); tocador.observa(mut a.mide[0].t, false, false); }, None => {}, } },
                     }
                     pon_ganancia(mut a);
                     a.actual = ficha;
@@ -894,9 +897,31 @@ fn pon_ganancia(a: mut App) {
 }
 
 fn cambia_partitura(a: mut App, db: ref Db) effects { extern, alloc, fs.read, fs.write } {
-    a.partitura = not a.partitura;
-    let como = if a.partitura { "si" } else { "no" };
-    let _g = coleccion.guarda(ref db, ref "partitura", ref como);
+    let ondas = a.ondas;
+    pon_dibujos(mut a, ref db, ondas, not a.partitura);
+}
+
+/// Qué se dibuja de la que suena. Lo que no se dibuja no se guarda.
+fn pon_dibujos(a: mut App, db: ref Db, ondas: Bool, notas: Bool) effects { extern, alloc, fs.read, fs.write } {
+    a.ondas = ondas;
+    a.partitura = notas;
+    if a.sonando.len() > 0 { tocador.observa(mut a.sonando[0], ondas, notas); }
+    let una = if ondas { "si" } else { "no" };
+    let otra = if notas { "si" } else { "no" };
+    let _o = coleccion.guarda(ref db, ref "ondas", ref una);
+    let _g = coleccion.guarda(ref db, ref "partitura", ref otra);
+}
+
+/// Ni ondas ni patrones.
+fn solo_texto(a: ref App) -> Bool { not a.ondas and not a.partitura }
+
+/// Lo que se ve de la que suena en `hueco` puntos de alto: lo que ocupan las ondas, y dónde empieza la partitura y cuánto ocupa, o 0.
+fn reparte_dibujos(a: ref App, hueco: I32) -> Array[I32, 3] {
+    let notas = con_partitura(ref a) and a.partitura and (hueco > 220 or not a.ondas);
+    let arriba = if not a.ondas { 0 } else { if notas { estilo.menor(hueco / 4, 130) } else { hueco } };
+    let baja = if a.ondas { arriba + 8 } else { 0 };
+    let r: Array[I32, 3] = [arriba, baja, if notas { hueco - baja } else { 0 }];
+    r
 }
 
 fn con_partitura(a: ref App) -> Bool { a.sonando.len() > 0 and rejilla.hay(ref a.sonando[0]) }
@@ -1203,7 +1228,7 @@ fn vuelve_a(a: mut App, ruta: ref Text) -> Bool {
 fn en_opciones(x: I32, y: I32, an: I32) -> Bool { x >= an - 56 and x < an - 16 and y >= 14 and y < 54 }
 
 /// Las preferencias: lo de siempre, y lo que se pueda elegir en este sistema. Lo que hace cada línea: 10, todas igual de fuerte; 11, los
-/// patrones; 12, contar lo que se escucha; 13, una del sistema; 14, otra carpeta; 15, pantalla completa; 29, los atajos.
+/// patrones; 30, las ondas; 31, solo texto; 12, contar lo que se escucha; 13, una del sistema; 14, otra carpeta; 15, pantalla completa; 29, los atajos.
 fn lineas_opciones(a: ref App) -> List[Linea] effects { extern, alloc } {
     let mut l = [menu.letrero("Tu cuenta")];
     if enlinea.conectada(ref a.web) {
@@ -1212,8 +1237,11 @@ fn lineas_opciones(a: ref App) -> List[Linea] effects { extern, alloc } {
     for x in [
         menu.letrero("Preferencias"),
         Linea { icono: 0, dice: "Todas igual de fuerte", que: 10, dato: "", marca: Marca.SiNo(a.iguala) },
-        Linea { icono: 0, dice: "Ver los patrones y las notas", que: 11, dato: "", marca: Marca.SiNo(a.partitura) },
         Linea { icono: 0, dice: "Contar mis escuchas en la web", que: 12, dato: "", marca: Marca.SiNo(a.dice_oidas) },
+        menu.letrero("Mientras suena"),
+        Linea { icono: 0, dice: "Ver las ondas", que: 30, dato: "", marca: Marca.SiNo(a.ondas) },
+        Linea { icono: 0, dice: "Ver los patrones y las notas", que: 11, dato: "", marca: Marca.SiNo(a.partitura) },
+        Linea { icono: 0, dice: "Solo texto: gasta menos procesador", que: 31, dato: "", marca: Marca.SiNo(solo_texto(ref a)) },
     ] { l.push(x.copy()); }
     let mut grupo = "";
     for o in sistema.opciones() {
@@ -1275,6 +1303,8 @@ fn cambia_opcion(a: mut App, db: ref Db, l: ref Linea) effects { extern, alloc, 
     let mut bien = true;
     if l.que == 10 { cambia_iguala(mut a, ref db); }
     if l.que == 11 { cambia_partitura(mut a, ref db); }
+    if l.que == 30 { let si = not a.ondas; let notas = a.partitura; pon_dibujos(mut a, ref db, si, notas); }
+    if l.que == 31 { let si = solo_texto(ref a); pon_dibujos(mut a, ref db, si, si); }
     if l.que == 12 {
         a.dice_oidas = not a.dice_oidas;
         let como = if a.dice_oidas { "si" } else { "no" };
@@ -1296,7 +1326,7 @@ fn hace_menu(a: mut App, leer: ref Key[FsRead], s: ref Sonido, db: ref Db) effec
     let l = menu.elegida(ref a.menu[0]);
     let de = a.menu[0].de.copy();
     if l.len() == 0 { return (); }
-    if l[0].que >= 10 and l[0].que < 14 {
+    if (l[0].que >= 10 and l[0].que < 14) or l[0].que == 30 or l[0].que == 31 {
         cambia_opcion(mut a, ref db, ref l[0]);
         a.menu[0].lineas = lineas_opciones(ref a);
         return ();
@@ -2071,6 +2101,10 @@ fn volumen_en(x: I32, an: I32) -> F32 { let v = volumen_x(an); (x - v).to_f32() 
 /// Lo que ocupa el botón de la partitura, arriba a la derecha.
 fn ancho_boton() -> I32 { 66 }
 
+/// En una ventana estrecha no caben a la vez el formato, el número de canción y ese botón: los patrones se ponen desde las preferencias.
+fn estrecha(an: I32) -> Bool { an < 860 }
+fn con_boton(a: ref App, an: I32) -> Bool { con_partitura(ref a) and not estrecha(an) }
+
 fn barra_x() -> I32 { ancho_lista() + 74 }
 
 /// Un icono del pie que se pone y se quita: puesto es ámbar y lleva un punto debajo.
@@ -2163,6 +2197,39 @@ fn pinta_pie(l: mut Lienzo, t: mut Letras, a: ref App, pendientes: U64) effects 
     lienzo.redonda(mut l, vx + v - 5, y - 5, 10, 10, 5, claro(), 255);
 }
 
+/// De qué sitio de la biblioteca sale lo que suena, o nada.
+fn sitio(a: ref App) -> Text effects { alloc } {
+    if a.de_donde == "fav" { return "Favoritas"; }
+    if a.de_donde == "aqui" { return "En este ordenador"; }
+    if a.de_donde == "oido" { return "Lo último que has escuchado"; }
+    for m in a.mis { if a.de_donde == "lista:" + m.n.to_text() { return m.nombre.copy(); } }
+    if a.suena.starts_with("web:") { "La web" } else { "" }
+}
+
+/// Lo que se sabe de la que suena, en vez de los dibujos: un dato por renglón.
+fn pinta_datos(l: mut Lienzo, t: mut Letras, a: ref App, x: I32, an: I32, hueco: I32) effects { extern, alloc } {
+    if tocador_salta(ref a) { return (); }
+    let s = ref a.sonando[0];
+    let f = ref a.actual[0];
+    let claves = ["Máquina", "Canción", "Voces", "Dura", "Suena de", "Fichero"];
+    let datos = [
+        f.maquina.copy(),
+        if s.c.canciones > 1 { (s.c.cual + 1).to_text() + " de " + s.c.canciones.to_text() } else { "" },
+        s.canales.to_text(),
+        if s.dura > 0 { reloj(s.dura / 48000) } else { "" },
+        sitio(ref a),
+        if f.ruta.starts_with("web:") { "" } else { f.ruta.copy() },
+    ];
+    let mut y = alto_cabeza() + 17;
+    for i in 0..datos.len() {
+        if datos[i] != "" and y < alto_cabeza() + hueco {
+            let _c = lienzo.escribe(mut l, mut t.normal, x, y, 84, ref claves[i], medio());
+            let _v = lienzo.escribe(mut l, mut t.normal, x + 88, y, an - 88, ref datos[i], claro());
+            y += alto_dato();
+        }
+    }
+}
+
 /// Pinta la ventana entera.
 pub fn pinta(l: mut Lienzo, t: mut Letras, a: ref App, pendientes: U64) effects { extern, alloc } {
     let total = l.an;
@@ -2188,17 +2255,15 @@ pub fn pinta(l: mut Lienzo, t: mut Letras, a: ref App, pendientes: U64) effects 
             let _s = lienzo.escribe(mut l, mut t.normal, x, 112, an, ref "Buscando el sitio…", medio());
         }
         let hueco = l.al - alto_cabeza() - alto_pie() - 14;
-        let hay = con_partitura(ref a);
-        if hay {
+        if con_boton(ref a, l.an) {
             // Escritas de oído no son los patrones del autor: solo las notas que suenan.
             let dice = if a.sonando[0].oido.len() > 0 { "Notas" } else { "Patrones" };
             let _p = lienzo.escribe(mut l, mut t.normal, l.an - 28 - ancho_boton(), 74, ancho_boton(), ref dice, if a.partitura { ambar() } else { medio() });
         }
-        if hay and a.partitura and hueco > 220 {
-            let arriba = estilo.menor(hueco / 4, 130);
-            pinta_ondas(mut l, ref a.sonando[0], pendientes / 8, color, x, alto_cabeza(), an, arriba, true);
-            rejilla.pinta(mut l, mut t, ref a.sonando[0], pendientes / 8, color, x, alto_cabeza() + arriba + 8, an, hueco - arriba - 8);
-        } else { pinta_ondas(mut l, ref a.sonando[0], pendientes / 8, color, x, alto_cabeza(), an, hueco, false); }
+        let r = reparte_dibujos(ref a, hueco);
+        if r[0] > 0 { pinta_ondas(mut l, ref a.sonando[0], pendientes / 8, color, x, alto_cabeza(), an, r[0], r[2] > 0); }
+        if r[2] > 0 { rejilla.pinta(mut l, mut t, ref a.sonando[0], pendientes / 8, color, x, alto_cabeza() + r[1], an, r[2]); }
+        if r[0] == 0 and r[2] == 0 { pinta_datos(mut l, mut t, ref a, x, an, hueco); }
     } else if a.actual.len() > 0 {
         // Una que se está bajando, o un vídeo.
         let _t = lienzo.escribe(mut l, mut t.grande, x, 48, an - 40, ref a.actual[0].titulo, blanco());
@@ -2279,7 +2344,7 @@ fn firma(a: ref App, an: I32, al: I32) -> U64 effects { alloc } {
     for x in [a.fichas.len(), a.pestana, a.elegida, a.primera, a.cola.len(), a.va, a.menu.len(), a.mis.len(), a.faltan.len(), a.llegan.len(), a.web.total, a.web.que, a.web.abierto, a.web.baja.len()] { junta(mut h, x); }
     for x in [a.lista + 1, a.aqui + 1, a.nombra + 1, a.oidas + 1] { junta(mut h, x & 1099511627775); }
     for x in [a.lugar, a.orden, a.arrastra] { junta(mut h, x); }
-    for x in [a.atajos, a.pregunta, a.en_cola, a.en_marcha, a.al_azar, a.repite, a.partitura, a.completa, a.en_video, a.hay_musica, a.igual.sin_red, enlinea.ocupada(ref a.web), enlinea.conectada(ref a.web)] { junta_si(mut h, x); }
+    for x in [a.atajos, a.pregunta, a.en_cola, a.en_marcha, a.al_azar, a.repite, a.partitura, a.ondas, a.completa, a.en_video, a.hay_musica, a.igual.sin_red, enlinea.ocupada(ref a.web), enlinea.conectada(ref a.web)] { junta_si(mut h, x); }
     junta_texto(mut h, ref a.busca);
     junta_texto(mut h, ref a.aviso);
     junta_texto(mut h, ref a.fallo_web);
@@ -2308,6 +2373,12 @@ fn firma_barra(a: ref App, pendientes: U64, an: I32) -> U64 {
     h
 }
 
+/// Cada cuánto se pinta todo por si acaso, en milisegundos.
+fn cada_repaso(a: ref App) -> U64 { if solo_texto(ref a) { 5000 } else { 1000 } }
+
+/// Cada cuánto hace falta mirar si hay algo nuevo que pintar mientras solo suena una canción, en milisegundos.
+pub fn ritmo(a: ref App) -> U64 { if solo_texto(ref a) and not a.en_video { 250 } else { 33 } }
+
 /// Lo mismo que `pinta`, pero sobre lo que ya había: si solo suena una canción, rehace las ondas, la partitura cuando cambia de fila y la
 /// barra cuando avanza. Ante la duda, y una vez por segundo, lo pinta todo. En `p.trozos` queda lo que ha cambiado. `todo` es que ha pasado
 /// algo: una tecla, el ratón, la web.
@@ -2318,15 +2389,14 @@ pub fn repinta(l: mut Lienzo, t: mut Letras, a: ref App, pendientes: U64, p: mut
     let x = ancho_lista() + 28;
     let an = l.an - x - 28;
     let hueco = l.al - alto_cabeza() - alto_pie() - 14;
-    let con_rejilla = con_partitura(ref a) and a.partitura and hueco > 220;
-    let arriba = if con_rejilla { estilo.menor(hueco / 4, 130) } else { hueco };
+    let r = reparte_dibujos(ref a, hueco);
     p.trozos = [];
-    if todo or not sola or f != p.firma or ahora >= p.cuando + 1000 {
+    if todo or not sola or f != p.firma or ahora >= p.cuando + cada_repaso(ref a) {
         pinta(mut l, mut t, ref a, pendientes);
         p.firma = f;
         p.cuando = ahora;
         p.ondas = [];
-        p.rejilla = if sola and con_rejilla { rejilla.firma(ref a.sonando[0], atras, hueco - arriba - 8) } else { 0 };
+        p.rejilla = if sola and r[2] > 0 { rejilla.firma(ref a.sonando[0], atras, r[2]) } else { 0 };
         p.barra = firma_barra(ref a, pendientes, l.an);
         apunta_trozo(mut p, 0, 0, l.an, l.al);
         return ();
@@ -2334,15 +2404,15 @@ pub fn repinta(l: mut Lienzo, t: mut Letras, a: ref App, pendientes: U64, p: mut
     let color = color_de(ref a.actual[0].formato);
     // El letrero de debajo del ratón va encima de todo: se repone en lo que se rehace, que tiene que estar limpio porque transparenta.
     let letrero = ayuda(mut t, ref a, l.an, l.al) != "";
-    mueve_ondas(mut l, ref a.sonando[0], atras, color, x, alto_cabeza(), an, arriba, con_rejilla, letrero, mut p);
-    if con_rejilla {
-        let y = alto_cabeza() + arriba + 8;
-        let r = rejilla.firma(ref a.sonando[0], atras, hueco - arriba - 8);
-        if r != p.rejilla {
-            p.rejilla = r;
-            lienzo.caja(mut l, x, y, an, hueco - arriba - 8, fondo());
-            rejilla.pinta(mut l, mut t, ref a.sonando[0], atras, color, x, y, an, hueco - arriba - 8);
-            apunta_trozo(mut p, x, y, an, hueco - arriba - 8);
+    if r[0] > 0 { mueve_ondas(mut l, ref a.sonando[0], atras, color, x, alto_cabeza(), an, r[0], r[2] > 0, letrero, mut p); }
+    if r[2] > 0 {
+        let y = alto_cabeza() + r[1];
+        let va = rejilla.firma(ref a.sonando[0], atras, r[2]);
+        if va != p.rejilla {
+            p.rejilla = va;
+            lienzo.caja(mut l, x, y, an, r[2], fondo());
+            rejilla.pinta(mut l, mut t, ref a.sonando[0], atras, color, x, y, an, r[2]);
+            apunta_trozo(mut p, x, y, an, r[2]);
         }
     }
     let b = firma_barra(ref a, pendientes, l.an);
@@ -2997,20 +3067,20 @@ fn tiempo_en(a: mut App, s: ref Sonido, x: I32, an: I32) effects { par, extern, 
 /// Donde empieza lo que cambia de canción dentro del fichero: dos flechas con el número en medio, a la izquierda de "notas".
 fn x_cual(a: ref App, an: I32) -> I32 {
     let mut x = an - 28;
-    if con_partitura(ref a) { x -= ancho_boton() + 8; }
-    if a.sonando.len() > 0 and a.sonando[0].c.canciones > 1 { x -= ancho_cual(); }
+    if con_boton(ref a, an) { x -= ancho_boton() + 8; }
+    if a.sonando.len() > 0 and a.sonando[0].c.canciones > 1 { x -= ancho_cual(an); }
     x
 }
-fn ancho_cual() -> I32 { 150 }
+fn ancho_cual(an: I32) -> I32 { if estrecha(an) { 84 } else { 150 } }
 
 fn pinta_cual(l: mut Lienzo, t: mut Letras, a: ref App) effects { extern, alloc } requires a.sonando.len() > 0 "suena algo" {
     let x = x_cual(ref a, l.an);
-    let an = ancho_cual();
+    let an = ancho_cual(l.an);
     lienzo.redonda(mut l, x, 57, an, 26, 13, realce(), 256);
     let encima = a.raton_y >= 57 and a.raton_y < 83 and a.raton_x >= x and a.raton_x < x + an;
     let _a = lienzo.escribe(mut l, mut t.negrita, x + 14, 75, 20, ref "‹", if encima and a.raton_x < x + an / 2 { ambar() } else { claro() });
     let _d = lienzo.escribe(mut l, mut t.negrita, x + an - 20, 75, 20, ref "›", if encima and a.raton_x >= x + an / 2 { ambar() } else { claro() });
-    let que = (a.sonando[0].c.cual + 1).to_text() + " de " + a.sonando[0].c.canciones.to_text();
+    let que = (a.sonando[0].c.cual + 1).to_text() + (if estrecha(l.an) { "/" } else { " de " }) + a.sonando[0].c.canciones.to_text();
     let mide = lienzo.mide(mut t.normal, ref que);
     let _q = lienzo.escribe(mut l, mut t.normal, x + (an - mide) / 2, 75, an, ref que, claro());
 }
@@ -3043,10 +3113,10 @@ fn clic(a: mut App, t: mut Letras, x: I32, y: I32, veces: I32, an: I32, al: I32,
         if i < l.len() { pulsa_debajo(mut a, l[i].que, ref leer, ref db); }
         return ();
     }
-    if y > 56 and y < 84 and x > an - 32 - ancho_boton() and con_partitura(ref a) { cambia_partitura(mut a, ref db); return (); }
+    if y > 56 and y < 84 and x > an - 32 - ancho_boton() and con_boton(ref a, an) { cambia_partitura(mut a, ref db); return (); }
     if y > 56 and y < 84 and a.sonando.len() > 0 and a.sonando[0].c.canciones > 1 {
         let cx = x_cual(ref a, an);
-        if x >= cx and x < cx + ancho_cual() { otra_de_dentro(mut a, ref leer, ref s, ref db, x >= cx + ancho_cual() / 2); return (); }
+        if x >= cx and x < cx + ancho_cual(an) { otra_de_dentro(mut a, ref leer, ref s, ref db, x >= cx + ancho_cual(an) / 2); return (); }
     }
     let by = al - 40;
     if y >= al - alto_pie() and y < al - alto_pie() + 34 {
@@ -3539,12 +3609,13 @@ pub fn abre_coleccion(leer: ref Key[FsRead], escribir: ref Key[FsWrite]) -> Resu
 pub fn nueva(leer: ref Key[FsRead], db: ref Db, azar: U64) -> App effects { extern, alloc, clock.read, fs.read, fs.write } {
     let mut a = App {
         fichas: [], nombres: [], listas: [], pestana: 0, busca: "", pregunta: false, nombra: -1, nombre: "", para: [], menu: [], elegida: 0, primera: 0, cola: [], va: 0, ordenada: [], puestas: 0, de_lista: 0, cabeza: "", en_cola: false, detras: [], detras_elegida: 0, detras_primera: 0, movida: false, sonando: [], actual: [],
-        en_marcha: true, al_azar: false, repite: false, iguala: true, dice_oidas: true, partitura: true, energia: 0.0, mide: [], es_la_primera: false, vueltas: [], volumen: 0.85, faltan: [], aviso: "", fallo_web: "", rehecha: 0, costo: 0, llegan: [], llegados: 0, sonara: "", mudanza: "", pide_carpeta: false, pide_menu: 0, pide_de: 0, azar: azar +% 88172645463325252,
+        en_marcha: true, al_azar: false, repite: false, iguala: true, dice_oidas: true, partitura: true, ondas: true, energia: 0.0, mide: [], es_la_primera: false, vueltas: [], volumen: 0.85, faltan: [], aviso: "", fallo_web: "", rehecha: 0, costo: 0, llegan: [], llegados: 0, sonara: "", mudanza: "", pide_carpeta: false, pide_menu: 0, pide_de: 0, azar: azar +% 88172645463325252,
         completa: false, raton_x: 0, raton_y: 0, arrastra: 0, coge: 0, cogida: "", coge_y: 0, corrida: 0, acaba: false, lugar: biblioteca(), ultimo: biblioteca(), lista: 0, orden: 0, mis: [], aqui: 0, carpeta: "", busca_web: "", de_donde: "", abierta: 0, web: enlinea.nueva(), igual: igualar.nuevo(), suena: "", fallidas: 0, escena: [], en_video: false, video_va: 0.0, video_dura: 0.0, oido: 0, visto: 0, contada: false, apuntada: false, vistas: [], cabe: [], encima: false, aprieta: false, movido: 0, sin_raton: false, atajos: false, en_vela: false, pide_completa: 0, siguen: [], hoja: [], recientes: [], oidas: 0, hay_musica: false, mide_an: 0, mide_al: 0,
     };
     match coleccion.ajuste(ref db, ref "iguala") { Ok(v) => { a.iguala = v != "no"; }, Err(_) => {}, }
     a.dice_oidas = sistema.lee(ref "oidas") != "no";
     match coleccion.ajuste(ref db, ref "partitura") { Ok(v) => { a.partitura = v != "no"; }, Err(_) => {}, }
+    match coleccion.ajuste(ref db, ref "ondas") { Ok(v) => { a.ondas = v != "no"; }, Err(_) => {}, }
     let raiz = sdl.raiz(ref leer);
     for x in raiz.split("/") { if x != "" { a.carpeta = x.copy(); } }
     // Aquí solo se mira si hay una llave guardada: sin cuenta no se llama a nadie.
