@@ -14,6 +14,7 @@ use ventana.menu.{Marca}
 //   f1   suprime   baja (Ctrl+Mayús+Abajo)   raton X Y   atras (el botón lateral)   coge X Y   suelta X Y
 //   espera MILÉSIMAS   foto NOMBRE   dice   tamano AN AL   barre (la pinta en muchos tamaños de ventana)
 //   compara CUADROS (pintar solo lo que se mueve da lo mismo que pintarlo todo)
+//   aparte CUADROS (con las ondas para la tarjeta gráfica: puestas sobre el lienzo, se ven igual que siempre)
 //
 // "dice" cuenta qué hay en la lista y qué suena. Con SDL_VIDEODRIVER=dummy y SDL_AUDIODRIVER=dummy ni se ve ni se oye.
 
@@ -113,6 +114,80 @@ fn main(c: Key[Console], leer: Key[FsRead], escribir: Key[FsWrite], tiempo: Key[
                 an = an + (if an < 600 { 599 } else { 47 });
             }
             c.print("pintada en " + van.to_text() + " tamaños");
+        }
+        // N cuadros seguidos con las ondas aparte. Se guarda la última de cada hueco y se dibujan sobre una copia del lienzo, como haría la
+        // tarjeta: no puede diferir del dibujo de siempre más que en lo que se pierde al redondear las alturas, y en las columnas donde la
+        // onda no cabe en el hueco: allí la altura va recortada.
+        if que == "aparte" {
+            let mut p = retro.sin_pintar();
+            p.aparte = true;
+            let mut otro = lienzo.nuevo(l.an, l.al);
+            let mut van: List[List[I32]] = [];
+            let mut llegan: U64 = 0;
+            let mut mucho: U64 = 0;
+            let mut borde: U64 = 0;
+            let mut fuera: U64 = 0;
+            for k in 0..numero(ref o, 1) {
+                let t0 = sdl.ahora();
+                while sdl.ahora() - t0 < 33 {
+                    retro.alimenta(mut a, ref leer, ref s, ref db);
+                    retro.mira(mut a, ref leer, ref s, ref db);
+                    sdl.esperar(4);
+                }
+                retro.acomoda(mut a, mut t, l.al);
+                let quedan = sdl.pendientes(ref s);
+                retro.repinta(mut l, mut t, ref a, quedan, mut p, k == 0, 5);
+                if not p.fueron or k == 0 { van = []; }
+                let mut i: U64 = 0;
+                while i + 5 < p.graficas.len() {
+                    let n: U64 = p.graficas[i + 5];
+                    let mut una: List[I32] = [];
+                    for j in i..i + 6 + n { una.push(p.graficas[j]); }
+                    let mut nueva = true;
+                    for j in 0..van.len() { if van[j][0] == una[0] and van[j][1] == una[1] { van[j] = una.copy(); nueva = false; } }
+                    if nueva { van.push(una); }
+                    i += 6 + n;
+                    llegan += 1;
+                }
+                let mut copia = lienzo.nuevo(l.an, l.al);
+                copia.px = l.px.copy();
+                for g in van {
+                    lienzo.recorta(mut copia, g[0], g[1], g[2], g[3]);
+                    let color: U32 = g[4];
+                    for j in 6..g.len() - 1 {
+                        let c: I32 = (j - 6) * 2;
+                        let de = g[j].to_f32() / 16.0;
+                        let hasta = g[j + 1].to_f32() / 16.0;
+                        lienzo.trazo(mut copia, g[0] + c, de, (de + hasta) * 0.5, 1.6, color | 4278190080);
+                        lienzo.trazo(mut copia, g[0] + c + 1, (de + hasta) * 0.5, hasta, 1.6, color | 4278190080);
+                    }
+                    for j in 6..g.len() { if g[j] < g[1] * 16 or g[j] > (g[1] + g[3]) * 16 { fuera += 1; } }
+                    lienzo.entero(mut copia);
+                }
+                retro.pinta(mut otro, mut t, ref a, quedan);
+                for j in 0..copia.px.len() {
+                    let x = copia.px[j];
+                    let y = otro.px[j];
+                    if x != y {
+                        let ancho: U64 = l.an;
+                        let fila: I32 = j / ancho;
+                        let mut pegado = false;
+                        let columna: I32 = j % ancho;
+                        for g in van {
+                            if columna >= g[0] and columna < g[0] + g[2] and fila >= g[1] and fila < g[1] + g[3] {
+                                let i: U64 = (columna - g[0]) / 2 + 6;
+                                for q in [i, i + 1] { if q < g.len() and (g[q] <= g[1] * 16 or g[q] >= (g[1] + g[3] - 1) * 16) { pegado = true; } }
+                            }
+                        }
+                        for b in [0, 8, 16] {
+                            let m: I64 = (x >> b) & 255;
+                            let n: I64 = (y >> b) & 255;
+                            if (if m > n { m - n } else { n - m }) > 24 { if pegado { borde += 1; } else { mucho += 1; } }
+                        }
+                    }
+                }
+            }
+            c.print("aparte: " + mucho.to_text() + " puntos distintos, " + borde.to_text() + " donde la onda no cabe, " + fuera.to_text() + " alturas fuera, " + llegan.to_text() + " ondas, " + van.len().to_text() + " a la vista");
         }
         // N cuadros seguidos, pintando solo lo que se mueve y pintándolo todo en otro lienzo: tienen que salir iguales, punto por punto.
         if que == "compara" {
