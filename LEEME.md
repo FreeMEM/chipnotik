@@ -44,6 +44,8 @@ Con el ratón encima de una canción salen el corazón y tres puntos. En los tre
 hacer con ella: a la cola, a favoritas o a una lista. La que suena se guarda con el corazón y "+ Lista", abajo. Con el ratón encima de
 una lista sale el botón de escucharla entera sin abrirla.
 
+Para ordenar una de tus listas, o la cola, arrastra las canciones arriba o abajo.
+
 Todo esto funciona sin cuenta y sin conexión. Si conectas tu cuenta, las favoritas y las listas son las mismas en la web y en tus otros
 equipos: lo que cambies sin conexión se manda cuando vuelva. Las canciones de tu carpeta que no están en la web se quedan en este
 ordenador.

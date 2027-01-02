@@ -45,6 +45,8 @@ Point at a song and you get a heart and three dots. The three dots, or the right
 it or add it to a playlist. The one that is playing has the heart and "+ Lista" at the bottom. Point at a playlist and you get the button
 that plays it without opening it.
 
+To reorder one of your playlists, or the queue, drag the songs up or down.
+
 All this works without an account and offline. If you connect your account, favorites and playlists are the same on the site and on your
 other machines: what you change offline is sent when the connection is back. Songs from your folder that are not on the site stay on this
 computer.

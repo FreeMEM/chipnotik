@@ -93,7 +93,7 @@ fn main(salida: Key[Console], leer: Key[FsRead], escribir: Key[FsWrite], tiempo:
             // Solo ha cambiado el vídeo: lo demás no se vuelve a pintar.
             if visible and sdl.capa_nueva(ref v) { let _e = sdl.repite(ref v); }
         }
-        quieto = not retro.web_ocupada(ref a) and a.faltan.len() == 0 and a.llegan.len() == 0 and not (a.en_marcha and a.sonando.len() > 0);
+        quieto = not retro.web_ocupada(ref a) and not retro.arrastrando(ref a) and a.faltan.len() == 0 and a.llegan.len() == 0 and not (a.en_marcha and a.sonando.len() > 0);
     }
     // Quien lo lanzó (empaquetar/chipnotik) lo abre otra vez en esa carpeta.
     if a.mudanza != "" { salida.print("carpeta:" + a.mudanza); }

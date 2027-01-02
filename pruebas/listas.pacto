@@ -23,6 +23,14 @@ fn clic(a: mut App, x: I32, y: I32, t: mut Letras, leer: ref Key[FsRead], escrib
     retro.atiende(mut a, Evento.Boton(x, y, 1, false, 1), mut t, ref leer, ref escribir, ref s, ref db, ref v, 1120, 720);
 }
 
+/// Coge lo que hay en ese punto, lo lleva a otra altura y, si `suelta`, lo deja ahí.
+fn arrastra(a: mut App, x: I32, de: I32, hasta: I32, suelta: Bool, t: mut Letras, leer: ref Key[FsRead], escribir: ref Key[FsWrite], s: ref Sonido, db: ref Db, v: ref sdl.Ventana) effects { par, extern, alloc, clock.read, fs.read, fs.write } {
+    retro.atiende(mut a, Evento.Raton(x, de), mut t, ref leer, ref escribir, ref s, ref db, ref v, 1120, 720);
+    retro.atiende(mut a, Evento.Boton(x, de, 1, true, 1), mut t, ref leer, ref escribir, ref s, ref db, ref v, 1120, 720);
+    retro.atiende(mut a, Evento.Raton(x, hasta), mut t, ref leer, ref escribir, ref s, ref db, ref v, 1120, 720);
+    if suelta { retro.atiende(mut a, Evento.Boton(x, hasta, 1, false, 1), mut t, ref leer, ref escribir, ref s, ref db, ref v, 1120, 720); }
+}
+
 fn que_hay(a: ref App) -> Text effects { alloc } {
     let mut r = "sitio " + a.lugar.to_text() + ":";
     for f in a.fichas { r = r + " [" + f.ruta + "|" + f.titulo + "]"; }
@@ -69,6 +77,24 @@ fn main(c: Key[Console], leer: Key[FsRead], escribir: Key[FsWrite], tiempo: Key[
     // La primera, un puesto abajo.
     tecla(mut a, Tecla.Abajo, true, true, mut t, ref leer, ref escribir, ref s, ref db, ref v);
     es("No cambia de sitio", a.fichas[1].ruta == primera and a.elegida == 1, ref a)?;
+    // Arrastrándola: del segundo puesto al último, debajo de todas; y de ahí al primero.
+    let ultima: I32 = n - 1;
+    arrastra(mut a, 120, 160 + 26 + 13, 160 + ultima * 26 + 20, true, mut t, ref leer, ref escribir, ref s, ref db, ref v);
+    es("No llega al final", a.fichas[n - 1].ruta == primera and a.elegida == n - 1 and not retro.arrastrando(ref a), ref a)?;
+    arrastra(mut a, 120, 160 + ultima * 26 + 13, 163, true, mut t, ref leer, ref escribir, ref s, ref db, ref v);
+    es("No llega al principio", a.fichas[0].ruta == primera and a.elegida == 0, ref a)?;
+    // Un temblor no es arrastrar, y soltarla en su sitio, fuera o con Escape la deja como estaba.
+    arrastra(mut a, 120, 160 + 13, 160 + 17, true, mut t, ref leer, ref escribir, ref s, ref db, ref v);
+    arrastra(mut a, 120, 160 + 13, 160 + 33, true, mut t, ref leer, ref escribir, ref s, ref db, ref v);
+    arrastra(mut a, 120, 160 + 13, 20, true, mut t, ref leer, ref escribir, ref s, ref db, ref v);
+    arrastra(mut a, 120, 160 + 13, 160 + 60, false, mut t, ref leer, ref escribir, ref s, ref db, ref v);
+    es("No se arrastra", retro.arrastrando(ref a), ref a)?;
+    retro.acomoda(mut a, mut t, 720);
+    retro.pinta(mut l, mut t, ref a, 0);
+    tecla(mut a, Tecla.Escape, false, false, mut t, ref leer, ref escribir, ref s, ref db, ref v);
+    es("Se ha movido sin querer", a.fichas[0].ruta == primera and not retro.arrastrando(ref a) and a.lugar == 2, ref a)?;
+    tecla(mut a, Tecla.Abajo, true, true, mut t, ref leer, ref escribir, ref s, ref db, ref v);
+    es("No vuelve al segundo puesto", a.fichas[1].ruta == primera, ref a)?;
     // El corazón de la fila.
     clic(mut a, 378, 160 + 26 + 13, mut t, ref leer, ref escribir, ref s, ref db, ref v);
     es("No es favorita", a.fichas[1].favorita and a.mis[0].cuantas == 1, ref a)?;
