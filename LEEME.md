@@ -84,6 +84,9 @@ cuenta en la web lo que escuchas de ella. Otras son de tu sistema. En Linux, por
 cambiar de canción, que solo sale si no tienes la ventana a la vista. Si eliges unos auriculares y los desenchufas, suena por la salida
 del sistema hasta que vuelvan. Se guardan en `~/.config/chipnotik/preferencias`.
 
+Las ondas y los patrones se quitan por separado, o todo de golpe con "Solo texto", que deja los datos de la canción. Suena igual y gasta
+menos procesador: viene bien en un equipo justo.
+
 ### Vídeos
 
 Los vídeos que haya en la carpeta (MP4, WebM, MKV, AVI, MOV, OGV y MPEG) salen en la lista como una pieza más y tienen su propio
