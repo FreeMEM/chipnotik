@@ -22,6 +22,7 @@ typedef struct {
     int estado; // -1 libre, 0 en marcha, 1 llegó, 2 no está, 3 falló, 4 la llave no vale, 5 dice que no, 6 ese sitio descansa
     struct curl_slist *cab;
     char sitio[140]; // de quién es, con su puerto; vacío si es la web de Chipnotik
+    char motivo[160]; // si falló, por qué
 } Peticion;
 
 // Los sitios de otros que han contestado que se les pide demasiado (429 o 503). Hasta que pase un rato no se les pide nada: se
@@ -31,6 +32,10 @@ typedef struct {
 #define PAUSA 300
 #endif
 #define SITIOS 4
+// Segundos sin que llegue nada antes de dejarlo.
+#ifndef CALLADO
+#define CALLADO 25
+#endif
 typedef struct {
     char sitio[140];
     int64_t hasta;
@@ -193,9 +198,8 @@ static int32_t empieza(PactoRed *r, const char *url, int64_t tope, const char *c
     curl_easy_setopt(p->c, CURLOPT_USERAGENT, *p->sitio ? "Chipnotik (Linux; +https://chipnotik.freemem.space)" : "Chipnotik");
     curl_easy_setopt(p->c, CURLOPT_ACCEPT_ENCODING, "");
     curl_easy_setopt(p->c, CURLOPT_CONNECTTIMEOUT, 15L);
-    // Si en 25 segundos no llega nada, se deja.
     curl_easy_setopt(p->c, CURLOPT_LOW_SPEED_LIMIT, 1L);
-    curl_easy_setopt(p->c, CURLOPT_LOW_SPEED_TIME, 25L);
+    curl_easy_setopt(p->c, CURLOPT_LOW_SPEED_TIME, (long)CALLADO);
     curl_easy_setopt(p->c, CURLOPT_NOSIGNAL, 1L);
     curl_easy_setopt(p->c, CURLOPT_WRITEFUNCTION, llega);
     curl_easy_setopt(p->c, CURLOPT_WRITEDATA, p);
@@ -303,9 +307,60 @@ bool pacto_red_pon_secreto(PactoRed *r, const uint8_t *secreto) {
     return true;
 }
 
+static char motivo[160], motivo_leido[160];
+
+// Por qué ha fallado la última que se ha mirado, en una frase para quien usa el programa, o "". Se olvida al leerlo.
+const char *pacto_red_motivo(void) {
+    strcpy(motivo_leido, motivo);
+    *motivo = 0;
+    return motivo_leido;
+}
+
+// Escribe por qué no ha podido ser. Sale en una línea de la ventana: con el nombre del sitio dentro, unas 55 letras.
+static void por_que(Peticion *p, CURLcode que, long http) {
+    char el[72] = "la web", El[72] = "La web";
+    if (*p->sitio) {
+        int n = (int)strcspn(p->sitio, ":");
+        snprintf(el, sizeof el, "%.*s", n > 30 ? 30 : n, p->sitio);
+        strcpy(El, el);
+    }
+    long error = 0, certificado = 0;
+    curl_easy_getinfo(p->c, CURLINFO_OS_ERRNO, &error);
+    curl_easy_getinfo(p->c, CURLINFO_SSL_VERIFYRESULT, &certificado);
+    char *m = p->motivo;
+    size_t c = sizeof p->motivo;
+    switch (que) {
+    case CURLE_OK:
+        if (http == 429) snprintf(m, c, "%s pide que se vuelva más tarde", El);
+        else if (http >= 500) snprintf(m, c, "%s no puede atender ahora (error %ld)", El, http);
+        else snprintf(m, c, "%s ha contestado algo que no entiendo", El);
+        break;
+    case CURLE_COULDNT_RESOLVE_HOST: snprintf(m, c, "¿Hay internet? No encuentro %s", el); break;
+    case CURLE_COULDNT_CONNECT:
+        if (error == ENETUNREACH || error == EHOSTUNREACH || error == ENETDOWN) snprintf(m, c, "¿Hay internet? No llego a %s", el);
+        else snprintf(m, c, "%s no contesta", El);
+        break;
+    case CURLE_OPERATION_TIMEDOUT: snprintf(m, c, "%s tarda demasiado en contestar", El); break;
+    case CURLE_PEER_FAILED_VERIFICATION:
+        // 9 y 10 son los números de OpenSSL para un certificado que aún no vale o que ya ha caducado.
+        if (certificado == 9 || certificado == 10) snprintf(m, c, "¿Va bien el reloj? El certificado no es de esta fecha");
+        else snprintf(m, c, "No me conecto: no sé si es %s", el);
+        break;
+    case CURLE_SSL_CONNECT_ERROR: snprintf(m, c, "No me conecto: no hay conexión segura con %s", el); break;
+    case CURLE_WRITE_ERROR: snprintf(m, c, "%s manda más de lo que debe", El); break;
+    case CURLE_TOO_MANY_REDIRECTS: snprintf(m, c, "%s me manda de un sitio a otro", El); break;
+    case CURLE_RECV_ERROR: case CURLE_SEND_ERROR: case CURLE_PARTIAL_FILE: case CURLE_GOT_NOTHING: case CURLE_HTTP2: case CURLE_HTTP2_STREAM:
+        snprintf(m, c, "Se ha cortado la conexión con %s", el);
+        break;
+    default: snprintf(m, c, "No me entiendo con %s (fallo %d de la red)", el, (int)que);
+    }
+}
+
 // Cómo va una: 0 en marcha, 1 ha llegado, 2 allí no está, 3 no se ha podido, 4 la llave ya no vale, 5 dice que no, 6 ese sitio
-// descansa. Que le pidan demasiado deprisa a la web de Chipnotik (429) no es un no: vale con volver luego.
+// descansa. Que le pidan demasiado deprisa a la web de Chipnotik (429) no es un no: vale con volver luego. Con un 3, el porqué queda en
+// pacto_red_motivo.
 int32_t pacto_red_mira(PactoRed *r, int32_t i) {
+    *motivo = 0;
     if (i < 0 || i >= A_LA_VEZ || r->p[i].estado < 0) return 3;
     int quedan;
     curl_multi_perform(r->m, &quedan);
@@ -316,11 +371,13 @@ int32_t pacto_red_mira(PactoRed *r, int32_t i) {
         curl_easy_getinfo(m->easy_handle, CURLINFO_PRIVATE, (char **)&p);
         curl_easy_getinfo(m->easy_handle, CURLINFO_RESPONSE_CODE, &http);
         p->estado = m->data.result != CURLE_OK ? 3 : http == 200 ? 1 : http == 404 ? 2 : http == 401 ? 4 : http >= 400 && http < 500 && http != 429 ? 5 : 3;
+        if (p->estado == 3) por_que(p, m->data.result, http);
         if (!*p->sitio) continue;
         Descanso *d = descanso_de(r, p->sitio);
         if (http == 429 || http == 503) { a_descansar(r, p->sitio, lo_que_pide(m->easy_handle)); p->estado = 6; }
         else if (d && http >= 200 && http < 500 && d->hasta <= segundos()) d->veces = 0;
     }
+    if (r->p[i].estado == 3) strcpy(motivo, r->p[i].motivo);
     return r->p[i].estado;
 }
 

@@ -1859,7 +1859,10 @@ fn pinta_vacio(l: mut Lienzo, t: mut Letras, a: ref App, arriba: I32) effects { 
 fn pie_lista(a: ref App) -> Text effects { alloc } {
     if a.aviso != "" and a.actual.len() > 0 and not a.pregunta { return a.aviso.copy(); }
     if a.llegan.len() > 0 or a.faltan.len() > 0 { return "Mirando " + (a.faltan.len() + a.llegan.len()).to_text() + " ficheros…"; }
-    if en_web(ref a) and not a.en_cola { return cuantas_web(ref a); }
+    if en_web(ref a) and not a.en_cola {
+        if a.fallo_web != "" and a.fichas.len() == 0 and not enlinea.ocupada(ref a.web) { return "Tu biblioteca sigue funcionando"; }
+        return cuantas_web(ref a);
+    }
     if a.busca != "" and not a.en_cola { return canciones_n(a.fichas.len()) + " con esas palabras"; }
     if a.arrastra == 3 { return "Suéltala en su sitio, o pulsa Escape"; }
     if se_ordena(ref a) and not a.igual.sin_red { return "Arrastra las canciones para ordenarlas"; }
@@ -2756,9 +2759,9 @@ fn pinta_cuenta(l: mut Lienzo, t: mut Letras, a: ref App, arriba: I32) effects {
     let titulo = if c == "" { "Tus favoritas y tus listas, en todas partes" } else { "Di que sí en la web" };
     let _t = lienzo.escribe(mut l, mut t.negrita, 22, arriba + 26, ancho, ref titulo, blanco());
     if c == "" {
-        let _a = lienzo.escribe(mut l, mut t.normal, 22, arriba + 54, ancho, ref "Las mismas en este ordenador, en la web y en tus otros equipos.", claro());
+        let _a = lienzo.escribe(mut l, mut t.normal, 22, arriba + 54, ancho, ref "Las mismas aquí, en la web y en tus otros equipos.", claro());
         let _b = lienzo.escribe(mut l, mut t.normal, 22, arriba + 78, ancho, ref "Se hace en el navegador: aquí no se escribe la contraseña.", medio());
-        let _n = lienzo.escribe(mut l, mut t.normal, 22, sitio_cuenta(ref a, arriba) + 62, ancho, ref "¿No tienes cuenta? Ahí mismo puedes hacerte una, y es gratis.", medio());
+        let _n = lienzo.escribe(mut l, mut t.normal, 22, sitio_cuenta(ref a, arriba) + 62, ancho, ref "¿No tienes cuenta? Ahí mismo te haces una, gratis.", medio());
     } else {
         let _a = lienzo.escribe(mut l, mut t.normal, 22, arriba + 54, ancho, ref "Se ha abierto tu navegador. Si no, entra en", claro());
         let _b = lienzo.escribe(mut l, mut t.negrita, 22, arriba + 78, ancho, ref "chipnotik.freemem.space/conectar", ambar());
@@ -3546,10 +3549,10 @@ pub fn mira_web(a: mut App, leer: ref Key[FsRead], escribir: ref Key[FsWrite], s
     match enlinea.mira(mut a.web, ref busca, sdl.ahora()) {
         Novedad.Nada => {},
         Novedad.Filtros => { nuevo = true; if en_web(ref a) { pon_pestanas(mut a, ref db); } },
-        Novedad.NoContesta => {
+        Novedad.NoContesta(que) => {
             nuevo = true;
-            a.fallo_web = "La web no contesta. Tu biblioteca sigue funcionando";
-            if en_web(ref a) and a.fichas.len() > 0 { a.aviso = "La web no contesta: no puedo traer más"; }
+            if en_web(ref a) and a.fichas.len() > 0 { a.aviso = que.copy(); }
+            a.fallo_web = que.copy();
         },
         Novedad.Lista(l, sigue) => {
             nuevo = true;

@@ -15,6 +15,7 @@ extern "C" lib "libcurl" {
     fn pacto_red_olvida_llave(r: ref RedC) effects { fs.write };
     fn pacto_red_pon_secreto(r: ref RedC, secreto: ref Text) -> Bool;
     fn pacto_red_mira(r: ref RedC, i: I32) -> I32 effects { alloc };
+    fn pacto_red_motivo() -> CPtr[U8];
     fn pacto_red_descansa(r: ref RedC, url: ref Text) -> I64 effects { alloc };
     fn pacto_red_largo(r: ref RedC, i: I32) -> I64;
     fn pacto_red_copia(r: ref RedC, i: I32, de: I64, a: mut Array[U8, 4096]) -> I32;
@@ -123,6 +124,13 @@ pub fn mira(r: ref Red, cual: I32) -> Va effects { extern, alloc } {
     if e == 5 { return Va.Niega; }
     if e == 6 { return Va.Espera; }
     Va.Falla
+}
+
+/// Por qué ha fallado lo que `mira` acaba de dar por perdido, en una frase sin punto; si no se sabe, `si_no`. Se olvida al leerlo.
+pub fn motivo(si_no: ref Text) -> Text effects { extern, alloc } {
+    let t = unsafe "da siempre una cadena, y se copia" { Text.de_c(pacto_red_motivo()) };
+    let m = t.unwrap_or("");
+    if m == "" { si_no.copy() } else { m }
 }
 
 /// Cuántos segundos faltan para poder pedirle algo otra vez al sitio de esta dirección; 0, ya se puede.
