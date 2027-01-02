@@ -39,6 +39,8 @@ library) is what is yours:
 
 - **Favoritas** (favorites): what you mark with the heart.
 - **En este ordenador** (on this computer): the music in your folder, with a filter for each folder inside: `amiga`, `c64`, `msx`…
+- **Lo último que has escuchado** (recently played): the last two hundred that played for at least five seconds. The list stays on this
+  computer, and its three dots clear it. The first six are also on the start screen.
 - **Your playlists**: the ones you make with "Nueva lista" (new playlist). Songs from the web and from your folder fit together.
 
 Point at a song and you get a heart and three dots. The three dots, or the right button, show all you can do with it: queue it, favorite
@@ -51,7 +53,7 @@ All this works without an account and offline. If you connect your account, favo
 other machines: what you change offline is sent when the connection is back. Songs from your folder that are not on the site stay on this
 computer.
 
-It reads the files of that folder and writes in it `coleccion.db`, with your favorites and playlists, and whatever you drag. The window
+It reads the files of that folder and writes in it `coleccion.db`, with your favorites, playlists and recently played songs, and whatever you drag. The window
 is in Spanish.
 
 | Key | What it does |
@@ -75,6 +77,7 @@ is in Spanish.
 | Control + P | show or hide the patterns, like in a tracker; if the song has none, the notes each voice is playing |
 | Control + , | preferences |
 | F11, Control + Q | full screen, quit |
+| F1 | show the shortcuts; they are also in the preferences |
 
 ### Preferences
 

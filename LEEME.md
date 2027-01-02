@@ -38,6 +38,8 @@ Arriba a la izquierda hay dos sitios. "Buscar" es la web entera: canciones y dem
 
 - **Favoritas**: lo que marcas con el corazón.
 - **En este ordenador**: la música de tu carpeta, con un filtro por cada carpeta que haya dentro: `amiga`, `c64`, `msx`…
+- **Lo último que has escuchado**: las últimas doscientas que han sonado al menos cinco segundos. La lista se queda en este ordenador, y se borra
+  desde sus tres puntos. Las seis primeras están también en la pantalla de inicio.
 - **Tus listas**: las que haces con "Nueva lista". Caben juntas canciones de la web y de tu carpeta.
 
 Con el ratón encima de una canción salen el corazón y tres puntos. En los tres puntos, o con el botón derecho, está todo lo que se puede
@@ -50,7 +52,7 @@ Todo esto funciona sin cuenta y sin conexión. Si conectas tu cuenta, las favori
 equipos: lo que cambies sin conexión se manda cuando vuelva. Las canciones de tu carpeta que no están en la web se quedan en este
 ordenador.
 
-Lee los ficheros de esa carpeta y escribe en ella `coleccion.db`, con tus favoritas y tus listas, y lo que arrastres.
+Lee los ficheros de esa carpeta y escribe en ella `coleccion.db`, con tus favoritas, tus listas y lo que has escuchado, y lo que arrastres.
 
 | Tecla | Qué hace |
 | --- | --- |
@@ -73,6 +75,7 @@ Lee los ficheros de esa carpeta y escribe en ella `coleccion.db`, con tus favori
 | Control + P | enseñar o quitar los patrones, como en un tracker; si la canción no los tiene, las notas que toca cada voz |
 | Control + , | las preferencias |
 | F11, Control + Q | pantalla completa, salir |
+| F1 | ver los atajos; también están en las preferencias |
 
 ### Preferencias
 

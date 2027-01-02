@@ -115,6 +115,35 @@ fn main(c: Key[Console], leer: Key[FsRead], escribir: Key[FsWrite], tiempo: Key[
     // En las favoritas sigue estando la que se marcó.
     clic(mut a, 120, 127, mut t, ref leer, ref escribir, ref s, ref db, ref v);
     es("No está en las favoritas", a.lugar == 2 and a.fichas.len() == 1 and a.fichas[0].ruta == primera, ref a)?;
+    // Lo que se escucha un rato queda en la biblioteca y en la bienvenida. Con pasar por encima no basta.
+    tecla(mut a, Tecla.Escape, false, false, mut t, ref leer, ref escribir, ref s, ref db, ref v);
+    es("Ya hay algo escuchado", a.oidas == 0 and a.recientes.len() == 0, ref a)?;
+    tecla(mut a, Tecla.Arriba, false, false, mut t, ref leer, ref escribir, ref s, ref db, ref v);
+    clic(mut a, 120, 127, mut t, ref leer, ref escribir, ref s, ref db, ref v);
+    tecla(mut a, Tecla.Intro, false, false, mut t, ref leer, ref escribir, ref s, ref db, ref v);
+    es("No suena", a.actual.len() == 1 and a.actual[0].ruta == primera and not a.apuntada, ref a)?;
+    let desde = sdl.ahora();
+    while not a.apuntada and sdl.ahora() - desde < 9000 {
+        retro.alimenta(mut a, ref leer, ref s, ref db);
+        retro.mira(mut a, ref leer, ref s, ref db);
+        let _n = retro.mira_web(mut a, ref leer, ref escribir, ref s, ref db);
+        sdl.esperar(4);
+    }
+    es("No se apunta lo escuchado", a.apuntada and sdl.ahora() - desde > 400 and a.recientes.len() == 1 and a.recientes[0].ruta == primera, ref a)?;
+    tecla(mut a, Tecla.Escape, false, false, mut t, ref leer, ref escribir, ref s, ref db, ref v);
+    es("No sale en la biblioteca", a.fichas[2].ruta == "bib:oido", ref a)?;
+    clic(mut a, 120, 243, mut t, ref leer, ref escribir, ref s, ref db, ref v);
+    es("No se abre lo escuchado", a.lugar == 2 and a.fichas.len() == 1 and a.fichas[0].ruta == primera, ref a)?;
+    retro.pinta(mut l, mut t, ref a, 0);
+    tecla(mut a, Tecla.Suprimir, false, false, mut t, ref leer, ref escribir, ref s, ref db, ref v);
+    es("No la quita de lo escuchado", a.fichas.len() == 0 and a.recientes.len() == 0 and a.oidas == 0 and a.mis[0].cuantas == 1, ref a)?;
+    retro.pinta(mut l, mut t, ref a, 0);
+    // Los atajos se ven con F1 y se van con cualquier tecla, que no hace nada más.
+    tecla(mut a, Tecla.Funcion(1), false, false, mut t, ref leer, ref escribir, ref s, ref db, ref v);
+    es("No salen los atajos", a.atajos, ref a)?;
+    retro.pinta(mut l, mut t, ref a, 0);
+    tecla(mut a, Tecla.Escape, false, false, mut t, ref leer, ref escribir, ref s, ref db, ref v);
+    es("No se van los atajos", not a.atajos and a.lugar == 2, ref a)?;
     c.print("todo bien");
     Ok(())
 }
