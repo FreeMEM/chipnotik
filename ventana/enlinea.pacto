@@ -94,7 +94,8 @@ pub enum Novedad {
     Filtros,
     /// Una página de la lista; `sigue` si va detrás de las que ya había.
     Lista(fichas: List[Ficha], sigue: Bool),
-    NoContesta,
+    /// No se ha podido, y por qué.
+    NoContesta(que: Text),
 }
 
 /// Cómo va lo que se está bajando.
@@ -328,11 +329,12 @@ pub fn mira(w: mut Web, busca: ref Text, ahora: U64) -> Novedad effects { extern
                 return Novedad.Lista(h.fichas.copy(), va > 1);
             },
             _ => {
+                let que = red.motivo(ref "La web no contesta");
                 w.pide = -1;
                 if w.fallos < 7 { w.fallos += 1; }
                 let espera: U64 = 2500 << w.fallos;
                 w.calma = ahora + (if espera > 300000 { 300000 } else { espera });
-                return Novedad.NoContesta;
+                return Novedad.NoContesta(que);
             },
         }
     }
@@ -481,7 +483,7 @@ pub fn mira_cuenta(w: mut Web, ahora: U64) -> Suceso effects { extern, alloc, fs
             },
             Va.NoEsta => { no_conecta(mut w); return Suceso.Dice("No se ha conectado. Puedes pedir otro código"); },
             // Si la red falla un momento, se sigue preguntando mientras valga el código.
-            _ => { w.cuenta.pide = -1; if not espera { return Suceso.Dice("La web no contesta. Prueba otra vez en un momento"); } w.cuenta.toca = ahora + 6000; },
+            _ => { w.cuenta.pide = -1; if not espera { return Suceso.Dice(red.motivo(ref "La web no contesta. Prueba otra vez en un momento")); } w.cuenta.toca = ahora + 6000; },
         }
     }
     if w.cuenta.codigo != "" and w.cuenta.pide < 0 {
@@ -585,10 +587,11 @@ pub fn mira_baja(w: mut Web, leer: ref Key[FsRead], escribir: ref Key[FsWrite]) 
                 return Bajada.Falla("Modland pide que esperemos. Prueba otra vez dentro de " + rato(red.descansa(ref w.red[0], ref d)));
             },
             _ => {
+                let que = red.motivo(ref "");
                 w.baja[0].pide = -1;
                 // Si falla uno de al lado, se intenta tocar sin él.
                 let cuantos = w.baja[0].pedidos.len();
-                if cuantos < 2 { w.baja = []; return Bajada.Falla(if cuantos == 0 { "La web de Chipnotik no contesta" } else { "No llega: el archivo de Modland no contesta" }); }
+                if cuantos < 2 { w.baja = []; return Bajada.Falla(if que != "" { que } else { if cuantos == 0 { "La web no da esa canción" } else { "Modland no da esa canción" } }); }
             },
         }
     }
