@@ -131,6 +131,21 @@ fn pasa(c: ref Key[Console], db: ref Db) -> Result[U64, Fallo] effects { extern,
     listas.desconecta(ref db)?;
     mal += mira(ref c, "sin cuenta otra vez", nombres(ref db)?, "Favoritas()=0 Mía()=1 Solo aquí()=2");
     mal += mira(ref c, "sin nada pendiente", listas.faltan(ref db)?.to_text(), "0");
+    // Lo último escuchado: la de ahora, la primera, y ninguna dos veces. Ni sale entre las listas ni se manda a nadie.
+    listas.conecta(ref db, ref "ana")?;
+    let _l = manda(ref db)?;
+    for r in ["a.mod", "web:7", "b.mod", "a.mod"] { let f = pieza(r.copy(), "Oída " + r); listas.oida(ref db, ref f)?; }
+    mal += mira(ref c, "lo escuchado", rutas(ref db, listas.lo_oido())? + " " + listas.cuantas_oidas(ref db)?.to_text(), "a.mod b.mod web:7 3");
+    mal += mira(ref c, "no es una lista", listas.donde_esta(ref db, ref "web:7")?.len().to_text() + " " + listas.sin_bajar(ref db, ref "oída")?.len().to_text() + " " + listas.faltan(ref db)?.to_text(), "0 0 0");
+    listas.olvida(ref db, ref "b.mod")?;
+    mal += mira(ref c, "quitar una", rutas(ref db, listas.lo_oido())?, "a.mod web:7");
+    for i in 0..230 { let f = pieza("web:" + (1000 + i).to_text(), "x"); listas.oida(ref db, ref f)?; }
+    let muchas = listas.piezas(ref db, listas.lo_oido(), ref "", 0)?;
+    mal += mira(ref c, "solo doscientas", muchas.len().to_text() + " " + muchas[0].ruta + " " + muchas[199].ruta, "200 web:1229 web:1030");
+    let las_demas = nombres(ref db)?;
+    listas.olvida_todo(ref db)?;
+    mal += mira(ref c, "borrarlo todo", listas.cuantas_oidas(ref db)?.to_text() + rutas(ref db, listas.lo_oido())? + " " + rutas(ref db, 2)?, "0 a.mod b.mod");
+    mal += mira(ref c, "las demás siguen", nombres(ref db)?, las_demas);
     Ok(mal)
 }
 

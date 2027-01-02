@@ -111,7 +111,7 @@ pub fn piezas(db: ref Db, n: I64, que: ref Text, orden: U32) -> Result[List[Fich
 
 /// Las canciones de la web que están en alguna lista y no se han bajado: las que faltan al buscar en toda la biblioteca.
 pub fn sin_bajar(db: ref Db, que: ref Text) -> Result[List[Ficha], Fallo] effects { extern, alloc, fs.read, fs.write } {
-    saca_piezas(ref db, "substr(p.ruta, 1, 4) = 'web:' and c.ruta is null group by p.ruta", [], ref que, como(1))
+    saca_piezas(ref db, "p.lista >= 0 and substr(p.ruta, 1, 4) = 'web:' and c.ruta is null group by p.ruta", [], ref que, como(1))
 }
 
 fn saca_piezas(db: ref Db, cuales: Text, v: List[Dato], que: ref Text, orden: Text) -> Result[List[Ficha], Fallo] effects { extern, alloc, fs.read, fs.write } {
@@ -125,6 +125,34 @@ fn saca_piezas(db: ref Db, cuales: Text, v: List[Dato], que: ref Text, orden: Te
         if coleccion.casa(ref x, ref palabras) { l.push(x); }
     }
     Ok(l)
+}
+
+// ---- Lo último que se ha escuchado: una lista más, sin nombre, que no sale de este ordenador
+
+/// Su número.
+pub fn lo_oido() -> I64 { -1 }
+
+/// Apunta que esa se ha escuchado: pasa a ser la primera. Solo se guardan las últimas doscientas.
+pub fn oida(db: ref Db, f: ref Ficha) -> Result[(), Fallo] effects { extern, alloc, fs.read, fs.write } {
+    let ruta = suya(ref db, ref f.ruta)?;
+    if ruta == "" { return Ok(()); }
+    let maquina = if f.ruta == ruta and es_web(ref ruta) { f.maquina.copy() } else { "" };
+    olvida(ref db, ref ruta)?;
+    haz(ref db, "insert into piezas select -1, ?, coalesce(min(orden), 1) - 1, ?, ?, ?, ? from piezas where lista = -1", [Dato.Texto(ruta), Dato.Texto(f.titulo.copy()), Dato.Texto(f.autor.copy()), Dato.Texto(f.formato.copy()), Dato.Texto(maquina)])?;
+    haz(ref db, "delete from piezas where lista = -1 and ruta in (select ruta from piezas where lista = -1 order by orden limit -1 offset 200)", [])
+}
+
+/// Quita una de lo escuchado.
+pub fn olvida(db: ref Db, ruta: ref Text) -> Result[(), Fallo] effects { extern, alloc, fs.read, fs.write } {
+    haz(ref db, "delete from piezas where lista = -1 and ruta = ?", [Dato.Texto(suya(ref db, ref ruta)?)])
+}
+
+/// Lo borra todo.
+pub fn olvida_todo(db: ref Db) -> Result[(), Fallo] effects { extern, alloc, fs.read, fs.write } { haz(ref db, "delete from piezas where lista = -1", []) }
+
+/// Cuántas hay, sin los ficheros que ya no están.
+pub fn cuantas_oidas(db: ref Db) -> Result[I64, Fallo] effects { extern, alloc, fs.read, fs.write } {
+    cuenta_de(ref db, "select count(*) from piezas p where p.lista = -1 and (substr(p.ruta, 1, 4) = 'web:' or exists (select 1 from canciones c where c.ruta = p.ruta))", [])
 }
 
 // ---- Cambiarlas
